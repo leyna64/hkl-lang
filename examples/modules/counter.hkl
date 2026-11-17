@@ -1,0 +1,19 @@
+// A type that keeps its field to itself: other files use it through its methods.
+
+public type Counter {
+    int value;
+}
+
+extend Counter {
+    public Counter new() {
+        return Counter { value = 0; };
+    }
+
+    public void bump(borrow self) {
+        self.value += 1;
+    }
+
+    public int count(ref self) {
+        return self.value;
+    }
+}

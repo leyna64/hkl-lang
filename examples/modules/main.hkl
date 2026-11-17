@@ -1,0 +1,26 @@
+// A program made of several files. Run it with `hklc run examples/modules/main.hkl`.
+//
+// `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the directory
+// of this file. Only what a file declares `public` is visible in other files.
+
+import geometry::shapes;
+import counter;
+
+int main() {
+    Rect room = new Rect(4, 5);
+    print("area: ");
+    print_int((ref room).area());
+    println("");
+
+    print("doubled: ");
+    print_int(double_area(ref room));
+    println("");
+
+    mut Counter clicks = new Counter();
+    (borrow clicks).bump();
+    (borrow clicks).bump();
+    print("clicks: ");
+    print_int((ref clicks).count());
+    println("");
+    return 0;
+}

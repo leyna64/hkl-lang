@@ -56,6 +56,9 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         calls: Vec::new(),
         types: HashMap::new(),
         call_maps: HashMap::new(),
+        file_starts: &module.file_starts,
+        current_file: 0,
+        impl_methods: HashSet::new(),
     };
     c.collect(module);
     for item in &module.items {
@@ -544,6 +547,11 @@ struct Checker<'a> {
     /// The type of every expression, for the code generator.
     types: HashMap<Span, Ty>,
     call_maps: HashMap<Span, HashMap<String, Ty>>,
+    file_starts: &'a [u32],
+    /// The file of the function being checked.
+    current_file: usize,
+    /// Methods that implement an interface. They are reachable wherever the interface is.
+    impl_methods: HashSet<usize>,
 }
 
 /// What a method call resolves to.
@@ -556,6 +564,13 @@ enum Method {
 impl<'a> Checker<'a> {
     fn err(&mut self, msg: impl Into<String>, span: Span) {
         self.diags.push(Diag::new(msg, span));
+    }
+
+    /// Whether a function in an `extend` block is out of reach from the current file.
+    fn method_hidden(&self, decl: &FnDecl) -> bool {
+        !decl.public
+            && !self.impl_methods.contains(&(decl as *const FnDecl as usize))
+            && file_index(self.file_starts, decl.span) != self.current_file
     }
 
     // ----- lowering syntax to types -----
@@ -690,6 +705,9 @@ impl<'a> Checker<'a> {
             if let ExtendBody::Methods(methods) = &ext.body {
                 let owner = Rc::new(Owner { generics, bounds: bounds_of(&ext.generics), self_ty });
                 for f in methods {
+                    if ext.interface.is_some() {
+                        self.impl_methods.insert(f as *const FnDecl as usize);
+                    }
                     let info = FnInfo { decl: f, owner: Some(owner.clone()), is_extern: false };
                     self.methods.entry(key.clone()).or_default().push(info);
                 }
@@ -809,6 +827,7 @@ impl<'a> Checker<'a> {
         self.ret = sig.ret.clone();
         self.unsafe_depth = 0;
         self.current_fn = sig.id;
+        self.current_file = file_index(self.file_starts, info.decl.span);
         self.type_bounds(&sig.ret, info.decl.ret.span);
 
         let mut scope = HashMap::new();
@@ -1357,6 +1376,9 @@ impl<'a> Checker<'a> {
             }
             return Ty::Unknown;
         };
+        if self.method_hidden(info.decl) {
+            self.err(format!("`{name}::{member}` is private to its file: declare it `public` to use it here"), span);
+        }
         let mut sig = self.sig(&info, None);
         let mut map = HashMap::new();
         if let Some(owner) = &info.owner {
@@ -1386,6 +1408,9 @@ impl<'a> Checker<'a> {
         // A custom constructor decides the result type, which may be `T!`.
         let custom = self.methods.get(name).and_then(|m| m.iter().find(|f| f.decl.name == "new")).cloned();
         if let Some(info) = custom {
+            if self.method_hidden(info.decl) {
+                self.err(format!("the constructor of `{name}` is private to its file: declare it `public` to use it here"), span);
+            }
             let sig = self.sig(&info, None);
             let mut map = HashMap::new();
             if let Some(owner) = &info.owner {
@@ -1398,6 +1423,13 @@ impl<'a> Checker<'a> {
         }
 
         if let Some(decl) = self.structs.get(name.as_str()).copied() {
+            let elsewhere = decl.fields.first().is_some_and(|f| file_index(self.file_starts, f.span) != self.current_file);
+            if elsewhere && decl.fields.iter().any(|f| !f.public) {
+                self.err(
+                    format!("`{name}` has private fields, so only its own file can make one with `new`: give it a constructor or make its fields `public`"),
+                    span,
+                );
+            }
             let tparams = type_param_names(&decl.generics);
             let mut map: HashMap<String, Ty> = tparams.iter().map(|t| (t.clone(), Ty::Unknown)).collect();
             if type_args.len() == tparams.len() {
@@ -1465,6 +1497,12 @@ impl<'a> Checker<'a> {
                 };
                 match decl.fields.iter().find(|f| f.name == name) {
                     Some(field) => {
+                        if !field.public && file_index(self.file_starts, field.span) != self.current_file {
+                            self.err(
+                                format!("the field `{name}` of `{type_name}` is private to its file: declare it `public` to use it here"),
+                                span,
+                            );
+                        }
                         let tparams = type_param_names(&decl.generics);
                         subst(&self.lower(&field.ty, &tparams, None), &self.struct_map(decl, args))
                     }
@@ -2107,6 +2145,9 @@ impl<'a> Checker<'a> {
         let Some(key) = key_of(&recv) else { return Method::Opaque };
         let own = self.methods.get(&key).and_then(|m| m.iter().find(|f| f.decl.name == name)).cloned();
         if let Some(info) = own {
+            if self.method_hidden(info.decl) {
+                self.err(format!("the method `{name}` of `{key}` is private to its file: declare it `public` to use it here"), span);
+            }
             let sig = self.sig(&info, None);
             let mut map = HashMap::new();
             if let Some(owner) = &info.owner {

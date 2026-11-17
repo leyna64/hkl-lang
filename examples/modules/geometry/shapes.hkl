@@ -1,0 +1,21 @@
+// Imported by `main.hkl` as `geometry::shapes`.
+
+public type Rect {
+    public int width;
+    public int height;
+}
+
+extend Rect {
+    public int area(ref self) {
+        return self.width * self.height;
+    }
+}
+
+public int double_area(ref Rect rect) {
+    return twice((ref rect).area());
+}
+
+// Not `public`: only this file can call it.
+int twice(copy int n) {
+    return n * 2;
+}

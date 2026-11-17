@@ -256,8 +256,19 @@ extend Vec2 {
 ## Modules
 
 - One file is one module.
-- `import std::io;`
-- Everything is private by default; `public` exports.
+- `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the directory of
+  the main file. Imports are followed through all files; each file is read once.
+- All files share one set of names. An imported name is used directly: `double_area(...)`,
+  not `shapes::double_area(...)`. Two files may not declare the same name.
+- Everything is private to its file by default; `public` makes it visible in other files.
+  This applies to functions, types, enums, interfaces, module-level variables, methods
+  and fields.
+- A method that implements an interface is reachable wherever the interface is.
+- A type with a private field can only be made with `new` in its own file, unless it has
+  a `public` constructor.
+- Error messages name the file they point into.
+- The prelude is one more file: its helpers (`hkl_print_int`, the fields of `List`) are
+  private to it.
 
 ## Unsafe and C interop
 
@@ -306,7 +317,7 @@ These were not discussed; they are the parser's current behaviour and open to ch
   body in the interface are optional.
 - Built in until the standard library exists: `String`, `List<T>`, `Error`, and the
   interfaces `Drop` (`drop`), `Deepcopy` (`deepcopy`), `From<E>` (`from`).
-- `import` and paths through modules (`std::io::read`) are rejected: modules are not implemented.
+- Paths through modules (`std::io::read`) are rejected: imported names are used directly.
 
 ## Provisional rules chosen while writing the type checker
 

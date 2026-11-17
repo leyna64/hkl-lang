@@ -5,6 +5,14 @@ use crate::token::{PrimTy, Span};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
     pub items: Vec<Item>,
+    /// The position at which each file of the program starts, in ascending order.
+    /// A program read from a single text has one entry.
+    pub file_starts: Vec<u32>,
+}
+
+/// The index of the file that a position belongs to.
+pub fn file_index(file_starts: &[u32], span: Span) -> usize {
+    file_starts.iter().rposition(|start| *start <= span.start).unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq)]

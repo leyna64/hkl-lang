@@ -4,7 +4,13 @@ use crate::diag::Diag;
 use crate::token::{Kw, PrimTy, Span, Tok, Token};
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
-    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0 };
+    lex_at(src, 0)
+}
+
+/// Like `lex`, with every position shifted by `base`. A program made of several files
+/// numbers its positions through all of them, so each file starts where the last ended.
+pub fn lex_at(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
+    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base };
     let mut tokens = Vec::new();
     loop {
         let token = lexer.next_token()?;
@@ -17,6 +23,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
 }
 
 struct Lexer<'a> {
+    /// Added to every position this lexer reports.
+    base: usize,
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -41,7 +49,7 @@ impl Lexer<'_> {
     }
 
     fn err<T>(&self, msg: impl Into<String>, start: usize) -> Result<T, Diag> {
-        Err(Diag::new(msg, Span::new(start, self.pos.max(start + 1))))
+        Err(Diag::new(msg, Span::new(self.base + start, self.base + self.pos.max(start + 1))))
     }
 
     fn skip_trivia(&mut self) -> Result<(), Diag> {
@@ -77,7 +85,7 @@ impl Lexer<'_> {
         self.skip_trivia()?;
         let start = self.pos;
         if start >= self.bytes.len() {
-            return Ok(Token { tok: Tok::Eof, span: Span::new(start, start) });
+            return Ok(Token { tok: Tok::Eof, span: Span::new(self.base + start, self.base + start) });
         }
 
         let b = self.peek();
@@ -92,7 +100,7 @@ impl Lexer<'_> {
         } else {
             self.punct()?
         };
-        Ok(Token { tok, span: Span::new(start, self.pos) })
+        Ok(Token { tok, span: Span::new(self.base + start, self.base + self.pos) })
     }
 
     fn word(&mut self) -> Tok {

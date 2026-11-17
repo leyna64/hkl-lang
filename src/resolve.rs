@@ -35,6 +35,9 @@ pub fn resolve_modes(module: &Module) -> (Vec<Diag>, HashMap<Span, Mode>) {
         loops: 0,
         mode_blocks: Vec::new(),
         block_modes: HashMap::new(),
+        file_starts: &module.file_starts,
+        current_file: 0,
+        homes: HashMap::new(),
     };
     r.collect(module);
     for item in &module.items {
@@ -94,6 +97,11 @@ struct Resolver<'a> {
     mode_blocks: Vec<(Mode, Option<Vec<&'a str>>)>,
     /// The modes that `mode` blocks supplied, for the type checker.
     block_modes: HashMap<Span, Mode>,
+    file_starts: &'a [u32],
+    /// The file of the declaration being checked.
+    current_file: usize,
+    /// For every module-level name: the file it is declared in and whether it is `public`.
+    homes: HashMap<&'a str, (usize, bool)>,
 }
 
 fn is_upper(name: &str) -> bool {
@@ -147,6 +155,21 @@ impl<'a> Resolver<'a> {
     // ----- collecting declarations -----
 
     fn collect(&mut self, module: &'a Module) {
+        for item in &module.items {
+            let home = (file_index(self.file_starts, item.span), item.public);
+            let names: Vec<&'a str> = match &item.kind {
+                ItemKind::Type(d) => vec![&d.name],
+                ItemKind::Enum(d) => vec![&d.name],
+                ItemKind::Interface(d) => vec![&d.name],
+                ItemKind::Fn(f) => vec![&f.name],
+                ItemKind::Global(v) => vec![&v.name],
+                ItemKind::Extern(block) => block.fns.iter().map(|f| f.name.as_str()).collect(),
+                ItemKind::Import(_) | ItemKind::Extend(_) => Vec::new(),
+            };
+            for name in names {
+                self.homes.entry(name).or_insert(home);
+            }
+        }
         let builtins: [(&str, usize, Option<&'static [&'static str]>); 6] = [
             ("String", 0, None),
             ("List", 1, None),
@@ -204,12 +227,18 @@ impl<'a> Resolver<'a> {
 
     // ----- declarations -----
 
+    /// Whether a module-level name is declared in another file without `public`.
+    fn hidden(&self, name: &str) -> bool {
+        matches!(self.homes.get(name), Some((file, public)) if *file != self.current_file && !*public)
+    }
+
     fn item(&mut self, item: &'a Item) {
+        self.current_file = file_index(self.file_starts, item.span);
         let (types, lifetimes) = (self.type_params.len(), self.lifetimes.len());
         match &item.kind {
             ItemKind::Import(path) => {
                 self.err(
-                    format!("cannot find module `{}`: modules are not implemented yet", path.join("::")),
+                    format!("cannot find module `{}`", path.join("::")),
                     item.span,
                 );
             }
@@ -442,6 +471,10 @@ impl<'a> Resolver<'a> {
             self.err(format!("cannot find the type `{name}`"), span);
             return None;
         };
+        if self.hidden(&name) {
+            self.err(format!("`{name}` is private to its file: declare it `public` to use it here"), span);
+            return None;
+        }
 
         if first != "Self" && !(self.in_pattern && path.generics.is_empty()) {
             let (type_params, all_params) = match def {
@@ -910,6 +943,10 @@ impl<'a> Resolver<'a> {
                 }
                 return None;
             }
+            if self.hidden(first) {
+                self.err(format!("`{first}` is private to its file: declare it `public` to use it here"), span);
+                return None;
+            }
             return match self.values.get(first).copied() {
                 Some(ValueDef::Fn(f)) => {
                     match call {
@@ -948,6 +985,10 @@ impl<'a> Resolver<'a> {
             first.to_string()
         };
         let def = self.types.get(type_name.as_str()).copied();
+        if self.hidden(&type_name) {
+            self.err(format!("`{type_name}` is private to its file: declare it `public` to use it here"), span);
+            return None;
+        }
         if def.is_none() && PrimTy::from_word(&type_name).is_none() {
             self.err(format!("cannot find the type `{type_name}`"), span);
             return None;

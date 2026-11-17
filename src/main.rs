@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use hklc::diag::Diag;
-use hklc::{driver, lexer, parser};
+use hklc::driver::{self, SourceMap};
+use hklc::{lexer, parser};
 
 const USAGE: &str = "usage:
   hklc lex <file.hkl>               print the tokens
@@ -12,9 +13,9 @@ const USAGE: &str = "usage:
   hklc build <file.hkl> [-o <exe>]  compile to a program (needs clang)
   hklc run <file.hkl>               compile and run";
 
-fn report(diags: &[Diag], file: &str, source: &str) {
+fn report(diags: &[Diag], map: &SourceMap) {
     for diag in diags {
-        eprintln!("{}\n", diag.render(file, source));
+        eprintln!("{}\n", map.render(diag));
     }
     let errors = diags.iter().filter(|d| !d.is_warning).count();
     if errors > 1 {
@@ -22,29 +23,44 @@ fn report(diags: &[Diag], file: &str, source: &str) {
     }
 }
 
+/// Loads and checks the program with everything it imports. Prints every message.
+fn check(file: &str) -> Option<driver::Checked> {
+    let (map, result) = driver::check_files(Path::new(file));
+    match result {
+        Ok(checked) => {
+            report(&checked.warnings, &map);
+            Some(checked)
+        }
+        Err(diags) => {
+            report(&diags, &map);
+            None
+        }
+    }
+}
+
 /// Checks the program and generates C. Prints every message.
-fn compile(file: &str, user_source: &str) -> Option<(driver::Checked, String)> {
-    let source = driver::with_prelude(user_source);
-    let checked = match driver::check(&source) {
+fn compile(file: &str) -> Option<String> {
+    let (map, result) = driver::check_files(Path::new(file));
+    let checked = match result {
         Ok(checked) => checked,
         Err(diags) => {
-            report(&diags, file, &source);
+            report(&diags, &map);
             return None;
         }
     };
-    report(&checked.warnings, file, &source);
+    report(&checked.warnings, &map);
     match driver::emit_c(&checked) {
-        Ok(c) => Some((checked, c)),
+        Ok(c) => Some(c),
         Err(diags) => {
-            report(&diags, file, &source);
+            report(&diags, &map);
             None
         }
     }
 }
 
 /// Writes the C files next to the program and compiles them with clang.
-fn build(file: &str, user_source: &str, exe: &Path) -> bool {
-    let Some((_, c)) = compile(file, user_source) else { return false };
+fn build(file: &str, exe: &Path) -> bool {
+    let Some(c) = compile(file) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
     let c_path = dir.join(format!("{stem}.c"));
@@ -76,6 +92,20 @@ fn build(file: &str, user_source: &str, exe: &Path) -> bool {
     }
 }
 
+/// Reads one file for the commands that work on a single file.
+fn read(file: &str) -> Option<(String, SourceMap)> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let files = vec![driver::SourceFile { name: file.to_string(), start: 0, text: text.clone() }];
+            Some((text, SourceMap { files }))
+        }
+        Err(e) => {
+            eprintln!("cannot read {file}: {e}");
+            None
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (command, file, rest) = match args.as_slice() {
@@ -85,62 +115,55 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match std::fs::read_to_string(file) {
-        Ok(source) => source,
-        Err(e) => {
-            eprintln!("cannot read {file}: {e}");
-            return ExitCode::from(2);
-        }
-    };
     let exe_suffix = std::env::consts::EXE_SUFFIX;
 
     let ok = match (command, rest) {
-        ("lex", []) => match lexer::lex(&source) {
-            Ok(tokens) => {
-                for token in tokens {
-                    println!("{:?}\t{:?}", token.span, token.tok);
-                }
-                true
-            }
-            Err(diag) => {
-                report(&[diag], file, &source);
-                false
-            }
-        },
-        ("parse", []) => match parser::parse(&source) {
-            Ok(module) => {
-                println!("{module:#?}");
-                true
-            }
-            Err(diag) => {
-                report(&[diag], file, &source);
-                false
-            }
-        },
-        ("check", []) => {
-            let full = driver::with_prelude(&source);
-            match driver::check(&full) {
-                Ok(checked) => {
-                    report(&checked.warnings, file, &full);
-                    let own = checked.module.items.iter().filter(|i| (i.span.start as usize) < source.len()).count();
-                    println!("{file}: ok, {own} declarations");
+        ("lex", []) => {
+            let Some((source, map)) = read(file) else { return ExitCode::from(2) };
+            match lexer::lex(&source) {
+                Ok(tokens) => {
+                    for token in tokens {
+                        println!("{:?}\t{:?}", token.span, token.tok);
+                    }
                     true
                 }
-                Err(diags) => {
-                    report(&diags, file, &full);
+                Err(diag) => {
+                    report(&[diag], &map);
                     false
                 }
             }
         }
-        ("emit-c", []) => match compile(file, &source) {
-            Some((_, c)) => {
+        ("parse", []) => {
+            let Some((source, map)) = read(file) else { return ExitCode::from(2) };
+            match parser::parse(&source) {
+                Ok(module) => {
+                    println!("{module:#?}");
+                    true
+                }
+                Err(diag) => {
+                    report(&[diag], &map);
+                    false
+                }
+            }
+        }
+        ("check", []) => match check(file) {
+            Some(checked) => {
+                let second_file = checked.module.file_starts.get(1).copied().unwrap_or(u32::MAX);
+                let own = checked.module.items.iter().filter(|i| i.span.start < second_file).count();
+                println!("{file}: ok, {own} declarations");
+                true
+            }
+            None => false,
+        },
+        ("emit-c", []) => match compile(file) {
+            Some(c) => {
                 println!("{c}");
                 true
             }
             None => false,
         },
-        ("build", []) => build(file, &source, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.'))),
-        ("build", [flag, exe]) if flag == "-o" => build(file, &source, Path::new(exe)),
+        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.'))),
+        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe)),
         ("run", []) => {
             let dir = std::env::temp_dir().join(format!("hklc-run-{}", std::process::id()));
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -148,7 +171,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             let exe = dir.join(format!("program{exe_suffix}"));
-            let code = if build(file, &source, &exe) {
+            let code = if build(file, &exe) {
                 match Command::new(&exe).status() {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(e) => {

@@ -25,6 +25,10 @@ fn all_examples_resolve() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
+        // Programs made of several files live in directories and are tested elsewhere.
+        if !path.is_file() {
+            continue;
+        }
         // Programs are always compiled together with the prelude.
         let src = hklc::driver::with_prelude(&std::fs::read_to_string(&path).unwrap());
         let module = parse(&src).unwrap();

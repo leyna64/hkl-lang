@@ -6,18 +6,23 @@
 
 use crate::ast::*;
 use crate::diag::Diag;
-use crate::lexer::lex;
+use crate::lexer::lex_at;
 use crate::token::{Kw, Span, Tok, Token};
 
 type PResult<T> = Result<T, Diag>;
 
 pub fn parse(src: &str) -> PResult<Module> {
-    let mut parser = Parser { toks: lex(src)?, pos: 0, no_init: false };
+    parse_at(src, 0)
+}
+
+/// Parses one file of a program. `base` is the position at which this file starts.
+pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
+    let mut parser = Parser { toks: lex_at(src, base)?, pos: 0, no_init: false };
     let mut items = Vec::new();
     while *parser.peek() != Tok::Eof {
         items.push(parser.item()?);
     }
-    Ok(Module { items })
+    Ok(Module { items, file_starts: vec![base as u32] })
 }
 
 struct RetSpec {
