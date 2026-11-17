@@ -1,0 +1,186 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "hkl",
+  "scopeName": "source.hkl",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#characters" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#names" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.hkl",
+          "begin": "//",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.hkl" } },
+          "end": "$"
+        },
+        {
+          "name": "comment.block.hkl",
+          "begin": "/\\*",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.hkl" } },
+          "end": "\\*/",
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.hkl" } }
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.hkl",
+          "match": "\\\\(?:[ntr0\\\\\"']|x[0-7][0-9A-Fa-f]|u\\{[0-9A-Fa-f]{1,6}\\})"
+        },
+        {
+          "name": "invalid.illegal.unknown-escape.hkl",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.hkl",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.hkl" } },
+      "end": "\"|$",
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.hkl" } },
+      "patterns": [{ "include": "#escapes" }]
+    },
+    "characters": {
+      "name": "string.quoted.single.hkl",
+      "match": "'(?:[^'\\\\\\n]|\\\\(?:[ntr0\\\\\"']|x[0-7][0-9A-Fa-f]|u\\{[0-9A-Fa-f]{1,6}\\}))'"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.hkl",
+          "match": "\\b0[xX][0-9A-Fa-f_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.hkl",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.hkl",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.hkl",
+          "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.hkl",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.hkl",
+          "match": "\\b(?:if|else|while|for|in|break|continue|return|switch|by|default)\\b"
+        },
+        {
+          "name": "storage.type.hkl",
+          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as)\\b"
+        },
+        {
+          "name": "storage.modifier.hkl",
+          "match": "\\b(?:mut|public|heap|stack|copy|deep|ref|borrow|move)\\b"
+        },
+        {
+          "name": "constant.language.hkl",
+          "match": "\\b(?:true|false|none)\\b"
+        },
+        {
+          "name": "variable.language.self.hkl",
+          "match": "\\bself\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.hkl",
+          "match": "\\b(?:int(?:8|16|32|64)?|uint(?:8|16|32|64)|float(?:16|32|64|128|256)?|bool|char|void|str|Self)\\b"
+        },
+        {
+          "name": "support.type.hkl",
+          "match": "\\b(?:failable|errorable|ptr|dynamic)\\b"
+        },
+        {
+          "name": "variable.other.enummember.hkl",
+          "match": "(?<=[A-Za-z0-9_>]::)[A-Z][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "entity.name.type.hkl",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "names": {
+      "patterns": [
+        {
+          "name": "entity.name.function.hkl",
+          "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\(|::<)"
+        },
+        {
+          "name": "variable.other.property.hkl",
+          "match": "(?<=[A-Za-z0-9_)\\]?]\\.)[a-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "variable.other.hkl",
+          "match": "\\b[a-z_][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.hkl",
+          "match": "=>"
+        },
+        {
+          "name": "punctuation.separator.path.hkl",
+          "match": "::"
+        },
+        {
+          "name": "keyword.operator.range.hkl",
+          "match": "\\.\\."
+        },
+        {
+          "name": "keyword.operator.assignment.hkl",
+          "match": "(?:[+\\-*/%]=|=(?!=))"
+        },
+        {
+          "name": "keyword.operator.comparison.hkl",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.logical.hkl",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.arithmetic.hkl",
+          "match": "[+\\-*/%&|^~]|<<"
+        },
+        {
+          "name": "keyword.operator.try.hkl",
+          "match": "\\?"
+        },
+        {
+          "name": "punctuation.terminator.hkl",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.hkl",
+          "match": ","
+        }
+      ]
+    }
+  }
+}

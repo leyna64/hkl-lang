@@ -1,0 +1,109 @@
+{
+  "name": "hkl-vscode",
+  "displayName": "hkl",
+  "description": "hkl language support: syntax highlighting and live type checking through the hkl language server",
+  "version": "0.1.0",
+  "publisher": "hkl",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "hkl",
+        "aliases": [
+          "hkl"
+        ],
+        "extensions": [
+          ".hkl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hkl",
+        "scopeName": "source.hkl",
+        "path": "./syntaxes/hkl.tmLanguage.json"
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "control",
+        "description": "A keyword that steers control flow"
+      },
+      {
+        "id": "passing",
+        "description": "A passing mode: copy, deep, ref, borrow, move"
+      },
+      {
+        "id": "literal",
+        "description": "A keyword that is a value: true, false, none"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "hkl",
+        "scopes": {
+          "keyword": [
+            "storage.type.hkl"
+          ],
+          "keyword.control": [
+            "keyword.control.hkl"
+          ],
+          "keyword.passing": [
+            "storage.modifier.hkl"
+          ],
+          "keyword.literal": [
+            "constant.language.hkl"
+          ],
+          "variable.defaultLibrary": [
+            "variable.language.hkl"
+          ],
+          "type.defaultLibrary": [
+            "support.type.primitive.hkl"
+          ],
+          "enumMember": [
+            "variable.other.enummember.hkl"
+          ]
+        }
+      }
+    ],
+    "configuration": {
+      "title": "hkl",
+      "properties": {
+        "hkl.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the hkl-lsp program. Empty: use the one that comes with the extension, then one built in lsp/server/target, then `hkl-lsp` on the PATH."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "hkl.restartServer",
+        "title": "hkl: Restart Language Server"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node test/grammar.test.js",
+    "build": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --outfile=dist/extension.js",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o hkl-vscode.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.1.0"
+  }
+}
