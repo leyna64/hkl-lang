@@ -1,0 +1,63 @@
+// What the borrow checker allows, and what it stops. This file compiles and runs.
+// Each commented-out line is an error; the comment says which one.
+
+type Account {
+    String owner;
+    int balance;
+}
+
+extend Account {
+    void deposit(borrow self, copy int amount) {
+        self.balance += amount;
+    }
+
+    // The result refers to `self`, so it may be handed back.
+    ref String owner(ref self) {
+        return self.owner;
+    }
+}
+
+void close(move Account account) {
+    print("closing ");
+    println((ref account.owner).as_str());
+}
+
+int total(ref List<Account> accounts) {
+    mut int sum = 0;
+    for (Account account in ref accounts) {
+        sum += account.balance;
+        // close(move account);        // `account` is only a view of a value the list owns
+    }
+    return sum;
+}
+
+int main() {
+    mut Account savings = new Account(new String("Ada"), 100);
+
+    // A reference lasts until its last use.
+    ref String name = (ref savings).owner();
+    // (borrow savings).deposit(5);    // `savings` cannot be borrowed for changing: `name` still refers to it
+    println((ref name).as_str());
+    (borrow savings).deposit(5);       // fine: `name` is not used any more
+
+    // A view of a `String` keeps it from changing.
+    mut String greeting = new String("hello");
+    str view = (ref greeting).as_str();
+    // (borrow greeting).push_str("!");  // `greeting` cannot be borrowed for changing: `view` still refers to it
+    println(ref view);
+    (borrow greeting).push_str("!");
+    println((ref greeting).as_str());
+
+    // A moved value is gone.
+    Account old = new Account(new String("Bob"), 1);
+    close(move old);
+    // print_int(copy old.balance);    // `old` was moved away and cannot be used any more
+
+    mut List<Account> accounts = new List<Account>();
+    (borrow accounts).push(move savings);
+    (borrow accounts).push(new Account(new String("Cy"), 20));
+    print("total: ");
+    print_int(total(ref accounts));
+    println("");
+    return 0;
+}

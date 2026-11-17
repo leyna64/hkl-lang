@@ -946,6 +946,20 @@ impl<'a> Checker<'a> {
     fn coerce(&mut self, expected: &Ty, actual: &Ty, span: Span) {
         if assignable(expected, actual) {
             self.refine(span, expected, actual);
+            // Using what a reference points at as a value copies it out. That is only
+            // possible for a value that owns nothing; otherwise two owners would release it.
+            let by_value = !matches!(expected, Ty::Ref(_) | Ty::Borrow(_));
+            if by_value && matches!(actual, Ty::Ref(_) | Ty::Borrow(_)) {
+                let value = strip(actual).clone();
+                if self.copyable(&value, &mut HashSet::new()) {
+                    self.needs_copy(&value);
+                } else {
+                    self.err(
+                        format!("a `{value}` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on"),
+                        span,
+                    );
+                }
+            }
             return;
         }
         let (e, a) = (strip(expected), strip(actual));

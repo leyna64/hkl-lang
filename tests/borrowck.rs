@@ -246,3 +246,59 @@ fn ordinary_programs_pass() {
 fn raw_pointers_are_not_tracked() {
     ok("extern \"C\" { ptr<int> grab(); } void f() { unsafe { ptr<int> p = grab(); p[0] = 1; int a = move p[0]; int b = move p[0]; *p = a + b; } }");
 }
+
+#[test]
+fn a_value_that_owns_something_stays_behind_its_reference() {
+    one_error(&format!("{DECLS} void f(ref Res a) {{ take(move a); }}"), "a `Res` cannot be taken out of a reference");
+    one_error(&format!("{DECLS} void f(ref Res a) {{ Res mine = move a; }}"), "cannot be taken out of a reference");
+    one_error(&format!("{DECLS} Res f(ref Res a) {{ return a; }}"), "cannot be taken out of a reference");
+    one_error("void f(ref List<int> xs) { List<int> mine = move xs; }", "a `List<int>` cannot be taken out of a reference");
+    // A value that owns nothing is simply copied out.
+    ok(&format!("{DECLS} Point f(ref Point p) {{ Point mine = move p; return p; }}"));
+    ok("List<int> f(ref List<int> xs) { return deep xs; }");
+    // The same holds for a generic value, checked where the function is used.
+    one_error(
+        &format!("{DECLS} T out<T>(ref T value) {{ return value; }} void f(ref Res a) {{ Res b = out(ref a); }}"),
+        "`out` copies its `T`, but a `Res` owns a resource",
+    );
+}
+
+#[test]
+fn a_reference_to_a_temporary_cannot_be_returned() {
+    one_error(&format!("{DECLS} ref Res f() {{ return new Res(1); }}"), "returns a reference to a temporary value");
+    one_error(&format!("{DECLS} Res make() {{ return new Res(1); }} ref Res f() {{ return make(); }}"), "returns a reference to a temporary value");
+    ok(&format!("{DECLS} ref Res same(ref Res a) {{ return a; }} ref Res f(ref Res a) {{ return same(ref a); }}"));
+}
+
+#[test]
+fn harder_cases() {
+    // A reference made before a loop and used inside it lasts for the whole loop.
+    one_error(
+        &body("mut Res a = new Res(1); ref Res r = ref a; for (int i in 0..3) { change(borrow a); look(ref r); }"),
+        "`a` cannot be borrowed for changing: `r` still refers to it",
+    );
+    // A reference into a list keeps the list from growing.
+    one_error(
+        "void f() { mut List<int> xs = new List<int>(); (borrow xs).push(1); ref int first = ref xs[0]; (borrow xs).push(2); print_int(copy first); }",
+        "`xs` cannot be borrowed for changing: `first` still refers to it",
+    );
+    // The result of a function refers to its reference arguments.
+    let pick = format!("{DECLS} ref Res pick(ref Res a, ref Res b) {{ return a; }}");
+    one_error(
+        &format!("{pick} void f() {{ Res x = new Res(1); Res y = new Res(2); ref Res p = pick(ref x, ref y); take(move y); look(ref p); }}"),
+        "`y` cannot be moved: `p` still refers to it",
+    );
+    ok(&format!("{pick} void f() {{ Res x = new Res(1); Res y = new Res(2); ref Res p = pick(ref x, ref y); look(ref p); take(move x); }}"));
+    // A value moved in the condition of a loop is missed when the condition runs again.
+    one_error(
+        &format!("{DECLS} bool gone(move Res r) {{ return true; }} void f() {{ Res a = new Res(1); while gone(move a) {{ }} }}"),
+        "`a` may have been moved away",
+    );
+    // A value that holds a reference cannot be given a shorter-lived one.
+    one_error(
+        &format!("{DECLS} type Holder {{ ref Res inside; }} void f() {{ Res o = new Res(0); mut Holder h = new Holder(ref o); {{ Res a = new Res(1); h = new Holder(ref a); }} look(ref h.inside); }}"),
+        "`h` would keep a reference to `a`",
+    );
+    // `mode` blocks are checked like the modes they stand for.
+    one_error(&body("mut Res a = new Res(1); mode borrow (a) { both(a, ref a); }"), "`a` is used twice in one call");
+}

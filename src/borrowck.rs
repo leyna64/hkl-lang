@@ -794,6 +794,14 @@ impl<'a> Checker<'a> {
                     } else {
                         self.expr(value)
                     };
+                    // A reference to a value that only exists inside this `return`.
+                    let is_reference = matches!(self.info.types.get(&value.span), Some(Ty::Ref(_) | Ty::Borrow(_)));
+                    if self.returns_ref && self.mode_of(value).is_none() && root_name(value).is_none() && !is_reference {
+                        self.err(
+                            "this returns a reference to a temporary value, which is gone when the function returns".to_string(),
+                            value.span,
+                        );
+                    }
                     if self.returns_view {
                         for loan in loans {
                             let target = &self.vars[loan.on];

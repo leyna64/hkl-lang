@@ -194,6 +194,11 @@ How long references live:
   at: `(borrow names).push((ref s).as_str())` is an error when `s` dies before `names`.
 - A reference cannot be pointed somewhere else. Assigning to a `ref` or `borrow` variable,
   or to a field of that type, writes through it.
+- A function declared `ref T f(...)` cannot return a temporary: `return new Res(1);`.
+- A value that owns a resource cannot be taken out through a reference: with
+  `ref Res a`, both `take(move a)` and `Res mine = move a;` are errors. Use `deep`, or
+  pass the reference on. A value that owns nothing is simply copied out. For a generic
+  `T` this is checked where the function is used.
 
 Limits:
 
