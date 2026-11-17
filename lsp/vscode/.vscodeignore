@@ -1,0 +1,6 @@
+node_modules/**
+test/**
+extension.js
+*.vsix
+.vscodeignore
+package-lock.json
