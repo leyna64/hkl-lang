@@ -1,0 +1,50 @@
+// Mode blocks: a default passing mode for a whole block.
+
+type Account {
+    int balance;
+}
+
+void deposit(borrow Account account, copy int amount) {
+    account.balance += amount;
+}
+
+int total(ref Account first, ref Account second) {
+    return first.balance + second.balance;
+}
+
+void demo() {
+    mut Account savings = new Account(100);
+    mut Account wallet = new Account(20);
+    int bonus = 5;
+
+    // Without a block, every variable handed to a call names its mode.
+    deposit(borrow savings, copy bonus);
+
+    // Inside the block, variables written without a mode are passed by `ref`.
+    mode ref {
+        int sum = total(savings, wallet);
+        int doubled = total(savings, savings);
+    }
+
+    // A list limits the block to those variables. Blocks nest, and the innermost
+    // block that covers a variable decides.
+    mode borrow (savings, wallet) {
+        mode copy (bonus) {
+            deposit(savings, bonus);
+            deposit(wallet, bonus);
+
+            // An explicit mode always wins over the block.
+            int snapshot = total(ref savings, ref wallet);
+        }
+    }
+
+    mut int a = 0;
+    int b = 1;
+    int c = 2;
+    int d = 3;
+    mode borrow (a) {
+        mode copy (b, c) {
+            a = b + c + move d;
+        }
+    }
+}

@@ -1,0 +1,2353 @@
+//! Type checking: computes the type of every expression and checks that
+//! values are used where their type fits. It runs after name resolution and
+//! assumes every name exists.
+//!
+//! Not covered yet: interface bounds at call sites, the standard library
+//! (methods of `String`, `List`, `str` and slices have unknown types), and
+//! everything the borrow checker will do. References are transparent here:
+//! a `ref T` is accepted wherever a `T` is, and the other way round.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::diag::Diag;
+use crate::token::{PrimTy, Span};
+
+/// Reports every type error in the module, in source order. `block_modes` comes
+/// from name resolution: the modes that `mode` blocks give to variables.
+pub fn check(module: &Module, block_modes: &HashMap<Span, Mode>) -> Vec<Diag> {
+    check_types(module, block_modes).0
+}
+
+/// What the type checker found out, for the code generator.
+#[derive(Default)]
+pub struct TypeInfo {
+    /// The type of every expression, keyed by its span. Inside a generic function the
+    /// types still mention its generic parameters. For a variable that a `mode` block
+    /// gives a mode, this is the type before the mode.
+    pub types: HashMap<Span, Ty>,
+    /// For every call of something generic, the types its generic parameters stand for.
+    pub call_maps: HashMap<Span, HashMap<String, Ty>>,
+}
+
+/// Like `check`, and also returns what the code generator needs.
+pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<Diag>, TypeInfo) {
+    let mut c = Checker {
+        structs: HashMap::new(),
+        enums: HashMap::new(),
+        interfaces: HashMap::new(),
+        fns: HashMap::new(),
+        methods: HashMap::new(),
+        globals: HashMap::new(),
+        impls: HashSet::new(),
+        from_impls: Vec::new(),
+        block_modes,
+        diags: Vec::new(),
+        tparams: Vec::new(),
+        bounds: HashMap::new(),
+        self_ty: None,
+        ret: void(),
+        scopes: Vec::new(),
+        unsafe_depth: 0,
+        current_fn: 0,
+        copy_needs: HashSet::new(),
+        calls: Vec::new(),
+        types: HashMap::new(),
+        call_maps: HashMap::new(),
+    };
+    c.collect(module);
+    for item in &module.items {
+        c.item(item);
+    }
+    c.finish_generics();
+    c.diags.sort_by_key(|d| d.span.start);
+    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps })
+}
+
+// ----- types -----
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ty {
+    /// `int` and `float` are stored as `int64` and `float64`.
+    Prim(PrimTy),
+    /// A `type`, an `enum` or a built-in type, with its generic arguments.
+    Named(String, Vec<Ty>),
+    /// One variant of an enum, used as a type: `Shape::Circle`.
+    Variant(String, String),
+    /// A generic parameter.
+    Param(String),
+    Failable(Box<Ty>),
+    Errorable(Box<Ty>, Box<Ty>),
+    Heap(Box<Ty>),
+    Ptr(Box<Ty>),
+    Dynamic(Vec<Ty>),
+    Tuple(Vec<Ty>),
+    Array(Box<Ty>, u64),
+    Slice(Box<Ty>),
+    Ref(Box<Ty>),
+    Borrow(Box<Ty>),
+    Range(Box<Ty>),
+    /// A whole-number literal that has not been given a type yet.
+    IntLit,
+    /// A decimal literal that has not been given a type yet.
+    FloatLit,
+    /// `none`.
+    NoneLit,
+    /// The type of `return`, `break` and `continue`: control never arrives.
+    Never,
+    /// Not known: after an error, or where the standard library is missing.
+    /// It fits everywhere, so one mistake is reported once.
+    Unknown,
+}
+
+pub fn void() -> Ty {
+    Ty::Prim(PrimTy::Void)
+}
+
+fn bool_ty() -> Ty {
+    Ty::Prim(PrimTy::Bool)
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |items: &[Ty]| items.iter().map(Ty::to_string).collect::<Vec<_>>().join(", ");
+        match self {
+            Ty::Prim(PrimTy::Int64) => write!(f, "int"),
+            Ty::Prim(PrimTy::Float64) => write!(f, "float"),
+            Ty::Prim(prim) => write!(f, "{}", prim.as_str()),
+            Ty::Named(name, args) if args.is_empty() => write!(f, "{name}"),
+            Ty::Named(name, args) => write!(f, "{name}<{}>", list(args)),
+            Ty::Variant(name, variant) => write!(f, "{name}::{variant}"),
+            Ty::Param(name) => write!(f, "{name}"),
+            Ty::Failable(inner) => write!(f, "{inner}?"),
+            Ty::Errorable(value, error) if **error == Ty::Named("Error".into(), Vec::new()) => write!(f, "{value}!"),
+            Ty::Errorable(value, error) => write!(f, "{value}!{error}"),
+            Ty::Heap(inner) => write!(f, "heap<{inner}>"),
+            Ty::Ptr(inner) => write!(f, "ptr<{inner}>"),
+            Ty::Dynamic(options) => write!(f, "dynamic<{}>", list(options)),
+            Ty::Tuple(items) => write!(f, "({})", list(items)),
+            Ty::Array(inner, len) => write!(f, "{inner}[{len}]"),
+            Ty::Slice(inner) => write!(f, "{inner}[]"),
+            Ty::Ref(inner) => write!(f, "ref {inner}"),
+            Ty::Borrow(inner) => write!(f, "borrow {inner}"),
+            Ty::Range(inner) => write!(f, "range of {inner}"),
+            Ty::IntLit => write!(f, "whole number"),
+            Ty::FloatLit => write!(f, "decimal number"),
+            Ty::NoneLit => write!(f, "none"),
+            Ty::Never => write!(f, "never"),
+            Ty::Unknown => write!(f, "_"),
+        }
+    }
+}
+
+/// The type behind any number of `ref` and `borrow`.
+pub fn strip(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Ref(inner) | Ty::Borrow(inner) => strip(inner),
+        other => other,
+    }
+}
+
+pub fn with_mode(mode: Mode, ty: Ty) -> Ty {
+    match mode {
+        Mode::Ref => Ty::Ref(Box::new(strip(&ty).clone())),
+        Mode::Borrow => Ty::Borrow(Box::new(strip(&ty).clone())),
+        Mode::Copy | Mode::Deep | Mode::Move => ty,
+    }
+}
+
+fn normalize(prim: PrimTy) -> PrimTy {
+    match prim {
+        PrimTy::Int => PrimTy::Int64,
+        PrimTy::Float => PrimTy::Float64,
+        other => other,
+    }
+}
+
+/// Signedness and width of an integer type.
+fn int_bits(prim: PrimTy) -> Option<(bool, u16)> {
+    Some(match prim {
+        PrimTy::Int8 => (true, 8),
+        PrimTy::Int16 => (true, 16),
+        PrimTy::Int32 => (true, 32),
+        PrimTy::Int | PrimTy::Int64 => (true, 64),
+        PrimTy::Uint8 => (false, 8),
+        PrimTy::Uint16 => (false, 16),
+        PrimTy::Uint32 => (false, 32),
+        PrimTy::Uint64 => (false, 64),
+        _ => return None,
+    })
+}
+
+fn float_bits(prim: PrimTy) -> Option<u16> {
+    Some(match prim {
+        PrimTy::Float16 => 16,
+        PrimTy::Float32 => 32,
+        PrimTy::Float | PrimTy::Float64 => 64,
+        PrimTy::Float128 => 128,
+        PrimTy::Float256 => 256,
+        _ => return None,
+    })
+}
+
+fn is_int(ty: &Ty) -> bool {
+    matches!(ty, Ty::IntLit) || matches!(ty, Ty::Prim(p) if int_bits(*p).is_some())
+}
+
+fn is_number(ty: &Ty) -> bool {
+    is_int(ty) || matches!(ty, Ty::FloatLit) || matches!(ty, Ty::Prim(p) if float_bits(*p).is_some())
+}
+
+/// Whether `from` converts to `to` without `as`: same kind of number, not narrower.
+fn widens(from: PrimTy, to: PrimTy) -> bool {
+    match (int_bits(from), int_bits(to)) {
+        (Some((from_signed, from_bits)), Some((to_signed, to_bits))) => {
+            return from_signed == to_signed && from_bits <= to_bits;
+        }
+        _ => {}
+    }
+    match (float_bits(from), float_bits(to)) {
+        (Some(from_bits), Some(to_bits)) => from_bits <= to_bits,
+        _ => false,
+    }
+}
+
+/// Whether a value of type `actual` may be used where `expected` is wanted.
+pub fn assignable(expected: &Ty, actual: &Ty) -> bool {
+    use Ty::*;
+    // A read-only reference cannot stand in for a mutable one.
+    if matches!(expected, Borrow(_)) && matches!(actual, Ref(_)) {
+        return false;
+    }
+    let (e, a) = (strip(expected), strip(actual));
+    if e == a {
+        return true;
+    }
+    let all = |xs: &[Ty], ys: &[Ty]| xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| assignable(x, y));
+    match (e, a) {
+        (Unknown, _) | (_, Unknown) | (_, Never) => true,
+        (Prim(p), IntLit) => int_bits(*p).is_some() || float_bits(*p).is_some(),
+        (Prim(p), FloatLit) => float_bits(*p).is_some(),
+        (IntLit, Prim(p)) => int_bits(*p).is_some(),
+        (FloatLit, IntLit) => true,
+        (FloatLit, Prim(p)) => float_bits(*p).is_some(),
+        (Prim(to), Prim(from)) => widens(*from, *to),
+        (Failable(_), NoneLit) => true,
+        (Failable(inner), Failable(other)) => assignable(inner, other),
+        (Failable(inner), _) => assignable(inner, a),
+        (Errorable(value, error), Errorable(value2, error2)) => assignable(value, value2) && assignable(error, error2),
+        // A function that returns `T!E` may return a `T` or an `E`.
+        (Errorable(value, error), _) => assignable(value, a) || assignable(error, a),
+        // Generic arguments may be left out where only lifetimes were declared.
+        (Named(n, xs), Named(m, ys)) => n == m && (xs.len() != ys.len() || all(xs, ys)),
+        (Named(n, _), Variant(m, _)) => n == m,
+        (Named(n, _), Dynamic(options)) => options.iter().all(|o| matches!(o, Named(m, _) | Variant(m, _) if m == n)),
+        (Dynamic(options), Named(n, _)) => options.iter().any(|o| matches!(o, Named(m, _) | Variant(m, _) if m == n)),
+        (Dynamic(options), Variant(n, v)) => options.iter().any(|o| match o {
+            Named(m, _) => m == n,
+            Variant(m, w) => m == n && w == v,
+            _ => false,
+        }),
+        (Dynamic(_), Dynamic(_)) => true,
+        (Tuple(xs), Tuple(ys)) => all(xs, ys),
+        (Array(x, n), Array(y, m)) => n == m && assignable(x, y),
+        (Slice(x), Slice(y)) | (Slice(x), Array(y, _)) => assignable(x, y),
+        (Heap(x), Heap(y)) | (Ptr(x), Ptr(y)) | (Range(x), Range(y)) => assignable(x, y),
+        _ => false,
+    }
+}
+
+/// Whether a type is fully known: no literal without a type and nothing unknown inside.
+fn settled(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unknown | Ty::IntLit | Ty::FloatLit | Ty::NoneLit | Ty::Never => false,
+        Ty::Named(_, items) | Ty::Tuple(items) | Ty::Dynamic(items) => items.iter().all(settled),
+        Ty::Failable(t) | Ty::Heap(t) | Ty::Ptr(t) | Ty::Slice(t) | Ty::Ref(t) | Ty::Borrow(t) | Ty::Range(t) | Ty::Array(t, _) => {
+            settled(t)
+        }
+        Ty::Errorable(value, error) => settled(value) && settled(error),
+        _ => true,
+    }
+}
+
+/// The common type of two branches, if there is one.
+fn unify(a: &Ty, b: &Ty) -> Option<Ty> {
+    let is_literal = |t: &Ty| matches!(t, Ty::IntLit | Ty::FloatLit | Ty::NoneLit | Ty::Unknown);
+    match (a, b) {
+        (Ty::Never, other) | (other, Ty::Never) => Some(other.clone()),
+        _ if assignable(b, a) && is_literal(a) => Some(b.clone()),
+        _ if assignable(a, b) => Some(a.clone()),
+        _ if assignable(b, a) => Some(b.clone()),
+        _ => None,
+    }
+}
+
+/// Replaces generic parameters by the types bound to them.
+pub fn subst(ty: &Ty, map: &HashMap<String, Ty>) -> Ty {
+    let go = |t: &Ty| Box::new(subst(t, map));
+    let each = |ts: &[Ty]| ts.iter().map(|t| subst(t, map)).collect();
+    match ty {
+        Ty::Param(name) => map.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Ty::Named(name, args) => Ty::Named(name.clone(), each(args)),
+        Ty::Failable(t) => Ty::Failable(go(t)),
+        Ty::Errorable(v, e) => Ty::Errorable(go(v), go(e)),
+        Ty::Heap(t) => Ty::Heap(go(t)),
+        Ty::Ptr(t) => Ty::Ptr(go(t)),
+        Ty::Dynamic(ts) => Ty::Dynamic(each(ts)),
+        Ty::Tuple(ts) => Ty::Tuple(each(ts)),
+        Ty::Array(t, n) => Ty::Array(go(t), *n),
+        Ty::Slice(t) => Ty::Slice(go(t)),
+        Ty::Ref(t) => Ty::Ref(go(t)),
+        Ty::Borrow(t) => Ty::Borrow(go(t)),
+        Ty::Range(t) => Ty::Range(go(t)),
+        other => other.clone(),
+    }
+}
+
+/// Works out generic parameters by matching a declared type against an actual one:
+/// matching `List<T>` against `List<int>` binds `T` to `int`.
+pub fn bind(pattern: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) {
+    let actual = strip(actual);
+    match (pattern, actual) {
+        (Ty::Param(name), _) if map.contains_key(name) => {
+            if matches!(actual, Ty::Unknown | Ty::Never | Ty::NoneLit) {
+                return;
+            }
+            let current = &map[name];
+            let refine = matches!(current, Ty::IntLit | Ty::FloatLit) && matches!(actual, Ty::Prim(_));
+            if *current == Ty::Unknown || refine {
+                map.insert(name.clone(), actual.clone());
+            }
+        }
+        (Ty::Ref(p) | Ty::Borrow(p), _) => bind(p, actual, map),
+        (Ty::Named(n, ps), Ty::Named(m, args)) if n == m => {
+            for (p, a) in ps.iter().zip(args) {
+                bind(p, a, map);
+            }
+        }
+        (Ty::Tuple(ps), Ty::Tuple(args)) => {
+            for (p, a) in ps.iter().zip(args) {
+                bind(p, a, map);
+            }
+        }
+        (Ty::Failable(p), Ty::Failable(a)) => bind(p, a, map),
+        (Ty::Failable(p), _) => bind(p, actual, map),
+        (Ty::Errorable(pv, pe), Ty::Errorable(av, ae)) => {
+            bind(pv, av, map);
+            bind(pe, ae, map);
+        }
+        (Ty::Errorable(pv, _), _) => bind(pv, actual, map),
+        (Ty::Heap(p), Ty::Heap(a))
+        | (Ty::Ptr(p), Ty::Ptr(a))
+        | (Ty::Slice(p), Ty::Slice(a))
+        | (Ty::Slice(p), Ty::Array(a, _))
+        | (Ty::Array(p, _), Ty::Array(a, _))
+        | (Ty::Range(p), Ty::Range(a)) => bind(p, a, map),
+        _ => {}
+    }
+}
+
+/// The name under which the methods of a type are stored.
+pub fn key_of(ty: &Ty) -> Option<String> {
+    match strip(ty) {
+        Ty::Named(name, _) | Ty::Variant(name, _) => Some(name.clone()),
+        Ty::Prim(prim) => Some(Ty::Prim(*prim).to_string()),
+        Ty::Dynamic(options) => options.first().and_then(key_of),
+        _ => None,
+    }
+}
+
+fn type_param_names(generics: &[GenericParam]) -> Vec<String> {
+    generics
+        .iter()
+        .filter(|g| matches!(g.kind, GenericParamKind::Type { .. }))
+        .map(|g| g.name.clone())
+        .collect()
+}
+
+/// The interfaces each generic parameter must implement.
+fn bounds_of(generics: &[GenericParam]) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for g in generics {
+        if let GenericParamKind::Type { bounds } = &g.kind {
+            let names = bounds
+                .iter()
+                .filter_map(|b| match &b.kind {
+                    TypeKind::Path(path) => Some(path.segments[0].clone()),
+                    _ => None,
+                })
+                .collect();
+            out.insert(g.name.clone(), names);
+        }
+    }
+    out
+}
+
+fn mode_word(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Copy => "copy",
+        Mode::Deep => "deep",
+        Mode::Ref => "ref",
+        Mode::Borrow => "borrow",
+        Mode::Move => "move",
+    }
+}
+
+fn op_word(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Or => "||",
+        BinOp::And => "&&",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::Le => "<=",
+        BinOp::Ge => ">=",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::BitAnd => "&",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+    }
+}
+
+// ----- declarations the checker knows about -----
+
+/// The `extend` or `interface` block a function is declared in.
+struct Owner {
+    generics: Vec<String>,
+    bounds: HashMap<String, Vec<String>>,
+    self_ty: Ty,
+}
+
+#[derive(Clone)]
+struct FnInfo<'a> {
+    decl: &'a FnDecl,
+    owner: Option<Rc<Owner>>,
+    is_extern: bool,
+}
+
+/// A function's types, ready to be checked against a call.
+struct Sig {
+    /// All generic parameters in scope: the owner's first, then the function's own.
+    tparams: Vec<String>,
+    /// How many of `tparams` belong to the function itself.
+    own: usize,
+    self_mode: Option<Mode>,
+    params: Vec<Ty>,
+    ret: Ty,
+    is_extern: bool,
+    /// Identifies the declaration.
+    id: usize,
+    /// The interfaces each generic parameter must implement.
+    bounds: HashMap<String, Vec<String>>,
+}
+
+struct CallRecord {
+    caller: usize,
+    callee: usize,
+    /// The types the callee's generic parameters stand for in this call.
+    map: HashMap<String, Ty>,
+    what: String,
+    span: Span,
+}
+
+/// The parts of a method signature that an implementation must repeat exactly.
+#[derive(PartialEq)]
+struct Shape {
+    self_mode: Option<Mode>,
+    params: Vec<(Mode, Ty)>,
+    ret_mode: Mode,
+    ret: Ty,
+}
+
+impl Shape {
+    fn describe(&self, name: &str) -> String {
+        let mut params: Vec<String> = self.self_mode.iter().map(|m| format!("{} self", mode_word(*m))).collect();
+        params.extend(self.params.iter().map(|(mode, ty)| format!("{} {ty}", mode_word(*mode))));
+        let mode = match self.ret_mode {
+            Mode::Move => String::new(),
+            other => format!("{} ", mode_word(other)),
+        };
+        format!("{mode}{} {name}({})", self.ret, params.join(", "))
+    }
+}
+
+/// A literal's type when nothing else decides it.
+fn concrete(ty: &Ty) -> Ty {
+    match ty {
+        Ty::IntLit => Ty::Prim(PrimTy::Int64),
+        Ty::FloatLit => Ty::Prim(PrimTy::Float64),
+        other => other.clone(),
+    }
+}
+
+/// Collects the generic parameters mentioned in a type.
+fn params_in(ty: &Ty, out: &mut Vec<String>) {
+    match ty {
+        Ty::Param(name) => out.push(name.clone()),
+        Ty::Named(_, items) | Ty::Tuple(items) | Ty::Dynamic(items) => items.iter().for_each(|t| params_in(t, out)),
+        Ty::Failable(t) | Ty::Heap(t) | Ty::Ptr(t) | Ty::Slice(t) | Ty::Ref(t) | Ty::Borrow(t) | Ty::Range(t) | Ty::Array(t, _) => {
+            params_in(t, out)
+        }
+        Ty::Errorable(value, error) => {
+            params_in(value, out);
+            params_in(error, out);
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone)]
+struct Local {
+    ty: Ty,
+    mutable: bool,
+}
+
+struct Checker<'a> {
+    structs: HashMap<&'a str, &'a TypeDecl>,
+    enums: HashMap<&'a str, &'a EnumDecl>,
+    interfaces: HashMap<&'a str, &'a InterfaceDecl>,
+    fns: HashMap<&'a str, FnInfo<'a>>,
+    /// Functions declared in `extend` blocks, by the name of the extended type.
+    methods: HashMap<String, Vec<FnInfo<'a>>>,
+    globals: HashMap<&'a str, Local>,
+    /// (type, interface) pairs declared with `extend Type with Interface`.
+    impls: HashSet<(String, String)>,
+    /// `extend Target with From<Source>`: (target, source).
+    from_impls: Vec<(String, Ty)>,
+    block_modes: &'a HashMap<Span, Mode>,
+    diags: Vec<Diag>,
+
+    // The function being checked.
+    tparams: Vec<String>,
+    bounds: HashMap<String, Vec<String>>,
+    self_ty: Option<Ty>,
+    ret: Ty,
+    scopes: Vec<HashMap<String, Local>>,
+    unsafe_depth: u32,
+    /// Identifies the function being checked.
+    current_fn: usize,
+
+    /// (function, generic parameter) pairs: the function copies values of that parameter,
+    /// so every type it is used with must be copyable.
+    copy_needs: HashSet<(usize, String)>,
+    /// Every call of a function with generic parameters, checked once all bodies are known.
+    calls: Vec<CallRecord>,
+    /// The type of every expression, for the code generator.
+    types: HashMap<Span, Ty>,
+    call_maps: HashMap<Span, HashMap<String, Ty>>,
+}
+
+/// What a method call resolves to.
+enum Method {
+    Found(Sig, HashMap<String, Ty>),
+    /// The receiver's type is not known well enough; the result is `Unknown`.
+    Opaque,
+}
+
+impl<'a> Checker<'a> {
+    fn err(&mut self, msg: impl Into<String>, span: Span) {
+        self.diags.push(Diag::new(msg, span));
+    }
+
+    // ----- lowering syntax to types -----
+
+    fn lower(&self, ty: &Type, tparams: &[String], self_ty: Option<&Ty>) -> Ty {
+        let go = |t: &Type| Box::new(self.lower(t, tparams, self_ty));
+        match &ty.kind {
+            TypeKind::Prim(prim) => Ty::Prim(normalize(*prim)),
+            TypeKind::Path(path) => {
+                let first = &path.segments[0];
+                if path.segments.len() == 2 {
+                    let owner = match (first.as_str(), self_ty.and_then(key_of)) {
+                        ("Self", Some(key)) => key,
+                        _ => first.clone(),
+                    };
+                    return Ty::Variant(owner, path.segments[1].clone());
+                }
+                if first == "Self" {
+                    return self_ty.cloned().unwrap_or(Ty::Unknown);
+                }
+                if tparams.contains(first) {
+                    return Ty::Param(first.clone());
+                }
+                let args = path
+                    .generics
+                    .iter()
+                    .filter(|g| !matches!(g.kind, TypeKind::Lifetime(_)))
+                    .map(|g| self.lower(g, tparams, self_ty))
+                    .collect();
+                Ty::Named(first.clone(), args)
+            }
+            TypeKind::Failable(inner) => Ty::Failable(go(inner)),
+            TypeKind::Errorable(value, error) => {
+                let error = match error {
+                    Some(error) => go(error),
+                    None => Box::new(Ty::Named("Error".into(), Vec::new())),
+                };
+                Ty::Errorable(go(value), error)
+            }
+            TypeKind::Heap(inner) => Ty::Heap(go(inner)),
+            TypeKind::Ptr(inner) => Ty::Ptr(go(inner)),
+            TypeKind::Dynamic(options) => Ty::Dynamic(options.iter().map(|o| self.lower(o, tparams, self_ty)).collect()),
+            TypeKind::Tuple(items) => Ty::Tuple(items.iter().map(|i| self.lower(i, tparams, self_ty)).collect()),
+            TypeKind::Array(inner, len) => Ty::Array(go(inner), *len),
+            TypeKind::Slice(inner) => Ty::Slice(go(inner)),
+            TypeKind::Ref { inner, .. } => Ty::Ref(go(inner)),
+            TypeKind::Borrow { inner, .. } => Ty::Borrow(go(inner)),
+            TypeKind::Lifetime(_) => Ty::Unknown,
+        }
+    }
+
+    /// Lowers a type written inside the function being checked.
+    fn lower_here(&self, ty: &Type) -> Ty {
+        self.lower(ty, &self.tparams, self.self_ty.as_ref())
+    }
+
+    /// `self_ty` replaces the owner's own type, for interface methods called on a generic parameter.
+    fn sig(&self, info: &FnInfo<'a>, self_ty: Option<&Ty>) -> Sig {
+        let (mut tparams, self_ty) = match &info.owner {
+            Some(owner) => (owner.generics.clone(), Some(self_ty.unwrap_or(&owner.self_ty).clone())),
+            None => (Vec::new(), None),
+        };
+        let own = type_param_names(&info.decl.generics);
+        tparams.extend(own.iter().cloned());
+
+        let mut self_mode = None;
+        let mut params = Vec::new();
+        for param in &info.decl.params {
+            match &param.kind {
+                ParamKind::SelfParam => self_mode = Some(param.mode),
+                ParamKind::Named { ty, .. } => {
+                    params.push(with_mode(param.mode, self.lower(ty, &tparams, self_ty.as_ref())))
+                }
+            }
+        }
+        let ret = with_mode(info.decl.ret_mode, self.lower(&info.decl.ret, &tparams, self_ty.as_ref()));
+        let mut bounds = bounds_of(&info.decl.generics);
+        if let Some(owner) = &info.owner {
+            bounds.extend(owner.bounds.clone());
+        }
+        let id = info.decl as *const FnDecl as usize;
+        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, id, bounds }
+    }
+
+    // ----- collecting declarations -----
+
+    fn collect(&mut self, module: &'a Module) {
+        for item in &module.items {
+            match &item.kind {
+                ItemKind::Type(d) => {
+                    self.structs.insert(&d.name, d);
+                }
+                ItemKind::Enum(d) => {
+                    self.enums.insert(&d.name, d);
+                }
+                ItemKind::Interface(d) => {
+                    self.interfaces.insert(&d.name, d);
+                }
+                ItemKind::Fn(f) => {
+                    self.fns.insert(&f.name, FnInfo { decl: f, owner: None, is_extern: false });
+                }
+                ItemKind::Extern(block) => {
+                    for f in &block.fns {
+                        self.fns.insert(&f.name, FnInfo { decl: f, owner: None, is_extern: true });
+                    }
+                }
+                ItemKind::Global(v) => {
+                    let ty = self.lower(&v.ty, &[], None);
+                    self.globals.insert(&v.name, Local { ty, mutable: v.mutable });
+                }
+                ItemKind::Import(_) | ItemKind::Extend(_) => {}
+            }
+        }
+
+        for item in &module.items {
+            let ItemKind::Extend(ext) = &item.kind else { continue };
+            let generics = type_param_names(&ext.generics);
+            let self_ty = self.lower(&ext.target, &generics, None);
+            let Some(key) = key_of(&self_ty) else { continue };
+
+            if let Some(Type { kind: TypeKind::Path(path), .. }) = &ext.interface {
+                let interface = path.segments[0].clone();
+                if interface == "From" {
+                    if let Some(source) = path.generics.first() {
+                        let source = self.lower(source, &generics, Some(&self_ty));
+                        self.from_impls.push((key.clone(), source));
+                    }
+                }
+                self.impls.insert((key.clone(), interface));
+            }
+
+            if let ExtendBody::Methods(methods) = &ext.body {
+                let owner = Rc::new(Owner { generics, bounds: bounds_of(&ext.generics), self_ty });
+                for f in methods {
+                    let info = FnInfo { decl: f, owner: Some(owner.clone()), is_extern: false };
+                    self.methods.entry(key.clone()).or_default().push(info);
+                }
+            }
+        }
+    }
+
+    // ----- checking declarations -----
+
+    fn item(&mut self, item: &'a Item) {
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                let info = FnInfo { decl: f, owner: None, is_extern: false };
+                self.function(&info);
+            }
+            ItemKind::Extend(ext) => {
+                let generics = type_param_names(&ext.generics);
+                let self_ty = self.lower(&ext.target, &generics, None);
+                self.conformance(ext, &self_ty, &generics);
+                if let ExtendBody::Methods(methods) = &ext.body {
+                    let owner = Rc::new(Owner { generics, bounds: bounds_of(&ext.generics), self_ty });
+                    for f in methods {
+                        self.function(&FnInfo { decl: f, owner: Some(owner.clone()), is_extern: false });
+                    }
+                }
+            }
+            ItemKind::Interface(d) => {
+                // A method with a body is checked with `Self` as an unknown type that
+                // implements this interface.
+                let mut bounds = bounds_of(&d.generics);
+                bounds.insert("Self".into(), vec![d.name.clone()]);
+                let owner =
+                    Rc::new(Owner { generics: type_param_names(&d.generics), bounds, self_ty: Ty::Param("Self".into()) });
+                for f in &d.methods {
+                    self.function(&FnInfo { decl: f, owner: Some(owner.clone()), is_extern: false });
+                }
+            }
+            ItemKind::Type(d) => {
+                let tparams = type_param_names(&d.generics);
+                self.bounds = bounds_of(&d.generics);
+                for field in &d.fields {
+                    let ty = self.lower(&field.ty, &tparams, None);
+                    self.type_bounds(&ty, field.span);
+                    self.endless(&d.name, &ty, field.span);
+                }
+            }
+            ItemKind::Enum(d) => {
+                let tparams = type_param_names(&d.generics);
+                for variant in &d.variants {
+                    for ty in &variant.payload {
+                        let ty = self.lower(ty, &tparams, None);
+                        self.endless(&d.name, &ty, variant.span);
+                    }
+                }
+            }
+            ItemKind::Global(v) => {
+                if let Some(init) = &v.init {
+                    self.tparams.clear();
+                    self.self_ty = None;
+                    self.scopes = vec![HashMap::new()];
+                    let expected = self.lower(&v.ty, &[], None);
+                    let actual = self.infer(init);
+                    self.coerce(&expected, &actual, init.span);
+                    self.scopes.clear();
+                }
+            }
+            ItemKind::Import(_) | ItemKind::Extern(_) => {}
+        }
+    }
+
+    /// Reports a type that contains itself without a pointer in between.
+    fn endless(&mut self, name: &str, field: &Ty, span: Span) {
+        if self.holds_inline(field, name, &mut HashSet::new()) {
+            self.err(
+                format!("`{name}` contains itself, so it would be endlessly large: put this part behind `heap<...>`"),
+                span,
+            );
+        }
+    }
+
+    /// Whether a value of type `ty` stores a `target` directly inside itself.
+    fn holds_inline(&self, ty: &Ty, target: &str, seen: &mut HashSet<String>) -> bool {
+        match ty {
+            Ty::Named(name, _) | Ty::Variant(name, _) => {
+                if name == target {
+                    return true;
+                }
+                if !seen.insert(name.clone()) {
+                    return false;
+                }
+                let parts: Vec<Ty> = if let Some(decl) = self.structs.get(name.as_str()) {
+                    let tparams = type_param_names(&decl.generics);
+                    decl.fields.iter().map(|f| self.lower(&f.ty, &tparams, None)).collect()
+                } else if let Some(decl) = self.enums.get(name.as_str()) {
+                    let tparams = type_param_names(&decl.generics);
+                    decl.variants.iter().flat_map(|v| &v.payload).map(|t| self.lower(t, &tparams, None)).collect()
+                } else {
+                    Vec::new()
+                };
+                parts.iter().any(|part| self.holds_inline(part, target, seen))
+            }
+            Ty::Failable(inner) | Ty::Array(inner, _) => self.holds_inline(inner, target, seen),
+            Ty::Errorable(value, error) => {
+                self.holds_inline(value, target, seen) || self.holds_inline(error, target, seen)
+            }
+            Ty::Tuple(items) => items.iter().any(|item| self.holds_inline(item, target, seen)),
+            _ => false,
+        }
+    }
+
+    fn function(&mut self, info: &FnInfo<'a>) {
+        let sig = self.sig(info, None);
+
+        self.tparams = sig.tparams.clone();
+        self.bounds = sig.bounds.clone();
+        self.self_ty = info.owner.as_ref().map(|owner| owner.self_ty.clone());
+        self.ret = sig.ret.clone();
+        self.unsafe_depth = 0;
+        self.current_fn = sig.id;
+        self.type_bounds(&sig.ret, info.decl.ret.span);
+
+        let mut scope = HashMap::new();
+        let mut types = sig.params.into_iter();
+        for param in &info.decl.params {
+            match &param.kind {
+                ParamKind::SelfParam => {
+                    let ty = with_mode(param.mode, self.self_ty.clone().unwrap_or(Ty::Unknown));
+                    scope.insert("self".to_string(), Local { ty, mutable: false });
+                }
+                ParamKind::Named { name, .. } => {
+                    let ty = types.next().unwrap_or(Ty::Unknown);
+                    self.type_bounds(&ty, param.span);
+                    self.param_mode(param.mode, &ty, param.span);
+                    scope.insert(name.clone(), Local { ty, mutable: false });
+                }
+            }
+        }
+        let Some(body) = &info.decl.body else { return };
+        self.scopes = vec![scope];
+
+        let end = self.block(body);
+        let wanted = strip(&self.ret).clone();
+        if end != Ty::Never && wanted != void() && wanted != Ty::Unknown {
+            self.err(
+                format!("`{}` must end with `return`: it has to hand back a `{wanted}`", info.decl.name),
+                Span { start: body.span.end.saturating_sub(1), end: body.span.end },
+            );
+        }
+        self.scopes.clear();
+    }
+
+    // ----- statements -----
+
+    fn local(&self, name: &str) -> Option<&Local> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name)).or_else(|| self.globals.get(name))
+    }
+
+    fn declare(&mut self, name: &str, ty: Ty, mutable: bool) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), Local { ty, mutable });
+        }
+    }
+
+    /// Checks a block and returns the type of its last statement.
+    fn block(&mut self, block: &'a Block) -> Ty {
+        self.scopes.push(HashMap::new());
+        let mut last = void();
+        for stmt in &block.stmts {
+            last = match stmt {
+                Stmt::Let(decl) => {
+                    let declared = self.lower_here(&decl.ty);
+                    self.type_bounds(&declared, decl.ty.span);
+                    // A variable without a value may be assigned once later, so it counts as `mut`.
+                    let mut mutable = decl.mutable || decl.init.is_none();
+                    if let Some(init) = &decl.init {
+                        let actual = self.infer(init);
+                        self.coerce(&declared, &actual, init.span);
+                        mutable = decl.mutable;
+                    }
+                    self.declare(&decl.name, declared, mutable);
+                    void()
+                }
+                Stmt::Expr(expr) => self.infer(expr),
+            };
+        }
+        self.scopes.pop();
+        last
+    }
+
+    /// A constructor whose generic arguments do not follow from its own arguments takes
+    /// them from the type it is stored into: `Maybe<int> m = Maybe::Nothing;`.
+    fn refine(&mut self, span: Span, expected: &Ty, actual: &Ty) {
+        // `int32[3] xs = [1, 2, 3];`: the literal's elements take the declared type.
+        if let (Ty::Array(_, len), Ty::Array(element, _) | Ty::Slice(element)) = (actual, strip(expected)) {
+            if !settled(actual) {
+                self.types.insert(span, Ty::Array(element.clone(), *len));
+            }
+            return;
+        }
+        let Ty::Named(name, args) = actual else { return };
+        if args.iter().all(settled) {
+            return;
+        }
+        let mut candidates = vec![strip(expected)];
+        while let Some(candidate) = candidates.pop() {
+            match candidate {
+                Ty::Named(other, _) if other == name => {
+                    self.types.insert(span, candidate.clone());
+                    return;
+                }
+                Ty::Failable(inner) => candidates.push(strip(inner)),
+                Ty::Errorable(value, error) => {
+                    candidates.push(strip(error));
+                    candidates.push(strip(value));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn coerce(&mut self, expected: &Ty, actual: &Ty, span: Span) {
+        if assignable(expected, actual) {
+            self.refine(span, expected, actual);
+            return;
+        }
+        let (e, a) = (strip(expected), strip(actual));
+        let hint = if is_number(e) && is_number(a) {
+            ": convert it with `as`"
+        } else if *e == Ty::Named("String".into(), Vec::new()) && *a == Ty::Prim(PrimTy::Str) {
+            ": make an owned string with `new String(...)`"
+        } else if matches!(expected, Ty::Borrow(_)) && matches!(actual, Ty::Ref(_)) {
+            ": a `ref` cannot be used to change the value"
+        } else {
+            ""
+        };
+        self.err(format!("expected `{expected}`, found `{actual}`{hint}"), span);
+    }
+
+    // ----- modes -----
+
+    /// The variable a place starts from, if it is a variable: `a` in `a.b[0]`.
+    fn root_local(&self, expr: &Expr) -> Option<(String, Local)> {
+        match &expr.kind {
+            ExprKind::SelfValue => self.local("self").map(|l| ("self".to_string(), l.clone())),
+            ExprKind::Path(segments) if segments.len() == 1 => {
+                let name = &segments[0].name;
+                self.local(name).map(|l| (name.clone(), l.clone()))
+            }
+            ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } | ExprKind::Index { recv, .. } => {
+                self.root_local(recv)
+            }
+            ExprKind::Mode { expr, .. } => self.root_local(expr),
+            _ => None,
+        }
+    }
+
+    /// Whether `ty` can be duplicated bit by bit: it must own no resource.
+    fn copyable(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        match ty {
+            Ty::Named(name, _) | Ty::Variant(name, _) => {
+                if self.impls.contains(&(name.clone(), "Drop".to_string())) {
+                    return false;
+                }
+                if !seen.insert(name.clone()) {
+                    return true;
+                }
+                if let Some(decl) = self.structs.get(name.as_str()) {
+                    let tparams = type_param_names(&decl.generics);
+                    decl.fields.iter().all(|f| self.copyable(&self.lower(&f.ty, &tparams, None), seen))
+                } else if let Some(decl) = self.enums.get(name.as_str()) {
+                    let tparams = type_param_names(&decl.generics);
+                    let mut payloads = decl.variants.iter().flat_map(|v| &v.payload);
+                    payloads.all(|t| self.copyable(&self.lower(t, &tparams, None), seen))
+                } else {
+                    // `String`, `List` and `Error` own memory.
+                    false
+                }
+            }
+            Ty::Heap(_) | Ty::Borrow(_) => false,
+            Ty::Failable(inner) | Ty::Array(inner, _) => self.copyable(inner, seen),
+            Ty::Errorable(value, error) => self.copyable(value, seen) && self.copyable(error, seen),
+            Ty::Tuple(items) => items.iter().all(|item| self.copyable(item, seen)),
+            // A generic parameter is checked when the function is used with a real type.
+            _ => true,
+        }
+    }
+
+    fn deep_copyable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(name, _) | Ty::Variant(name, _) => {
+                let user_type = self.structs.contains_key(name.as_str()) || self.enums.contains_key(name.as_str());
+                !user_type || self.impls.contains(&(name.clone(), "Deepcopy".to_string()))
+            }
+            Ty::Param(name) => self.bounds.get(name).is_some_and(|b| b.iter().any(|i| i == "Deepcopy")),
+            Ty::Ptr(_) | Ty::Borrow(_) => false,
+            Ty::Failable(inner) | Ty::Array(inner, _) | Ty::Heap(inner) => self.deep_copyable(inner),
+            Ty::Errorable(value, error) => self.deep_copyable(value) && self.deep_copyable(error),
+            Ty::Tuple(items) => items.iter().all(|item| self.deep_copyable(item)),
+            _ => true,
+        }
+    }
+
+    /// The type of `mode place`, with the checks each mode needs.
+    fn apply_mode(&mut self, mode: Mode, place: &Expr, ty: Ty, span: Span) -> Ty {
+        let value = strip(&ty).clone();
+        match mode {
+            Mode::Ref => Ty::Ref(Box::new(value)),
+            Mode::Borrow => {
+                if let Some((name, local)) = self.root_local(place) {
+                    if matches!(local.ty, Ty::Ref(_)) {
+                        self.err(format!("`{name}` is a `ref`, so it cannot be borrowed for changing"), span);
+                    } else if !local.mutable && !matches!(local.ty, Ty::Borrow(_)) {
+                        self.err(format!("cannot borrow `{name}`: it is not declared `mut`"), span);
+                    }
+                }
+                Ty::Borrow(Box::new(value))
+            }
+            Mode::Copy => {
+                if !self.copyable(&value, &mut HashSet::new()) {
+                    self.err(
+                        format!("a `{value}` owns a resource and cannot be copied: use `deep`, `move` or `ref`"),
+                        span,
+                    );
+                }
+                self.needs_copy(&value);
+                value
+            }
+            Mode::Deep => {
+                if !self.deep_copyable(&value) {
+                    self.err(
+                        format!("a `{value}` cannot be deep-copied: it does not implement `Deepcopy`"),
+                        span,
+                    );
+                }
+                value
+            }
+            Mode::Move => ty,
+        }
+    }
+
+    // ----- expressions -----
+
+    fn infer(&mut self, expr: &'a Expr) -> Ty {
+        let ty = self.infer_inner(expr);
+        self.types.insert(expr.span, ty.clone());
+        // A `mode` block gives this variable a mode that was not written out.
+        match self.block_modes.get(&expr.span) {
+            Some(mode) if !matches!(expr.kind, ExprKind::Mode { .. }) => self.apply_mode(*mode, expr, ty, expr.span),
+            _ => ty,
+        }
+    }
+
+    fn infer_inner(&mut self, expr: &'a Expr) -> Ty {
+        match &expr.kind {
+            ExprKind::Int(_) => Ty::IntLit,
+            ExprKind::Float(_) => Ty::FloatLit,
+            ExprKind::Str(_) => Ty::Prim(PrimTy::Str),
+            ExprKind::Char(_) => Ty::Prim(PrimTy::Char),
+            ExprKind::Bool(_) => bool_ty(),
+            ExprKind::None => Ty::NoneLit,
+            ExprKind::SelfValue => self.local("self").map_or(Ty::Unknown, |l| l.ty.clone()),
+            ExprKind::Path(segments) => self.path_value(segments),
+            ExprKind::New { ty, args } => self.new_value(ty, args, expr.span),
+            ExprKind::Init { ty, fields } => self.init(ty, fields),
+            ExprKind::Call { callee, args } => match &callee.kind {
+                ExprKind::Path(segments) => self.call_path(segments, args, expr.span),
+                _ => {
+                    self.infer(callee);
+                    for arg in args {
+                        self.infer(arg);
+                    }
+                    Ty::Unknown
+                }
+            },
+            ExprKind::MethodCall { recv, name, args } => self.method_call(recv, name, args, expr.span),
+            ExprKind::Field { recv, name } => {
+                let recv_ty = self.infer(recv);
+                self.field(&recv_ty, name, expr.span)
+            }
+            ExprKind::TupleField { recv, index } => {
+                let recv_ty = self.infer(recv);
+                match strip(&recv_ty) {
+                    Ty::Tuple(items) => match items.get(*index as usize) {
+                        Some(item) => item.clone(),
+                        None => {
+                            self.err(format!("this tuple has only {} parts", items.len()), expr.span);
+                            Ty::Unknown
+                        }
+                    },
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        let msg = format!("`.{index}` reads a part of a tuple, but this is a `{other}`");
+                        self.err(msg, expr.span);
+                        Ty::Unknown
+                    }
+                }
+            }
+            ExprKind::Index { recv, index } => {
+                let recv_ty = self.infer(recv);
+                let index_ty = self.infer(index);
+                self.index(&recv_ty, &index_ty, expr.span, index.span)
+            }
+            ExprKind::Try(inner) => {
+                let inner_ty = self.infer(inner);
+                self.try_value(&inner_ty, expr.span)
+            }
+            ExprKind::Cast { expr: inner, ty } => {
+                let from = self.infer(inner);
+                let to = self.lower_here(ty);
+                self.cast(strip(&from), &to, expr.span);
+                to
+            }
+            ExprKind::Mode { mode, expr: inner } => {
+                let ty = self.infer(inner);
+                self.apply_mode(*mode, inner, ty, expr.span)
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let ty = self.infer(inner);
+                self.unary(*op, &ty, expr.span)
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let left = self.infer(lhs);
+                let right = self.infer(rhs);
+                self.binary(*op, &left, &right, expr.span)
+            }
+            ExprKind::Assign { op, target, value } => {
+                let target_ty = self.infer(target);
+                let value_ty = self.infer(value);
+                self.check_assignable(target);
+                let wanted = strip(&target_ty).clone();
+                match op {
+                    None => self.coerce(&wanted, &value_ty, value.span),
+                    Some(op) => {
+                        let result = self.binary(*op, &wanted, &value_ty, expr.span);
+                        self.coerce(&wanted, &result, value.span);
+                    }
+                }
+                void()
+            }
+            ExprKind::Range { lo, hi } => {
+                let lo_ty = self.infer(lo);
+                let hi_ty = self.infer(hi);
+                for (ty, span) in [(&lo_ty, lo.span), (&hi_ty, hi.span)] {
+                    if !is_int(strip(ty)) && *strip(ty) != Ty::Unknown {
+                        self.err(format!("a range needs whole numbers, found `{ty}`"), span);
+                        return Ty::Range(Box::new(Ty::Unknown));
+                    }
+                }
+                Ty::Range(Box::new(self.numeric(BinOp::Add, &lo_ty, &hi_ty, expr.span)))
+            }
+            ExprKind::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.infer(item)).collect()),
+            ExprKind::Array(items) => {
+                let mut element = Ty::Unknown;
+                for item in items {
+                    let ty = self.infer(item);
+                    match unify(&element, &ty) {
+                        Some(common) => element = common,
+                        None => self.err(
+                            format!("every element must have the same type: expected `{element}`, found `{ty}`"),
+                            item.span,
+                        ),
+                    }
+                }
+                Ty::Array(Box::new(element), items.len() as u64)
+            }
+            ExprKind::Block(block) | ExprKind::ModeBlock { body: block, .. } => self.block(block),
+            ExprKind::Unsafe(block) => {
+                self.unsafe_depth += 1;
+                let ty = self.block(block);
+                self.unsafe_depth -= 1;
+                ty
+            }
+            ExprKind::If { cond, then, els } => {
+                let cond_ty = self.infer(cond);
+                self.coerce(&bool_ty(), &cond_ty, cond.span);
+                let then_ty = self.block(then);
+                match els {
+                    // Branches of different types are fine as long as the value is not used.
+                    Some(els) => {
+                        let else_ty = self.infer(els);
+                        unify(&then_ty, &else_ty).unwrap_or_else(void)
+                    }
+                    None => void(),
+                }
+            }
+            ExprKind::While { cond, body } => {
+                let cond_ty = self.infer(cond);
+                self.coerce(&bool_ty(), &cond_ty, cond.span);
+                self.block(body);
+                void()
+            }
+            ExprKind::For { mutable, ty, var, iter, body } => {
+                let declared = self.lower_here(ty);
+                let iter_ty = self.infer(iter);
+                let looped = match strip(&iter_ty) {
+                    Ty::Range(inner) => Some((**inner).clone()),
+                    Ty::Ptr(_) | Ty::Prim(_) | Ty::Param(_) => None,
+                    _ => self.element_of(&iter_ty, iter.span),
+                };
+                let element = match looped {
+                    Some(element) => element,
+                    None => {
+                        let msg = format!("a `for` loop needs a range, an array or a list, found `{}`", strip(&iter_ty));
+                        self.err(msg, iter.span);
+                        Ty::Unknown
+                    }
+                };
+                self.coerce(&declared, &element, iter.span);
+                self.scopes.push(HashMap::new());
+                self.declare(var, declared, *mutable);
+                self.block(body);
+                self.scopes.pop();
+                void()
+            }
+            ExprKind::Switch { subject, arms } => self.switch(subject, arms, expr.span),
+            ExprKind::Return(value) => {
+                let ty = match value {
+                    Some(value) => self.infer(value),
+                    None => void(),
+                };
+                let wanted = self.ret.clone();
+                self.coerce(&wanted, &ty, value.as_ref().map_or(expr.span, |v| v.span));
+                Ty::Never
+            }
+            ExprKind::Break | ExprKind::Continue => Ty::Never,
+        }
+    }
+
+    fn path_value(&mut self, segments: &'a [PathSegment]) -> Ty {
+        let first = segments[0].name.as_str();
+        if segments.len() == 1 {
+            return self.local(first).map_or(Ty::Unknown, |l| l.ty.clone());
+        }
+        // `Enum::Variant` without a payload.
+        let name = self.type_name(first);
+        if let Some(decl) = self.enums.get(name.as_str()) {
+            if decl.variants.iter().any(|v| v.name == segments[1].name) {
+                let args = self.explicit_args(&segments[0], decl.generics.as_slice());
+                return Ty::Named(name, args);
+            }
+        }
+        if name == "Error" {
+            return Ty::Named(name, Vec::new());
+        }
+        Ty::Unknown
+    }
+
+    /// Resolves `Self` to the name of the type being extended.
+    fn type_name(&self, name: &str) -> String {
+        match (name, self.self_ty.as_ref().and_then(key_of)) {
+            ("Self", Some(key)) => key,
+            _ => name.to_string(),
+        }
+    }
+
+    /// The generic arguments written on a path segment, or unknown ones.
+    fn explicit_args(&self, segment: &PathSegment, generics: &[GenericParam]) -> Vec<Ty> {
+        let wanted = type_param_names(generics).len();
+        let given: Vec<Ty> = segment
+            .generics
+            .iter()
+            .filter(|g| !matches!(g.kind, TypeKind::Lifetime(_)))
+            .map(|g| self.lower_here(g))
+            .collect();
+        if given.len() == wanted { given } else { vec![Ty::Unknown; wanted] }
+    }
+
+    /// Checks the arguments of a call against a signature and returns the result type.
+    fn call(&mut self, sig: &Sig, mut map: HashMap<String, Ty>, args: &'a [Expr], what: &str, span: Span) -> Ty {
+        for name in &sig.tparams {
+            map.entry(name.clone()).or_insert(Ty::Unknown);
+        }
+        if sig.is_extern && self.unsafe_depth == 0 {
+            self.err(format!("{what} is declared `extern`: calling it needs an `unsafe` block"), span);
+        }
+        if args.len() != sig.params.len() {
+            let n = sig.params.len();
+            let plural = if n == 1 { "" } else { "s" };
+            self.err(format!("{what} takes {n} argument{plural}, but {} were given", args.len()), span);
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let actual = self.infer(arg);
+            if let Some(param) = sig.params.get(i) {
+                bind(param, &actual, &mut map);
+                let expected = subst(param, &map);
+                self.coerce(&expected, &actual, arg.span);
+            }
+        }
+        for (param, interfaces) in &sig.bounds {
+            let Some(arg) = map.get(param) else { continue };
+            for interface in interfaces {
+                if !self.implements(arg, interface) {
+                    let arg = concrete(arg);
+                    let hint = match &arg {
+                        Ty::Param(name) => format!(": add the bound `{name}: {interface}`"),
+                        _ => String::new(),
+                    };
+                    self.err(
+                        format!("{what} needs `{param}` to implement `{interface}`, but `{arg}` does not{hint}"),
+                        span,
+                    );
+                }
+            }
+        }
+        if !sig.tparams.is_empty() {
+            self.call_maps.insert(span, map.clone());
+            self.calls.push(CallRecord {
+                caller: self.current_fn,
+                callee: sig.id,
+                map: map.clone(),
+                what: what.to_string(),
+                span,
+            });
+        }
+        subst(&sig.ret, &map)
+    }
+
+    /// `name(...)`, `Type::name(...)` or `Enum::Variant(...)`.
+    fn call_path(&mut self, segments: &'a [PathSegment], args: &'a [Expr], span: Span) -> Ty {
+        let first = segments[0].name.as_str();
+        if segments.len() == 1 {
+            let Some(info) = self.fns.get(first).cloned() else {
+                for arg in args {
+                    self.infer(arg);
+                }
+                return Ty::Unknown;
+            };
+            let sig = self.sig(&info, None);
+            let mut map = HashMap::new();
+            // `max::<int>(...)` names the generic arguments.
+            let own = &sig.tparams[sig.tparams.len() - sig.own..];
+            if segments[0].generics.len() == own.len() {
+                for (name, arg) in own.iter().zip(&segments[0].generics) {
+                    map.insert(name.clone(), self.lower_here(arg));
+                }
+            }
+            return self.call(&sig, map, args, &format!("`{first}`"), span);
+        }
+
+        let name = self.type_name(first);
+        let member = segments[1].name.as_str();
+        if let Some(decl) = self.enums.get(name.as_str()).copied() {
+            if let Some(variant) = decl.variants.iter().find(|v| v.name == member) {
+                let tparams = type_param_names(&decl.generics);
+                let mut map: HashMap<String, Ty> = tparams
+                    .iter()
+                    .cloned()
+                    .zip(self.explicit_args(&segments[0], &decl.generics))
+                    .collect();
+                for (payload, arg) in variant.payload.iter().zip(args) {
+                    let expected = self.lower(payload, &tparams, None);
+                    let actual = self.infer(arg);
+                    bind(&expected, &actual, &mut map);
+                    let expected = subst(&expected, &map);
+                    self.coerce(&expected, &actual, arg.span);
+                }
+                return Ty::Named(name, tparams.iter().map(|t| map[t].clone()).collect());
+            }
+        }
+
+        let method = self.methods.get(&name).and_then(|m| m.iter().find(|f| f.decl.name == member)).cloned();
+        let Some(info) = method else {
+            for arg in args {
+                self.infer(arg);
+            }
+            return Ty::Unknown;
+        };
+        let mut sig = self.sig(&info, None);
+        let mut map = HashMap::new();
+        if let Some(owner) = &info.owner {
+            for name in &owner.generics {
+                map.insert(name.clone(), Ty::Unknown);
+            }
+            // `List<int>::name(...)` fixes the type's own generic arguments.
+            let written = Ty::Named(name.clone(), segments[0].generics.iter().map(|g| self.lower_here(g)).collect());
+            bind(&owner.self_ty, &written, &mut map);
+            // Called as `Type::method(receiver, ...)`, the receiver is an ordinary argument.
+            if let Some(mode) = sig.self_mode {
+                sig.params.insert(0, with_mode(mode, owner.self_ty.clone()));
+            }
+        }
+        self.call(&sig, map, args, &format!("`{name}::{member}`"), span)
+    }
+
+    fn new_value(&mut self, ty: &'a Type, args: &'a [Expr], span: Span) -> Ty {
+        let made = self.lower_here(ty);
+        let Ty::Named(name, type_args) = &made else {
+            for arg in args {
+                self.infer(arg);
+            }
+            return made;
+        };
+
+        // A custom constructor decides the result type, which may be `T!`.
+        let custom = self.methods.get(name).and_then(|m| m.iter().find(|f| f.decl.name == "new")).cloned();
+        if let Some(info) = custom {
+            let sig = self.sig(&info, None);
+            let mut map = HashMap::new();
+            if let Some(owner) = &info.owner {
+                for generic in &owner.generics {
+                    map.insert(generic.clone(), Ty::Unknown);
+                }
+                bind(&owner.self_ty, &made, &mut map);
+            }
+            return self.call(&sig, map, args, &format!("the constructor of `{name}`"), span);
+        }
+
+        if let Some(decl) = self.structs.get(name.as_str()).copied() {
+            let tparams = type_param_names(&decl.generics);
+            let mut map: HashMap<String, Ty> = tparams.iter().map(|t| (t.clone(), Ty::Unknown)).collect();
+            if type_args.len() == tparams.len() {
+                map = tparams.iter().cloned().zip(type_args.iter().cloned()).collect();
+            }
+            for (field, arg) in decl.fields.iter().zip(args) {
+                let expected = self.lower(&field.ty, &tparams, None);
+                let actual = self.infer(arg);
+                bind(&expected, &actual, &mut map);
+                let expected = subst(&expected, &map);
+                self.coerce(&expected, &actual, arg.span);
+            }
+            return Ty::Named(name.clone(), tparams.iter().map(|t| map[t].clone()).collect());
+        }
+
+        for arg in args {
+            self.infer(arg);
+        }
+        made
+    }
+
+    fn init(&mut self, ty: &'a Type, fields: &'a [FieldInit]) -> Ty {
+        let made = self.lower_here(ty);
+        let decl = match &made {
+            Ty::Named(name, _) => self.structs.get(name.as_str()).copied(),
+            _ => None,
+        };
+        let map = match (&made, decl) {
+            (Ty::Named(_, args), Some(decl)) => self.struct_map(decl, args),
+            _ => HashMap::new(),
+        };
+        for field in fields {
+            let actual = self.infer(&field.value);
+            let Some(decl) = decl else { continue };
+            if let Some(declared) = decl.fields.iter().find(|f| f.name == field.name) {
+                let tparams = type_param_names(&decl.generics);
+                let expected = subst(&self.lower(&declared.ty, &tparams, None), &map);
+                self.coerce(&expected, &actual, field.value.span);
+            }
+        }
+        made
+    }
+
+    /// Maps the generic parameters of a `type` to the arguments it is used with.
+    fn struct_map(&self, decl: &TypeDecl, args: &[Ty]) -> HashMap<String, Ty> {
+        let tparams = type_param_names(&decl.generics);
+        if args.len() == tparams.len() {
+            tparams.into_iter().zip(args.iter().cloned()).collect()
+        } else {
+            tparams.into_iter().map(|t| (t, Ty::Unknown)).collect()
+        }
+    }
+
+    fn field(&mut self, recv: &Ty, name: &str, span: Span) -> Ty {
+        match strip(recv) {
+            Ty::Named(type_name, args) => {
+                let Some(decl) = self.structs.get(type_name.as_str()).copied() else {
+                    if self.enums.contains_key(type_name.as_str()) {
+                        self.err(
+                            format!("`{type_name}` is an enum and has no fields: use `switch by` to look inside"),
+                            span,
+                        );
+                    }
+                    return Ty::Unknown;
+                };
+                match decl.fields.iter().find(|f| f.name == name) {
+                    Some(field) => {
+                        let tparams = type_param_names(&decl.generics);
+                        subst(&self.lower(&field.ty, &tparams, None), &self.struct_map(decl, args))
+                    }
+                    None => {
+                        self.err(format!("`{type_name}` has no field named `{name}`"), span);
+                        Ty::Unknown
+                    }
+                }
+            }
+            Ty::Unknown | Ty::Param(_) => Ty::Unknown,
+            other => {
+                let msg = format!("a `{other}` has no fields");
+                self.err(msg, span);
+                Ty::Unknown
+            }
+        }
+    }
+
+    /// The type of the elements of something that can be indexed: an array, a slice, a
+    /// `ptr`, or a type with an `at` method. `None` if `ty` cannot be indexed.
+    fn element_of(&mut self, ty: &Ty, span: Span) -> Option<Ty> {
+        match strip(ty).clone() {
+            Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Ptr(inner) => Some(*inner),
+            Ty::Unknown | Ty::Param(_) | Ty::Prim(PrimTy::Str) => Some(Ty::Unknown),
+            Ty::Named(name, args) => {
+                // `value[i]` on a `type` calls its `at` method.
+                let has_at = self.methods.get(&name).is_some_and(|m| m.iter().any(|f| f.decl.name == "at"));
+                if has_at {
+                    if let Method::Found(sig, mut map) = self.find_method(ty, "at", span) {
+                        for param in &sig.tparams {
+                            map.entry(param.clone()).or_insert(Ty::Unknown);
+                        }
+                        return Some(strip(&subst(&sig.ret, &map)).clone());
+                    }
+                }
+                if name == "List" {
+                    return Some(args.first().cloned().unwrap_or(Ty::Unknown));
+                }
+                let declared = self.structs.contains_key(name.as_str()) || self.enums.contains_key(name.as_str());
+                if declared { None } else { Some(Ty::Unknown) }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a place is reached through a raw pointer, which the compiler does not track.
+    fn through_ptr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Unary { op: UnOp::Deref, .. } => true,
+            ExprKind::Index { recv, .. } => {
+                matches!(self.types.get(&recv.span).map(strip), Some(Ty::Ptr(_))) || self.through_ptr(recv)
+            }
+            ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } => self.through_ptr(recv),
+            _ => false,
+        }
+    }
+
+    fn index(&mut self, recv: &Ty, index: &Ty, span: Span, index_span: Span) -> Ty {
+        let index = strip(index);
+        let Some(element) = self.element_of(recv, span) else {
+            let msg = format!("a `{}` cannot be indexed", strip(recv));
+            self.err(msg, span);
+            return Ty::Unknown;
+        };
+        if matches!(strip(recv), Ty::Ptr(_)) && self.unsafe_depth == 0 {
+            self.err("indexing a `ptr` needs an `unsafe` block", span);
+        }
+        match index {
+            Ty::Range(_) => Ty::Slice(Box::new(element)),
+            Ty::Unknown => element,
+            other if is_int(other) => element,
+            other => {
+                let msg = format!("an index must be a whole number, found `{other}`");
+                self.err(msg, index_span);
+                element
+            }
+        }
+    }
+
+    fn try_value(&mut self, inner: &Ty, span: Span) -> Ty {
+        let ret = strip(&self.ret).clone();
+        match strip(inner) {
+            Ty::Failable(value) => {
+                if !matches!(ret, Ty::Failable(_) | Ty::Unknown) {
+                    self.err(
+                        format!("`?` hands an empty value to the caller, so this function must return a `T?`, not `{ret}`"),
+                        span,
+                    );
+                }
+                (**value).clone()
+            }
+            Ty::Errorable(value, error) => {
+                match &ret {
+                    Ty::Errorable(_, wanted) => {
+                        if !assignable(wanted, error) && !self.converts(wanted, error) {
+                            self.err(
+                                format!(
+                                    "`?` cannot turn a `{error}` into a `{wanted}`: add `extend {wanted} with From<{error}>`"
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                    Ty::Unknown => {}
+                    other => self.err(
+                        format!("`?` hands the error to the caller, so this function must return a `T!`, not `{other}`"),
+                        span,
+                    ),
+                }
+                (**value).clone()
+            }
+            Ty::Unknown => Ty::Unknown,
+            other => {
+                let msg = format!("`?` needs a value that can fail (`T?` or `T!`), found `{other}`");
+                self.err(msg, span);
+                Ty::Unknown
+            }
+        }
+    }
+
+    /// Whether `extend target with From<source>` exists.
+    fn converts(&self, target: &Ty, source: &Ty) -> bool {
+        let Some(key) = key_of(target) else { return false };
+        self.from_impls.iter().any(|(k, s)| *k == key && assignable(s, source))
+    }
+
+    fn cast(&mut self, from: &Ty, to: &Ty, span: Span) {
+        let simple = |t: &Ty| is_number(t) || matches!(t, Ty::Prim(PrimTy::Char | PrimTy::Bool));
+        let ok = match (from, to) {
+            (Ty::Unknown | Ty::Param(_), _) | (_, Ty::Unknown | Ty::Param(_)) => true,
+            (Ty::Ptr(_), Ty::Ptr(_)) => true,
+            (Ty::Ptr(_), other) | (other, Ty::Ptr(_)) => is_int(other),
+            (_, Ty::Prim(PrimTy::Bool)) => *from == bool_ty(),
+            (Ty::Prim(PrimTy::Char | PrimTy::Bool), other) => is_int(other),
+            (other, Ty::Prim(PrimTy::Char)) => is_int(other),
+            _ => simple(from) && simple(to),
+        };
+        if !ok {
+            self.err(format!("`as` cannot convert a `{from}` to a `{to}`"), span);
+        }
+    }
+
+    fn unary(&mut self, op: UnOp, ty: &Ty, span: Span) -> Ty {
+        let value = strip(ty).clone();
+        if value == Ty::Unknown {
+            return Ty::Unknown;
+        }
+        match op {
+            UnOp::Neg if is_number(&value) => value,
+            UnOp::BitNot if is_int(&value) => value,
+            UnOp::Not if value == bool_ty() => value,
+            UnOp::Deref => match value {
+                Ty::Ptr(inner) => {
+                    if self.unsafe_depth == 0 {
+                        self.err("reading or writing through a `ptr` needs an `unsafe` block", span);
+                    }
+                    *inner
+                }
+                Ty::Heap(inner) => *inner,
+                other => {
+                    self.err(format!("`*` follows a pointer, but this is a `{other}`"), span);
+                    Ty::Unknown
+                }
+            },
+            UnOp::Neg => {
+                self.err(format!("`-` needs a number, found `{value}`"), span);
+                Ty::Unknown
+            }
+            UnOp::BitNot => {
+                self.err(format!("`~` needs a whole number, found `{value}`"), span);
+                Ty::Unknown
+            }
+            UnOp::Not => {
+                self.err(format!("`!` needs a `bool`, found `{value}`"), span);
+                Ty::Unknown
+            }
+        }
+    }
+
+    /// The type of two numbers combined by an operator.
+    fn numeric(&mut self, op: BinOp, left: &Ty, right: &Ty, span: Span) -> Ty {
+        let (l, r) = (strip(left), strip(right));
+        if matches!(l, Ty::Unknown | Ty::Param(_)) || matches!(r, Ty::Unknown | Ty::Param(_)) {
+            return Ty::Unknown;
+        }
+        let result = match (l, r) {
+            (Ty::IntLit, Ty::IntLit) => Some(Ty::IntLit),
+            (Ty::IntLit | Ty::FloatLit, Ty::IntLit | Ty::FloatLit) => Some(Ty::FloatLit),
+            (Ty::Prim(p), Ty::IntLit) | (Ty::IntLit, Ty::Prim(p)) if is_number(&Ty::Prim(*p)) => Some(Ty::Prim(*p)),
+            (Ty::Prim(p), Ty::FloatLit) | (Ty::FloatLit, Ty::Prim(p)) if float_bits(*p).is_some() => Some(Ty::Prim(*p)),
+            (Ty::Prim(a), Ty::Prim(b)) if is_number(l) && is_number(r) => {
+                if widens(*b, *a) {
+                    Some(Ty::Prim(*a))
+                } else if widens(*a, *b) {
+                    Some(Ty::Prim(*b))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        match result {
+            Some(ty) => ty,
+            None => {
+                let hint = if is_number(l) && is_number(r) { ": convert one side with `as`" } else { "" };
+                self.err(format!("`{}` cannot combine a `{l}` and a `{r}`{hint}", op_word(op)), span);
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, left: &Ty, right: &Ty, span: Span) -> Ty {
+        let (l, r) = (strip(left).clone(), strip(right).clone());
+        match op {
+            BinOp::And | BinOp::Or => {
+                for side in [&l, &r] {
+                    if !assignable(&bool_ty(), side) {
+                        self.err(format!("`{}` needs `bool` on both sides, found `{side}`", op_word(op)), span);
+                        break;
+                    }
+                }
+                bool_ty()
+            }
+            BinOp::Eq | BinOp::Ne => {
+                if !assignable(&l, &r) && !assignable(&r, &l) {
+                    self.err(format!("a `{l}` cannot be compared with a `{r}`"), span);
+                }
+                bool_ty()
+            }
+            BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                let chars = l == Ty::Prim(PrimTy::Char) && r == Ty::Prim(PrimTy::Char);
+                if !chars {
+                    self.numeric(op, &l, &r, span);
+                }
+                bool_ty()
+            }
+            BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd | BinOp::Shl | BinOp::Shr => {
+                let ty = self.numeric(op, &l, &r, span);
+                if ty != Ty::Unknown && !is_int(&ty) {
+                    self.err(format!("`{}` needs whole numbers, found `{ty}`", op_word(op)), span);
+                    return Ty::Unknown;
+                }
+                ty
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => self.numeric(op, &l, &r, span),
+        }
+    }
+
+    /// Checks that the target of an assignment may be changed.
+    fn check_assignable(&mut self, target: &'a Expr) {
+        match &target.kind {
+            // Writing through a pointer, or to an explicit `borrow` or copy, is checked elsewhere.
+            ExprKind::Unary { op: UnOp::Deref, .. } | ExprKind::Mode { .. } => {}
+            ExprKind::Path(_)
+            | ExprKind::SelfValue
+            | ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. } => {
+                // What a raw pointer leads to can always be written; `unsafe` covers it.
+                if self.through_ptr(target) {
+                    return;
+                }
+                let Some((name, local)) = self.root_local(target) else { return };
+                if matches!(local.ty, Ty::Borrow(_)) || (local.mutable && !matches!(local.ty, Ty::Ref(_))) {
+                    return;
+                }
+                let msg = if matches!(local.ty, Ty::Ref(_)) {
+                    format!("`{name}` is a `ref`, so nothing can be changed through it: it would have to be a `borrow`")
+                } else {
+                    format!("cannot change `{name}`: it is not declared `mut`")
+                };
+                self.err(msg, target.span);
+            }
+            _ => self.err("this cannot be assigned to", target.span),
+        }
+    }
+
+
+    // ----- interfaces and generics -----
+
+    /// Whether `ty` implements `interface`.
+    fn implements(&self, ty: &Ty, interface: &str) -> bool {
+        let ty = concrete(strip(ty));
+        match &ty {
+            Ty::Unknown | Ty::Never | Ty::NoneLit => true,
+            // A generic parameter implements what its bounds say, and what those require.
+            Ty::Param(param) => self.bounds.get(param).is_some_and(|bounds| {
+                bounds.iter().any(|b| b == interface || self.requires(b, interface, &mut HashSet::new()))
+            }),
+            _ if interface == "Deepcopy" => self.deep_copyable(&ty),
+            _ => key_of(&ty).is_some_and(|key| self.impls.contains(&(key, interface.to_string()))),
+        }
+    }
+
+    /// Whether implementing `interface` requires implementing `wanted` as well.
+    fn requires(&self, interface: &str, wanted: &str, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(interface.to_string()) {
+            return false;
+        }
+        let Some(decl) = self.interfaces.get(interface) else { return false };
+        decl.supers.iter().any(|sup| match &sup.kind {
+            TypeKind::Path(path) => path.segments[0] == wanted || self.requires(&path.segments[0], wanted, seen),
+            _ => false,
+        })
+    }
+
+    /// Checks the bounds of generic types used in `ty`: `Sorted<T: Ordered>` needs an ordered `T`.
+    fn type_bounds(&mut self, ty: &Ty, span: Span) {
+        match ty {
+            Ty::Named(name, args) => {
+                let generics = match (self.structs.get(name.as_str()).copied(), self.enums.get(name.as_str()).copied()) {
+                    (Some(decl), _) => Some(&decl.generics),
+                    (_, Some(decl)) => Some(&decl.generics),
+                    _ => None,
+                };
+                if let Some(generics) = generics {
+                    let bounds = bounds_of(generics);
+                    let names = type_param_names(generics);
+                    if names.len() == args.len() {
+                        for (param, arg) in names.iter().zip(args) {
+                            for interface in bounds.get(param).into_iter().flatten() {
+                                if !self.implements(arg, interface) {
+                                    self.err(
+                                        format!(
+                                            "`{name}` needs `{param}` to implement `{interface}`, but `{}` does not",
+                                            concrete(arg)
+                                        ),
+                                        span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                for arg in args {
+                    self.type_bounds(arg, span);
+                }
+            }
+            Ty::Failable(inner)
+            | Ty::Heap(inner)
+            | Ty::Ptr(inner)
+            | Ty::Slice(inner)
+            | Ty::Ref(inner)
+            | Ty::Borrow(inner)
+            | Ty::Range(inner)
+            | Ty::Array(inner, _) => self.type_bounds(inner, span),
+            Ty::Errorable(value, error) => {
+                self.type_bounds(value, span);
+                self.type_bounds(error, span);
+            }
+            Ty::Tuple(items) | Ty::Dynamic(items) => {
+                for item in items {
+                    self.type_bounds(item, span);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks a parameter's passing mode against its type.
+    fn param_mode(&mut self, mode: Mode, ty: &Ty, span: Span) {
+        let value = strip(ty);
+        match mode {
+            Mode::Copy => {
+                if !self.copyable(value, &mut HashSet::new()) {
+                    self.err(
+                        format!("a `{value}` owns a resource and cannot be passed by `copy`: use `ref`, `move` or `deep`"),
+                        span,
+                    );
+                }
+                self.needs_copy(value);
+            }
+            Mode::Deep if !self.deep_copyable(value) => {
+                let hint = match value {
+                    Ty::Param(name) => format!(": add the bound `{name}: Deepcopy`"),
+                    _ => String::new(),
+                };
+                self.err(format!("a `{value}` cannot be passed by `deep`: it does not implement `Deepcopy`{hint}"), span);
+            }
+            _ => {}
+        }
+    }
+
+    /// Remembers that the current function copies values of the generic parameters in `ty`.
+    /// Whether the real types can be copied is checked where the function is called.
+    fn needs_copy(&mut self, ty: &Ty) {
+        let mut params = Vec::new();
+        params_in(ty, &mut params);
+        for param in params {
+            self.copy_needs.insert((self.current_fn, param));
+        }
+    }
+
+    /// Checks every call of a generic function that copies its generic parameters.
+    fn finish_generics(&mut self) {
+        let calls = std::mem::take(&mut self.calls);
+        // A generic function that calls another one with its own parameter inherits the need.
+        loop {
+            let mut changed = false;
+            for call in &calls {
+                for (param, arg) in &call.map {
+                    if self.copy_needs.contains(&(call.callee, param.clone())) {
+                        let mut inner = Vec::new();
+                        params_in(arg, &mut inner);
+                        for name in inner {
+                            changed |= self.copy_needs.insert((call.caller, name));
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for call in &calls {
+            for (param, arg) in &call.map {
+                if self.copy_needs.contains(&(call.callee, param.clone())) && !self.copyable(arg, &mut HashSet::new()) {
+                    self.err(
+                        format!(
+                            "{} copies its `{param}`, but a `{}` owns a resource and cannot be copied",
+                            call.what,
+                            concrete(arg)
+                        ),
+                        call.span,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The parts of a method that an implementation must repeat exactly.
+    fn shape(&self, f: &FnDecl, tparams: &[String], self_ty: &Ty, map: &HashMap<String, Ty>) -> Shape {
+        let mut shape = Shape {
+            self_mode: None,
+            params: Vec::new(),
+            ret_mode: f.ret_mode,
+            ret: subst(&self.lower(&f.ret, tparams, Some(self_ty)), map),
+        };
+        for param in &f.params {
+            match &param.kind {
+                ParamKind::SelfParam => shape.self_mode = Some(param.mode),
+                ParamKind::Named { ty, .. } => {
+                    shape.params.push((param.mode, subst(&self.lower(ty, tparams, Some(self_ty)), map)))
+                }
+            }
+        }
+        shape
+    }
+
+    /// Checks `extend T with I`: required interfaces, method signatures, and `auto`.
+    fn conformance(&mut self, ext: &'a ExtendDecl, self_ty: &Ty, ext_tparams: &[String]) {
+        let Some(Type { kind: TypeKind::Path(path), span, .. }) = &ext.interface else { return };
+        let name = path.segments[0].as_str();
+        let Some(key) = key_of(self_ty) else { return };
+        let args: Vec<Ty> = path.generics.iter().map(|g| self.lower(g, ext_tparams, Some(self_ty))).collect();
+        self.bounds = bounds_of(&ext.generics);
+
+        let mut expected: Vec<(String, Shape)> = Vec::new();
+        let mut all_have_bodies = false;
+        if let Some(decl) = self.interfaces.get(name).copied() {
+            let tparams = type_param_names(&decl.generics);
+            let map: HashMap<String, Ty> = tparams.iter().cloned().zip(args.iter().cloned()).collect();
+            for f in decl.methods.iter().filter(|f| f.generics.is_empty()) {
+                expected.push((f.name.clone(), self.shape(f, &tparams, self_ty, &map)));
+            }
+            all_have_bodies = decl.methods.iter().all(|f| f.body.is_some());
+            for sup in &decl.supers {
+                let TypeKind::Path(sup_path) = &sup.kind else { continue };
+                let required = &sup_path.segments[0];
+                if !self.impls.contains(&(key.clone(), required.clone())) {
+                    self.err(
+                        format!("`{name}` requires `{required}`: add `extend {self_ty} with {required}`"),
+                        ext.target.span,
+                    );
+                }
+            }
+        } else {
+            let own = |self_mode, params, ret| Shape { self_mode, params, ret_mode: Mode::Move, ret };
+            match name {
+                "Drop" => expected.push(("drop".into(), own(Some(Mode::Borrow), Vec::new(), void()))),
+                "Deepcopy" => expected.push(("deepcopy".into(), own(Some(Mode::Ref), Vec::new(), self_ty.clone()))),
+                "From" => {
+                    let source = args.first().cloned().unwrap_or(Ty::Unknown);
+                    expected.push(("from".into(), own(None, vec![(Mode::Move, source)], self_ty.clone())));
+                }
+                _ => {}
+            }
+        }
+
+        match &ext.body {
+            ExtendBody::Methods(methods) => {
+                for f in methods {
+                    let Some((_, want)) = expected.iter().find(|(n, _)| *n == f.name) else { continue };
+                    let mut tparams = ext_tparams.to_vec();
+                    tparams.extend(type_param_names(&f.generics));
+                    if self.shape(f, &tparams, self_ty, &HashMap::new()) != *want {
+                        self.err(
+                            format!(
+                                "`{}` does not match the interface `{name}`: it must be declared `{}`",
+                                f.name,
+                                want.describe(&f.name)
+                            ),
+                            f.span,
+                        );
+                    }
+                }
+            }
+            ExtendBody::Auto => self.auto(name, &args, self_ty, all_have_bodies, *span),
+        }
+    }
+
+    /// Checks that `extend T with I auto;` can be generated.
+    fn auto(&mut self, interface: &str, args: &[Ty], self_ty: &Ty, all_have_bodies: bool, span: Span) {
+        let Ty::Named(type_name, type_args) = self_ty else {
+            if !self.interfaces.contains_key(interface) {
+                self.err(format!("`{interface}` can only be generated for a `type` or an `enum`"), span);
+            }
+            return;
+        };
+        match interface {
+            "Deepcopy" => {
+                // (description, type) of every part that has to be deep-copied.
+                let mut parts: Vec<(String, Ty)> = Vec::new();
+                if let Some(decl) = self.structs.get(type_name.as_str()).copied() {
+                    let tparams = type_param_names(&decl.generics);
+                    let map = self.struct_map(decl, type_args);
+                    for field in &decl.fields {
+                        parts.push((format!("field `{}`", field.name), subst(&self.lower(&field.ty, &tparams, None), &map)));
+                    }
+                } else if let Some(decl) = self.enums.get(type_name.as_str()).copied() {
+                    let tparams = type_param_names(&decl.generics);
+                    for variant in &decl.variants {
+                        for payload in &variant.payload {
+                            parts.push((format!("variant `{}`", variant.name), self.lower(payload, &tparams, None)));
+                        }
+                    }
+                }
+                for (what, ty) in parts {
+                    if !self.deep_copyable(&ty) {
+                        self.err(
+                            format!(
+                                "`Deepcopy` cannot be generated for `{type_name}`: its {what} is a `{ty}`, which cannot be deep-copied; write `deepcopy` by hand"
+                            ),
+                            span,
+                        );
+                    }
+                }
+            }
+            "Drop" => {}
+            "From" => {
+                let source = args.first().cloned().unwrap_or(Ty::Unknown);
+                let carriers = self.enums.get(type_name.as_str()).copied().map_or(0, |decl| {
+                    let tparams = type_param_names(&decl.generics);
+                    let carries = |v: &&Variant| v.payload.len() == 1 && self.lower(&v.payload[0], &tparams, None) == source;
+                    decl.variants.iter().filter(carries).count()
+                });
+                if carriers != 1 {
+                    self.err(
+                        format!(
+                            "`From<{source}>` can only be generated for an enum with exactly one variant that carries just a `{source}`; write `from` by hand"
+                        ),
+                        span,
+                    );
+                }
+            }
+            _ if all_have_bodies => {}
+            _ => self.err(
+                format!("`auto` needs every method of `{interface}` to have a body in the interface"),
+                span,
+            ),
+        }
+    }
+
+    // ----- method calls -----
+
+    /// Finds a method of an interface, searching the interfaces it requires as well.
+    fn interface_method(&self, interface: &str, name: &str, seen: &mut HashSet<String>) -> Option<(&'a InterfaceDecl, &'a FnDecl)> {
+        if !seen.insert(interface.to_string()) {
+            return None;
+        }
+        let decl = *self.interfaces.get(interface)?;
+        if let Some(f) = decl.methods.iter().find(|f| f.name == name) {
+            return Some((decl, f));
+        }
+        decl.supers.iter().find_map(|sup| match &sup.kind {
+            TypeKind::Path(path) => self.interface_method(&path.segments[0], name, seen),
+            _ => None,
+        })
+    }
+
+    /// The signature of an interface method, with `Self` standing for `self_ty`.
+    fn interface_sig(&self, decl: &'a InterfaceDecl, f: &'a FnDecl, self_ty: &Ty) -> Sig {
+        let owner = Owner {
+            generics: type_param_names(&decl.generics),
+            bounds: HashMap::new(),
+            self_ty: self_ty.clone(),
+        };
+        self.sig(&FnInfo { decl: f, owner: Some(Rc::new(owner)), is_extern: false }, None)
+    }
+
+    fn find_method(&mut self, recv: &Ty, name: &str, span: Span) -> Method {
+        let recv = strip(recv).clone();
+        if recv == Ty::Unknown {
+            return Method::Opaque;
+        }
+        // Arrays and slices know their length.
+        if matches!(recv, Ty::Array(..) | Ty::Slice(_)) && name == "len" {
+            let sig = Sig {
+                tparams: Vec::new(),
+                own: 0,
+                self_mode: Some(Mode::Ref),
+                params: Vec::new(),
+                ret: Ty::Prim(PrimTy::Int64),
+                is_extern: false,
+                id: 0,
+                bounds: HashMap::new(),
+            };
+            return Method::Found(sig, HashMap::new());
+        }
+
+        // A generic parameter only has the methods of its interfaces.
+        if let Ty::Param(param) = &recv {
+            let bounds = self.bounds.get(param).cloned().unwrap_or_default();
+            for interface in &bounds {
+                if let Some((decl, f)) = self.interface_method(interface, name, &mut HashSet::new()) {
+                    return Method::Found(self.interface_sig(decl, f, &recv), HashMap::new());
+                }
+            }
+            // Built-in interfaces have no declaration to look at yet.
+            if bounds.iter().any(|b| !self.interfaces.contains_key(b.as_str())) {
+                return Method::Opaque;
+            }
+            self.err(
+                format!("`{param}` has no method `{name}`: only methods of its interfaces can be called on a generic parameter"),
+                span,
+            );
+            return Method::Opaque;
+        }
+
+        let Some(key) = key_of(&recv) else { return Method::Opaque };
+        let own = self.methods.get(&key).and_then(|m| m.iter().find(|f| f.decl.name == name)).cloned();
+        if let Some(info) = own {
+            let sig = self.sig(&info, None);
+            let mut map = HashMap::new();
+            if let Some(owner) = &info.owner {
+                for generic in &owner.generics {
+                    map.insert(generic.clone(), Ty::Unknown);
+                }
+                bind(&owner.self_ty, &recv, &mut map);
+            }
+            return Method::Found(sig, map);
+        }
+
+        // A method the interface itself provides a body for.
+        let implemented: Vec<String> =
+            self.impls.iter().filter(|(k, _)| *k == key).map(|(_, interface)| interface.clone()).collect();
+        for interface in &implemented {
+            if let Some((decl, f)) = self.interface_method(interface, name, &mut HashSet::new()) {
+                return Method::Found(self.interface_sig(decl, f, &recv), HashMap::new());
+            }
+        }
+
+        if self.structs.contains_key(key.as_str()) || self.enums.contains_key(key.as_str()) {
+            self.err(format!("`{key}` has no method named `{name}`"), span);
+        }
+        Method::Opaque
+    }
+
+    fn method_call(&mut self, recv: &'a Expr, name: &str, args: &'a [Expr], span: Span) -> Ty {
+        let recv_ty = self.infer(recv);
+        let (sig, map) = match self.find_method(&recv_ty, name, span) {
+            Method::Found(sig, map) => (sig, map),
+            Method::Opaque => {
+                for arg in args {
+                    self.infer(arg);
+                }
+                return Ty::Unknown;
+            }
+        };
+
+        match sig.self_mode {
+            None => self.err(
+                format!("`{name}` has no `self` parameter: call it as `{}::{name}(...)`", strip(&recv_ty)),
+                span,
+            ),
+            Some(Mode::Borrow) if matches!(recv_ty, Ty::Ref(_)) => self.err(
+                format!("`{name}` changes its receiver, so it must be passed with `borrow`, not `ref`"),
+                recv.span,
+            ),
+            Some(mode @ (Mode::Ref | Mode::Borrow)) if matches!(recv.kind, ExprKind::Mode { mode: Mode::Move | Mode::Copy | Mode::Deep, .. }) => {
+                self.err(format!("`{name}` takes its receiver by `{}`", mode_word(mode)), recv.span)
+            }
+            _ => {}
+        }
+        self.call(&sig, map, args, &format!("`{name}`"), span)
+    }
+
+    // ----- switch -----
+
+    fn switch(&mut self, subject: &'a Expr, arms: &'a [Arm], span: Span) -> Ty {
+        let subject_ty = self.infer(subject);
+        let subject_ty = strip(&subject_ty).clone();
+
+        // The enum being switched over, its generic arguments, and the variants that can occur.
+        let cases: Option<(&'a EnumDecl, Vec<Ty>, Vec<&'a str>)> = match &subject_ty {
+            Ty::Named(name, args) => self.enums.get(name.as_str()).copied().map(|decl| {
+                (decl, args.clone(), decl.variants.iter().map(|v| v.name.as_str()).collect())
+            }),
+            Ty::Variant(name, variant) => self.enums.get(name.as_str()).copied().map(|decl| {
+                let only = decl.variants.iter().filter(|v| v.name == *variant).map(|v| v.name.as_str()).collect();
+                (decl, Vec::new(), only)
+            }),
+            Ty::Dynamic(options) => key_of(&subject_ty).and_then(|key| self.enums.get(key.as_str()).copied()).map(|decl| {
+                let whole = options.iter().any(|o| matches!(o, Ty::Named(..)));
+                let listed = decl
+                    .variants
+                    .iter()
+                    .filter(|v| whole || options.iter().any(|o| matches!(o, Ty::Variant(_, w) if *w == v.name)))
+                    .map(|v| v.name.as_str())
+                    .collect();
+                (decl, Vec::new(), listed)
+            }),
+            _ => None,
+        };
+
+        let mut covered: Vec<&str> = Vec::new();
+        let mut outcomes: Vec<Outcome> = Vec::new();
+        let mut has_default = false;
+        let mut bools = (false, false);
+        let mut result = Ty::Never;
+
+        for arm in arms {
+            self.scopes.push(HashMap::new());
+            match &arm.pattern.kind {
+                PatternKind::Default => {
+                    if has_default {
+                        self.err("there is already a `default` arm", arm.pattern.span);
+                    }
+                    has_default = true;
+                }
+                PatternKind::Literal(literal) => {
+                    let literal_ty = self.infer(literal);
+                    if cases.is_some() {
+                        self.err(
+                            format!("expected a variant of `{subject_ty}`, like `{subject_ty}::Name`"),
+                            arm.pattern.span,
+                        );
+                    } else {
+                        self.coerce(&subject_ty, &literal_ty, arm.pattern.span);
+                    }
+                    match literal.kind {
+                        ExprKind::Bool(true) => bools.0 = true,
+                        ExprKind::Bool(false) => bools.1 = true,
+                        _ => {}
+                    }
+                }
+                PatternKind::Outcome { case, binding } => {
+                    // The type of the value this case carries, if it carries one.
+                    let carried = match (&subject_ty, case) {
+                        (Ty::Failable(inner), Outcome::Some) => Some((**inner).clone()),
+                        (Ty::Failable(_), Outcome::None) => None,
+                        (Ty::Errorable(value, _), Outcome::Ok) => Some((**value).clone()),
+                        (Ty::Errorable(_, error), Outcome::Error) => Some((**error).clone()),
+                        (Ty::Unknown, _) => Some(Ty::Unknown),
+                        (Ty::Failable(_), _) => {
+                            self.err(format!("a `{subject_ty}` is matched with `some` and `none`"), arm.pattern.span);
+                            Some(Ty::Unknown)
+                        }
+                        (Ty::Errorable(..), _) => {
+                            self.err(format!("a `{subject_ty}` is matched with `ok` and `error`"), arm.pattern.span);
+                            Some(Ty::Unknown)
+                        }
+                        _ => {
+                            self.err(
+                                format!("`{}` matches a `T?` or `T!`, but the value is a `{subject_ty}`", case.word()),
+                                arm.pattern.span,
+                            );
+                            Some(Ty::Unknown)
+                        }
+                    };
+                    if outcomes.contains(case) {
+                        self.err(format!("`{}` is already handled above", case.word()), arm.pattern.span);
+                    }
+                    outcomes.push(*case);
+                    match (binding, carried) {
+                        (Some(name), Some(ty)) if ty != void() => self.declare(name, ty, false),
+                        (Some(name), _) => self.err(
+                            format!("`{}` carries no value here, so `{name}` has nothing to name", case.word()),
+                            arm.pattern.span,
+                        ),
+                        _ => {}
+                    }
+                }
+                PatternKind::Variant { path, bindings } => {
+                    let enum_name = self.type_name(&path.segments[0]);
+                    let variant_name = path.segments.get(1).map_or("", |s| s.as_str());
+                    match &cases {
+                        Some((decl, _, possible)) if decl.name == enum_name => {
+                            if !possible.contains(&variant_name) {
+                                self.err(
+                                    format!("the value can never be `{enum_name}::{variant_name}` here"),
+                                    arm.pattern.span,
+                                );
+                            } else if covered.contains(&variant_name) {
+                                self.err(
+                                    format!("`{enum_name}::{variant_name}` is already handled above"),
+                                    arm.pattern.span,
+                                );
+                            } else if let Some(v) = decl.variants.iter().find(|v| v.name == variant_name) {
+                                covered.push(&v.name);
+                            }
+                        }
+                        Some((decl, ..)) => self.err(
+                            format!("this is a variant of `{enum_name}`, but the value is a `{}`", decl.name),
+                            arm.pattern.span,
+                        ),
+                        None if subject_ty != Ty::Unknown => self.err(
+                            format!("a `{subject_ty}` is not an enum, so it has no variants to match"),
+                            arm.pattern.span,
+                        ),
+                        None => {}
+                    }
+
+                    // The names stand for the values the variant carries.
+                    let args = cases.as_ref().map_or(&[][..], |(_, args, _)| args.as_slice());
+                    if let Some(decl) = self.enums.get(enum_name.as_str()).copied() {
+                        if let Some(variant) = decl.variants.iter().find(|v| v.name == variant_name) {
+                            let tparams = type_param_names(&decl.generics);
+                            let map: HashMap<String, Ty> = if args.len() == tparams.len() {
+                                tparams.iter().cloned().zip(args.iter().cloned()).collect()
+                            } else {
+                                tparams.iter().map(|t| (t.clone(), Ty::Unknown)).collect()
+                            };
+                            for (binding, payload) in bindings.iter().zip(&variant.payload) {
+                                let ty = subst(&self.lower(payload, &tparams, None), &map);
+                                self.declare(binding, ty, false);
+                            }
+                        }
+                    }
+                }
+            }
+            let body = self.infer(&arm.body);
+            // Arms of different types are fine as long as the value is not used.
+            result = unify(&result, &body).unwrap_or_else(void);
+            self.scopes.pop();
+        }
+
+        let needed: &[Outcome] = match &subject_ty {
+            Ty::Failable(_) => &[Outcome::Some, Outcome::None],
+            Ty::Errorable(..) => &[Outcome::Ok, Outcome::Error],
+            _ => &[],
+        };
+        if !has_default && !needed.is_empty() {
+            let missing: Vec<String> =
+                needed.iter().filter(|case| !outcomes.contains(case)).map(|case| format!("`{}`", case.word())).collect();
+            if !missing.is_empty() {
+                self.err(
+                    format!("not every case is handled: missing {}; add it or a `default` arm", missing.join(", ")),
+                    span,
+                );
+            }
+        } else if !has_default {
+            match &cases {
+                Some((decl, _, possible)) => {
+                    let missing: Vec<String> = possible
+                        .iter()
+                        .filter(|v| !covered.contains(v))
+                        .map(|v| format!("`{}::{v}`", decl.name))
+                        .collect();
+                    if !missing.is_empty() {
+                        self.err(
+                            format!("not every case is handled: missing {}; add them or a `default` arm", missing.join(", ")),
+                            span,
+                        );
+                    }
+                }
+                None if subject_ty == Ty::Unknown || bools == (true, true) => {}
+                None => self.err(
+                    format!("a `switch by` over a `{subject_ty}` cannot list every value: add a `default` arm"),
+                    span,
+                ),
+            }
+        }
+        result
+    }
+}

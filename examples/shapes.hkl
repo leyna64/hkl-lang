@@ -1,0 +1,95 @@
+// The running example from the design discussion.
+
+type Vec2 {
+    float32 x;
+    float32 y;
+}
+
+enum Shape {
+    float32 Circle,
+    Vec2 Rect,
+    Empty,
+    (float32, float32) Ellipse,
+}
+
+interface HasArea {
+    float32 area(ref self);
+}
+
+extend Shape with HasArea {
+    float32 area(ref self) {
+        return switch by self {
+            Shape::Circle r         => { 3.14159 * r * r; }
+            Shape::Rect size        => { size.x * size.y; }
+            Shape::Empty            => { 0.0; }
+            Shape::Ellipse (rx, ry) => { 3.14159 * rx * ry; }
+        };
+    }
+}
+
+// One copy of this function is compiled per variant of Shape.
+float32 total(ref dynamic<Shape> s, copy int32 count) {
+    return (ref s).area() * count as float32;
+}
+
+// The local form: branch once here, then the rest is compiled per variant.
+float32 area_local(ref Shape s) {
+    dynamic<Shape::Circle, Shape::Rect> narrowed = ref s;
+    return {
+        switch by narrowed {
+            Shape::Circle r  => { 3.14159 * r * r; }
+            Shape::Rect size => { size.x * size.y; }
+        };
+    };
+}
+
+extern "C" {
+    ptr<uint8> malloc(copy uint64 size);
+    void free(move ptr<uint8> data);
+}
+
+type Memory {
+    ptr<uint8> data;
+    int size;
+}
+
+extend Memory {
+    // A custom constructor: `new Memory(1024)?` calls this.
+    Memory! new(copy int size) {
+        ptr<uint8> data = unsafe { malloc(size as uint64); };
+        return Memory { data = move data; size = copy size; };
+    }
+
+    void fill(borrow self) {
+        unsafe {
+            for (int i in 0..self.size) {
+                *offset(copy self.data, copy i) = 0;
+            }
+        }
+    }
+}
+
+extend Memory with Drop {
+    void drop(borrow self) {
+        unsafe {
+            free(copy self.data);
+        }
+    }
+}
+
+copy ptr<uint8> offset(copy ptr<uint8> base, copy int index) {
+    return base;
+}
+
+void consume(move Memory memory) { }
+
+int! main() {
+    Shape circle = Shape::Circle(2.0);
+    float32 sum = total(ref circle, 3) + area_local(ref circle);
+
+    mut Memory buf = new Memory(1024)?;
+    (borrow buf).fill();
+    consume(move buf);                       // moved; later use of buf is an error
+    heap Memory big = new Memory(1 << 20)?;
+    return 0;
+}

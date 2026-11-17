@@ -1,0 +1,72 @@
+// Errors and conversion between error types.
+
+enum ConfigError {
+    String BadSyntax,
+    Error FileProblem,
+}
+
+extend ConfigError with From<Error> {
+    ConfigError from(move Error e) {
+        return ConfigError::FileProblem(move e);
+    }
+}
+
+type Config {
+    public String name;
+    int32 retries;
+}
+
+extern "C" {
+    int32 puts(copy ptr<uint8> text);
+}
+
+String! read_file(ref str path) {
+    return Error::NotFound;
+}
+
+Config!ConfigError load(ref str path) {
+    String text = read_file(ref path)?;
+    if (ref text).is_empty() {
+        return ConfigError::BadSyntax(new String("empty file"));
+    }
+    return new Config(move text, 3);
+}
+
+// The long form means exactly the same as `Config!ConfigError`.
+errorable<Config, ConfigError> load_default() {
+    return load("default.cfg");
+}
+
+bool contains(ref int[] items, copy int wanted) {
+    mut int i = 0;
+    while i < (ref items).len() {
+        if items[i] == wanted {
+            return true;
+        } else if items[i] > wanted {
+            break;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// The result mode is part of the signature: this hands back a copy of the field.
+copy int32 retries_of(ref Config config) {
+    return config.retries;
+}
+
+int32? first_retry(ref Config config) {
+    if config.retries == 0 {
+        return none;
+    }
+    int32 count = copy config.retries;
+    return count;
+}
+
+str describe(copy int code) {
+    return switch by code {
+        0 => "ok",
+        1 => "warning",
+        default => "error",
+    };
+}

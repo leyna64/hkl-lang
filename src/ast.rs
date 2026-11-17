@@ -1,0 +1,349 @@
+//! The syntax tree produced by the parser.
+
+use crate::token::{PrimTy, Span};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub public: bool,
+    pub kind: ItemKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemKind {
+    /// `import std::io;`
+    Import(Vec<String>),
+    Type(TypeDecl),
+    Enum(EnumDecl),
+    Interface(InterfaceDecl),
+    Extend(ExtendDecl),
+    Fn(FnDecl),
+    /// A module-level variable.
+    Global(VarDecl),
+    Extern(ExternBlock),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericParam {
+    pub name: String,
+    pub kind: GenericParamKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GenericParamKind {
+    /// Uppercase name, with optional interface bounds: `T: Ordered + Deepcopy`.
+    Type { bounds: Vec<Type> },
+    /// Lowercase name: `a` in `ref<a> str longest<a>(...)`.
+    Lifetime,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub public: bool,
+    pub ty: Type,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub name: String,
+    /// Empty for `Empty,`; one type for `float32 Circle,`; several for `(A, B) Ellipse,`.
+    pub payload: Vec<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    /// Interfaces this one requires: `interface Ordered: Equal { ... }`.
+    pub supers: Vec<Type>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtendDecl {
+    pub generics: Vec<GenericParam>,
+    pub target: Type,
+    pub interface: Option<Type>,
+    pub body: ExtendBody,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtendBody {
+    /// `extend Player with Deepcopy auto;`
+    Auto,
+    Methods(Vec<FnDecl>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnDecl {
+    pub public: bool,
+    /// How the result is handed back: `ref float32 f()`. `Move` when not written.
+    pub ret_mode: Mode,
+    /// Only for `ref<a>` and `borrow<a>` results.
+    pub ret_lifetime: Option<String>,
+    pub ret: Type,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<Param>,
+    /// `None` for interface method signatures and extern declarations.
+    pub body: Option<Block>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub mode: Mode,
+    /// Only for `ref<a>` and `borrow<a>`.
+    pub lifetime: Option<String>,
+    pub kind: ParamKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamKind {
+    SelfParam,
+    Named { ty: Type, name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Copy,
+    Deep,
+    Ref,
+    Borrow,
+    Move,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternBlock {
+    pub abi: String,
+    pub fns: Vec<FnDecl>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Type {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeKind {
+    Prim(PrimTy),
+    Path(TypePath),
+    /// `T?` or `failable<T>`.
+    Failable(Box<Type>),
+    /// `T!`, `T!E` or `errorable<T, E>`. No error type means the built-in `Error`.
+    Errorable(Box<Type>, Option<Box<Type>>),
+    Heap(Box<Type>),
+    Ptr(Box<Type>),
+    Dynamic(Vec<Type>),
+    Tuple(Vec<Type>),
+    /// `T[N]`
+    Array(Box<Type>, u64),
+    /// `T[]`
+    Slice(Box<Type>),
+    Ref { lifetime: Option<String>, inner: Box<Type> },
+    Borrow { lifetime: Option<String>, inner: Box<Type> },
+    /// A lifetime used as a generic argument: `a` in `Parser<a>`.
+    Lifetime(String),
+}
+
+/// `std::io::File`, `Shape::Circle`, `List<int>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypePath {
+    pub segments: Vec<String>,
+    pub generics: Vec<Type>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Let(VarDecl),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarDecl {
+    pub mutable: bool,
+    pub storage: Storage,
+    pub ty: Type,
+    pub name: String,
+    pub init: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    /// Unannotated: inline or on the stack.
+    Auto,
+    Stack,
+    Heap,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Int(u64),
+    Float(f64),
+    Str(String),
+    Char(char),
+    Bool(bool),
+    /// `none`: the empty value of a `T?`.
+    None,
+    Path(Vec<PathSegment>),
+    SelfValue,
+    New { ty: Type, args: Vec<Expr> },
+    /// `Memory { data = data; size = size; }`: builds a value field by field.
+    Init { ty: Type, fields: Vec<FieldInit> },
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    MethodCall { recv: Box<Expr>, name: String, args: Vec<Expr> },
+    Field { recv: Box<Expr>, name: String },
+    TupleField { recv: Box<Expr>, index: u64 },
+    Index { recv: Box<Expr>, index: Box<Expr> },
+    /// Postfix `?`.
+    Try(Box<Expr>),
+    Cast { expr: Box<Expr>, ty: Type },
+    /// `ref x`, `borrow x`, `move x`, `copy x`, `deep x`.
+    Mode { mode: Mode, expr: Box<Expr> },
+    Unary { op: UnOp, expr: Box<Expr> },
+    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    /// `op` is `None` for plain `=`, and the operator for `+=` and friends.
+    Assign { op: Option<BinOp>, target: Box<Expr>, value: Box<Expr> },
+    Range { lo: Box<Expr>, hi: Box<Expr> },
+    Tuple(Vec<Expr>),
+    Array(Vec<Expr>),
+    Block(Block),
+    Unsafe(Block),
+    /// `mode borrow (a, b) { ... }`: gives the listed variables (all variables when
+    /// `vars` is `None`) this mode wherever they appear in the block without one.
+    ModeBlock { mode: Mode, vars: Option<Vec<String>>, body: Block },
+    /// `els` is a `Block` or another `If`.
+    If { cond: Box<Expr>, then: Block, els: Option<Box<Expr>> },
+    While { cond: Box<Expr>, body: Block },
+    /// `for (int index in 0..n) { ... }`. Always a for-each over `iter`.
+    For { mutable: bool, ty: Type, var: String, iter: Box<Expr>, body: Block },
+    Switch { subject: Box<Expr>, arms: Vec<Arm> },
+    Return(Option<Box<Expr>>),
+    Break,
+    Continue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldInit {
+    pub name: String,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// One part of a path in an expression: `List<int>` in `List<int>::new`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathSegment {
+    pub name: String,
+    pub generics: Vec<Type>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+    Deref,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shl,
+    Shr,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternKind {
+    /// `default => ...` matches everything not listed.
+    Default,
+    Literal(Expr),
+    /// `Shape::Circle r`, `Shape::Ellipse (rx, ry)`, `Shape::Empty`.
+    Variant { path: TypePath, bindings: Vec<String> },
+    /// `some value`, `none`, `ok value`, `error why`: the cases of a `T?` or `T!`.
+    Outcome { case: Outcome, binding: Option<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Some,
+    None,
+    Ok,
+    Error,
+}
+
+impl Outcome {
+    pub fn word(self) -> &'static str {
+        match self {
+            Outcome::Some => "some",
+            Outcome::None => "none",
+            Outcome::Ok => "ok",
+            Outcome::Error => "error",
+        }
+    }
+}

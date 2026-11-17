@@ -1,0 +1,89 @@
+// Generics, interfaces with bounds, lifetimes and automatic implementations.
+
+public interface Equal {
+    bool equal(ref self, ref Self other);
+}
+
+public interface Ordered: Equal {
+    bool less(ref self, ref Self other);
+}
+
+// `int` has to say that it can be compared before `max::<int>` accepts it.
+extend int with Equal {
+    bool equal(ref self, ref int other) {
+        return self == other;
+    }
+}
+
+extend int with Ordered {
+    bool less(ref self, ref int other) {
+        return self < other;
+    }
+}
+
+public type Pair<A, B> {
+    A first;
+    B second;
+}
+
+type Player {
+    String name;
+    List<int> scores;
+    int[4] slots;
+}
+
+extend Player with Deepcopy auto;
+
+extend<T: Deepcopy + Ordered> List<T> {
+    public T! largest(ref self) {
+        mut T best = deep self[0];
+        for (int item in 1..(ref self).len()) {
+            if (ref best).less(ref self[item]) {
+                best = deep self[item];
+            }
+        }
+        return best;
+    }
+}
+
+T max<T: Ordered>(copy T a, copy T b) {
+    return if (ref a).less(ref b) { b; } else { a; };
+}
+
+// Both inputs and the result share the lifetime `a`.
+ref<a> str longest<a>(ref<a> str x, ref<a> str y) {
+    return if (ref x).len() > (ref y).len() { x; } else { y; };
+}
+
+type Parser<a> {
+    ref<a> str source;
+    int position;
+}
+
+int checksum(ref uint8[] bytes) {
+    mut int sum = 0;
+    for (uint8 b in ref bytes) {
+        sum = (sum << 5 ^ sum >> 2) + b as int;
+    }
+    return sum & 0xFFFF_FFFF;
+}
+
+void demo() {
+    List<List<int>> grid = new List<List<int>>();
+    mut List<int> row = new List<int>();
+    (borrow row).push(1);
+    (int, String) entry = (1, new String("one"));
+    int[3] numbers = [1, 2, 3];
+    Pair<int, float> p = new Pair<int, float>(copy entry.0, 2.5e-1);
+    mut int bigger = max::<int>(copy numbers[0], -numbers[1]);
+    unsafe {
+        ptr<int> raw = address_of(borrow bigger);
+        *raw = 7;
+    }
+}
+
+ptr<int> address_of(borrow int value) {
+    return unsafe { raw_address(borrow value); };
+}
+
+extern "C" ptr<int> raw_address(borrow int value);

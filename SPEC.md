@@ -1,0 +1,451 @@
+# hkl language specification (draft 0)
+
+Status: design decisions agreed in discussion. The lexer, parser, name resolution, type
+checker and a first C code generator are implemented. `cargo run -- run examples/hello.hkl`
+compiles a program to C, builds it with clang and runs it. The borrow checker does not
+exist yet, and the code generator covers a subset (see "Code generation").
+
+## Purpose
+
+hkl should feel like C, with the memory model and ideas that made Rust
+successful. It is a compiled, statically typed systems programming language.
+
+Guiding rules:
+
+- Small and explicit: no hidden allocation, no exceptions, no implicit copies of owning values.
+- Memory safe outside `unsafe`: no use-after-free, no double free, no aliased mutation.
+- Keywords over sigils (`ref`, `borrow`, `move` instead of `&`, `&mut`).
+- Declarations are type-first, as in C.
+
+## Lexical rules
+
+- Type names start with an uppercase letter; values, functions and modules start lowercase.
+  Built-in types (`int`, `float32`, `failable`, ...) are keywords. This keeps `Foo<Bar> x`
+  unambiguous against `a < b > c`.
+- Statements end with `;`.
+- Comments: `// line` and `/* block */`.
+- Paths use `::` (`Shape::Circle`, `std::io`).
+
+## Primitive types
+
+| Kind | Types | Notes |
+|---|---|---|
+| Signed integers | `int8`, `int16`, `int32`, `int64` | `int` means `int64` |
+| Unsigned integers | `uint8`, `uint16`, `uint32`, `uint64` | |
+| Floats | `float16`, `float32`, `float64` | `float` means `float64` on all platforms; `float128` and `float256` are reserved for later |
+| Other | `bool`, `char` (Unicode scalar), `void` | |
+
+- No implicit narrowing conversions; use `as`.
+- Numeric literals adapt to the type they are used with.
+- Integer overflow traps in debug builds.
+
+## Compound types
+
+- `String`: owned UTF-8 text. `str`: borrowed view.
+- `T[N]`: fixed-size inline array. `T[]`: borrowed slice. `List<T>`: growable list.
+- `ptr<T>`: raw pointer, usable only in `unsafe`.
+- `heap<T>`: owning pointer to a heap allocation.
+
+## Type declarations
+
+```
+type Vec2 {
+    float32 x;
+    float32 y;
+}
+
+enum Shape {
+    float32 Circle,               // payload type first, then variant name
+    Vec2 Rect,
+    Empty,                        // no payload
+    (float32, float32) Ellipse,   // several values
+}
+
+type List<T> { ... }
+```
+
+- Each enum variant is a type in its own right (`Shape::Circle`).
+
+## Variables and mutability
+
+- Immutable by default; `mut` opts in.
+- `new T(args)` calls the constructor. It has nothing to do with allocation.
+- A type without a constructor gets an automatic one that takes its fields in order.
+- A custom constructor is a function named `new` in an `extend` block. It may fail:
+  `Memory! new(copy int size) { ... }`, called as `new Memory(1024)?`.
+- A custom constructor replaces the automatic one. Inside the type's own `extend` blocks,
+  a value is built field by field: `Memory { data = data; size = size; }`. Every field must
+  be given. Directly in the condition of `if`, `while` or `switch by` it needs parentheses.
+
+```
+Vec2 a = new Vec2(1.0, 2.0);
+mut int count = 0;
+```
+
+## Allocation
+
+The compiler never chooses the heap silently.
+
+| Form | Meaning |
+|---|---|
+| unannotated | Inline or on the stack |
+| `stack` | Guaranteed stack; compile error if impossible |
+| `heap` | Guaranteed heap; the value is an owning `heap<T>` |
+
+A recursive type without `heap` is a compile error that says to add it.
+
+## Passing modes
+
+Every parameter declares exactly one mode; a parameter without one is a compile
+error. At a call site the mode is required when passing a named variable, and
+omitted for literals and temporaries.
+
+| Mode | Meaning | Restriction |
+|---|---|---|
+| `copy` | Shallow copy; caller keeps the original | Only types that own no resource |
+| `deep` | Deep copy | Type must implement `Deepcopy` |
+| `ref` | Shared read-only reference | |
+| `borrow` | Exclusive mutable reference | Variable must be `mut` |
+| `move` | Ownership transfers; caller cannot use it afterwards | |
+
+A type is copyable when all its fields are copyable and it has no destructor.
+The compiler determines this itself; there is no annotation.
+
+```
+float32 scale(ref Vec2 v, copy float32 factor) { ... }
+
+scale(ref a, 2.0);
+(borrow buf).fill();
+consume(move buf);
+```
+
+## Mode blocks
+
+A `mode` block gives variables a default mode for a whole block.
+
+```
+mode borrow {            // every variable written without a mode is borrowed
+    a = b + c;           // (borrow a) = (borrow b) + (borrow c)
+}
+
+mode borrow (a) {        // only the listed variables
+    mode copy (b, c) {
+        a = b + c + move d;   // (borrow a) = (copy b) + (copy c) + (move d)
+    }
+}
+```
+
+- Without a list the block covers every variable; with a list, only those named.
+- Blocks nest. The innermost block that covers a variable decides its mode.
+- An explicit mode always wins over the block.
+- The block mode applies to every mention of a covered variable, including the target of
+  an assignment. `mode copy { a = b + c; }` therefore assigns to a copy of `a` that dies
+  with the statement, and has no effect on `a`. The compiler warns about this, and about
+  `(copy a) = ...` and `(deep a) = ...` in general.
+
+## Lifetimes
+
+Full Rust-style borrow checking with lifetimes.
+
+- Syntax: `ref<a> T` and `borrow<a> T`.
+- Rust's elision rules apply, so most functions write no lifetime.
+
+## Functions and blocks
+
+```
+float32 area(ref Shape s) {
+    return switch by s {
+        Shape::Circle r  => { 3.14159 * r * r; }
+        Shape::Rect size => { size.x * size.y; }
+    };
+}
+```
+
+- Return type first, then name.
+- Blocks are expressions; the value of a block is the value of its last statement.
+- `switch by` must be exhaustive. An arm `Variant name => ...` binds the payload;
+  `Variant (a, b) => ...` binds several values; `Variant => ...` binds nothing.
+  `default => ...` is the catch-all arm.
+- `for` is always a for-each: `for (int index in 0..n) { ... }`. The loop variable is declared
+  with its type and is immutable like any other variable; `for (mut T x in ref xs)` opts in.
+  A variable used as the collection needs a mode: `for (uint8 b in ref bytes)`.
+- Control flow: `if`, `else`, `while`, `for`, `break`, `continue`, all usable as expressions.
+
+## dynamic
+
+`dynamic<...>` asks the compiler to generate one specialised copy of the code
+per enum variant, the way generics do per type. It trades compile time for
+run time.
+
+- As a parameter: `float32 area(ref dynamic<Shape> s)` compiles to one function per variant.
+  A caller that knows the variant statically calls the specialised function with no branch;
+  otherwise it branches once and then calls it.
+- As a local: `dynamic<Shape::Circle, Shape::Rect> x = s;` branches once at that line and
+  compiles the rest of the function once per variant.
+- `dynamic<Shape>` is shorthand for all variants of `Shape`.
+
+## Optional values and errors
+
+| Sugar | Long form | Meaning |
+|---|---|---|
+| `T?` | `failable<T>` | A `T` or nothing |
+| `T!` | `errorable<T, Error>` | A `T` or a built-in `Error` |
+| `T!E` | `errorable<T, E>` | A `T` or a custom error `E` |
+
+- There is no null.
+- `Error` is a built-in enum (`OutOfMemory`, `Io`, `NotFound`, `InvalidArgument`, ...).
+- Postfix `?` on an expression propagates the failure to the caller.
+- `switch by` looks inside instead of passing the failure on. A `T?` has the cases `some`
+  and `none`; a `T!` has `ok` and `error`. A name after the case stands for the value it
+  carries. Both cases must be handled, or a `default` given.
+
+```
+switch by divide(a, b) {
+    ok value  => { show(value); }
+    error why => { println("failed"); }
+}
+
+int size = switch by find(items, 3) {
+    some index => index,
+    none       => 0,
+};
+```
+
+- `some`, `ok` and `error` are only special at the start of a `switch by` arm; elsewhere
+  they are ordinary names.
+- When `?` crosses from one error type to another, the target type must implement the
+  built-in `From<E>` interface; `?` calls it. Without it, the mismatch is a compile error.
+
+```
+int! main() {
+    mut Memory buf = new Memory(1024)?;
+    return 0;
+}
+
+extend ConfigError with From<Error> {
+    ConfigError from(move Error e) { return ConfigError::FileProblem(e); }
+}
+```
+
+## Interfaces and extensions
+
+`interface` declares a set of methods (Rust's trait). `extend` adds methods to
+a type, or implements an interface for it.
+
+```
+interface HasArea {
+    float32 area(ref self);
+}
+
+extend Shape with HasArea {
+    float32 area(ref self) { ... }
+}
+
+extend Vec2 {
+    float32 length(ref self) { ... }
+}
+```
+
+- Generics are monomorphised and bounded by interfaces: `T max<T: Ordered>(copy T a, copy T b)`.
+- Built-in interfaces: `Drop` (destructor), `Deepcopy` (enables `deep`), `From<E>` (error conversion).
+- `extend Player with Deepcopy auto;` asks the compiler to generate the implementation.
+  It requires every field to implement `Deepcopy`. Write the body by hand for special cases.
+- `auto` works with every built-in interface. User interfaces can support it too, by
+  defining how their automatic implementation is generated (syntax still to be designed).
+
+## Modules
+
+- One file is one module.
+- `import std::io;`
+- Everything is private by default; `public` exports.
+
+## Unsafe and C interop
+
+- `unsafe { }` blocks allow raw pointer use.
+- `extern "C"` declares C functions.
+
+## Provisional syntax chosen while writing the parser
+
+These were not discussed; they are the parser's current behaviour and open to change.
+
+- Literals (`1`, `"x"`, `true`) are patterns in `switch by` too.
+- An arm body is a block, or an expression followed by `,`.
+- `a..b` is a range.
+- Explicit generic arguments on a lowercase function need `::<`: `max::<int>(a, b)`.
+  After an uppercase name, `<` opens them directly: `new List<int>()`.
+- `if`, `while`, `for`, `switch`, `unsafe` and `{ }` need no `;` when used as a statement.
+- A generic extension declares its parameters after `extend`: `extend<T: Ordered> List<T> { ... }`.
+- An interface lists required interfaces after `:`: `interface Ordered: Equal { ... }`.
+- Module-level variables: `int limit = 10;`, `mut int counter = 0;`.
+- All keywords are reserved, so `new`, `type`, `heap`, `stack`, `by`, `with`, `auto`, `in`
+  and the mode words cannot be used as names. Construction is always `new T(...)`.
+- Operators: `+ - * / %`, `== != < > <= >=`, `&& || !`, `& | ^ ~ << >>`, `as`,
+  `= += -= *= /= %=`, unary `*` to read through a `ptr<T>`.
+- Strings use `"..."` with `\n \t \r \0 \\ \" \' \xNN \u{...}` and cannot span lines.
+  Characters use `'x'`.
+
+## Provisional rules chosen while writing name resolution
+
+- A mode is required on every variable or part of one that is handed to a call: `take(ref a)`,
+  `take(ref c.n)`, `take(copy items[0])`, `Shape::Circle(move r)`, `(ref v).len()`.
+  Reading a field or an element (`c.n`, `items[i]`) is not a call and needs none.
+- Storing a variable needs a mode as well: `Memory b = move a;`, `b = copy a;`,
+  `Memory { size = copy size; }`. Arithmetic such as `c += a` or `a + 1` only reads and needs none.
+- `return a;` needs no mode. The function signature says how the result is handed back:
+  `ref float32 f(...)`, `copy int get(ref self)`. Without a mode the result is moved out.
+- `none` is the empty value of a `T?`.
+- Implicit conversions: a `T` becomes a `T?` or `T!`, and a number widens to a larger type
+  of the same kind (`int32` to `int64`). Everything else needs `as`.
+- A parameter accepts only its own mode, except that a `move` parameter also accepts
+  `copy` and `deep`, which hand over a copy and keep the caller's value.
+- A name may not be declared twice in the same block; an inner block may reuse it.
+- A pattern may leave out the names to ignore the payload: `Shape::Circle => ...`.
+- A lifetime argument may be left out: `Parser` for `type Parser<a>`.
+- An interface is not a type: `void f(ref Named n)` is an error, `void f<T: Named>(ref T n)` is right.
+- An `extend ... with I` block must contain exactly the methods of `I`; methods with a
+  body in the interface are optional.
+- Built in until the standard library exists: `String`, `List<T>`, `Error`, and the
+  interfaces `Drop` (`drop`), `Deepcopy` (`deepcopy`), `From<E>` (`from`).
+- `import` and paths through modules (`std::io::read`) are rejected: modules are not implemented.
+
+## Provisional rules chosen while writing the type checker
+
+- A function that returns a value must end with `return`. The value of the last statement
+  of a function body is not returned implicitly.
+- A function returning `T!E` may `return` a `T` or an `E`: `return Error::NotFound;`.
+- A string literal is a `str`. It does not become a `String` by itself, because that would
+  allocate invisibly: write `new String("text")`.
+- A whole-number literal fits any integer or float type; a decimal literal fits any float type.
+- Widening keeps the kind: signed to larger signed, unsigned to larger unsigned, float to
+  larger float. `uint8` to `int` needs `as`.
+- `as` converts between numbers, `char` and whole numbers, `bool` to a whole number, and
+  between pointers and whole numbers.
+- Calling an `extern` function and following a `ptr` with `*` need an `unsafe` block.
+- Only a `mut` variable can be assigned to or passed with `borrow`. A variable declared
+  without a value (`int x;`) may be assigned later without `mut`.
+- Nothing can be changed through a `ref`; a method with `borrow self` needs a `borrow` receiver.
+- `copy` is rejected for a type that implements `Drop` or contains `String`, `List`, `Error`,
+  a `heap<T>` or a `borrow`. `deep` needs `Deepcopy`.
+- `switch by` over an enum must name every variant or have `default`; over a
+  `dynamic<...>` only the listed variants may and must appear; over other values (except
+  `bool` with both cases) it needs `default`.
+- `if` and `switch by` branches may have different types when the value is not used.
+- A `type` or `enum` may not contain itself except behind `heap<T>`, `ptr<T>` or a list.
+- `==` and `!=` work on any two values of the same type.
+
+Not checked yet: methods of `String`, `List`, `str` and slices. Their results have an
+unknown type, which fits everywhere.
+
+## Interfaces and generics: rules as implemented
+
+- A call of a generic function checks its bounds: `max(true, false)` is rejected when `bool`
+  does not implement `Ordered`. A generic caller must declare the bound itself (`<U: Ordered>`).
+- A generic type checks its bounds wherever it is named: `Sorted<bool>` for `type Sorted<T: Ordered>`.
+- Built-in types get an interface the same way as others: `extend int with Ordered { ... }`.
+- A bound is satisfied by an interface that requires it: `U: Ordered` is enough where
+  `Equal` is wanted, if `interface Ordered: Equal`.
+- `extend T with I` must also implement every interface `I` requires.
+- A method in `extend T with I` must repeat the interface's signature exactly: `self` mode,
+  parameter modes and types, result mode and type. `Self` and `T` are interchangeable.
+- The built-in interfaces have fixed signatures: `void drop(borrow self)`,
+  `T deepcopy(ref self)`, `T from(move E)`.
+- Copying a generic value (`copy value`, or a `copy T` parameter) is allowed inside the
+  function and checked at every call: the type the function is used with must be copyable.
+  The requirement passes through generic callers.
+- A `copy` parameter of a type that owns a resource is an error at the declaration; a
+  `deep` parameter needs `Deepcopy`, for a generic `T` as the bound `T: Deepcopy`.
+- `auto` is accepted for: `Deepcopy`, when every field or payload can be deep-copied;
+  `Drop`; `From<E>`, on an enum with exactly one variant that carries just an `E`, which
+  then wraps the error; and a user interface whose methods all have bodies.
+
+## Code generation
+
+`hklc build file.hkl [-o program]` writes `program.c` and `hkl_runtime.c` next to the
+program and compiles them with clang. `hklc run file.hkl` builds and runs. `hklc emit-c`
+prints the C.
+
+Supported: all number types except `float16`/`float128`/`float256`, `bool`, `char`, `str`,
+`type`, `enum`, `ptr<T>`, `ref`/`borrow`, `T?`, `T!`, `?`, `none`, `From` (written or `auto`),
+functions, methods, constructors, field initialisers, `switch by` (enums, numbers, strings, `T?`, `T!`),
+`if`, `while`, `for` over a range, `break`, `continue`, blocks as values, mode blocks,
+`unsafe`, `extern "C"`, `heap` variables, `Drop`, and `deep` with `Deepcopy`.
+
+Generics are supported: generic functions, generic types, methods of generic types,
+methods called through an interface bound, and methods whose body is written in the
+interface.
+
+Arrays (`T[N]`), slices (`T[]`), indexing, array literals, and `for` over an array, a slice
+or a list are supported. An index into an array, slice or list is checked; out of range
+stops the program with exit code 101.
+
+Not supported yet, and reported as such: tuples, slicing with a range (`xs[1..3]`),
+`heap<T>` as a type, module-level variables with non-literal values, `==` on a `type` or
+`enum`.
+
+Rules that came with collections:
+
+- `value[i]` on a `type` calls its `at` method, which must return a reference:
+  `ref T at(ref self, copy int index)`. It is used for reading and for `value[i] = x`.
+- `for (T x in ref value)` works on any `type` that has `len` and `at` methods.
+- The loop variable and the names in a `switch by` arm are views: the collection or value
+  keeps owning what they show.
+- An array passed where a slice is expected becomes a view of all its elements.
+- `(ref xs).len()` works on arrays and slices.
+- A `ptr<T>` can be indexed inside `unsafe`: `data[i]`. There is no check.
+- What a raw pointer leads to is not tracked. Writing through one does not release the old
+  value, and `move data[i]` takes the value out without marking anything. This is what
+  `List` is built on.
+- `size_of::<T>()` gives the size of a `T` in bytes.
+- `panic("message")` stops the program with exit code 101.
+
+How it works:
+
+- Generic code is compiled once per set of type arguments it is used with. `max(3, 9)` and
+  `max(a_money, b_money)` become two C functions; `Pair<int, bool>` and `Pair<bool, int>`
+  become two C structs. Only what the program uses is generated.
+- A method call on a generic parameter is resolved when the copy is generated, so it is a
+  direct call with no lookup at run time.
+- Generic arguments follow from the arguments of a call, or from the type a value is stored
+  into (`Maybe<int> m = Maybe::Nothing;`). Where neither decides them, the compiler asks
+  for them to be written out, as in `name::<int>(...)`.
+- A `switch by` pattern never repeats generic arguments: `Maybe::Just value`, not
+  `Maybe<int>::Just value`.
+- `dynamic<...>` compiles as its enum. The per-variant copies are not generated yet, so it
+  is correct but not faster.
+- Destructors: a variable whose type implements `Drop`, or contains such a type, is
+  released at the end of its scope, and before `return`, `break`, `continue` and `?`.
+  `move x` and `return x` hand the value on instead. A by-value parameter is released by
+  the function that received it. Assigning to a variable releases its old value first.
+- Known gaps in destructors: a temporary that is never stored (an unused call result) is
+  not released; moving a field out of a value that has a destructor is rejected; names
+  bound in a `switch by` arm are views into the enum and must not be moved.
+- `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
+- Integer overflow does not trap yet.
+
+The prelude (`src/prelude.hkl`) is appended to every program until there is a standard
+library. It is written in hkl and provides:
+
+- `print`, `println`, `print_int`, `print_float`, `print_char`, `panic`, `size_of`.
+- The `Error` enum (`OutOfMemory`, `NotFound`, `PermissionDenied`, `InvalidArgument`, `Io`).
+- Methods on `str`: `len`, `is_empty`, `byte`.
+- `List<T>`: `new List<T>()`, `len`, `is_empty`, `push`, `pop`, `at`, `clear`, indexing,
+  `for` loops, `Drop` (releases every element, then the memory) and `Deepcopy`.
+- `String`: `new String("text")`, `len`, `is_empty`, `push_byte`, `push_str`, `as_str`,
+  `equals`, and `Deepcopy`.
+
+`List` and `String` use `unsafe`, `ptr<T>` and a few C functions for raw memory
+(`hkl_mem_alloc`, `hkl_mem_realloc`, `hkl_mem_free`), the way Rust's standard library does.
+
+## Compiler plan
+
+1. Compiler written in Rust, emitting C.
+2. Build order: lexer, parser, type checker, interfaces and generics, C code generation,
+   then the borrow checker last (it only rejects programs and never changes generated code).
+3. Once it works, rewrite the compiler in hkl.
+
+## Open questions
+
+- Exact contents of the built-in `Error` enum: to be extended while writing the standard library.
+- Syntax for defining the `auto` implementation of a user interface whose methods need
+  something from the type. For now `auto` works when every method has a body.
+- Standard library scope needed for self-hosting.

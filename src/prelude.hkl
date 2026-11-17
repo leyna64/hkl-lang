@@ -1,0 +1,221 @@
+// Declarations every hkl program can use. This file is appended to the program
+// until there is a real standard library with modules.
+
+extern "C" {
+    void hkl_print_str(ref str text);
+    void hkl_print_int(copy int value);
+    void hkl_print_float(copy float value);
+    void hkl_print_char(copy char value);
+    void hkl_panic(ref str message);
+    int hkl_str_len(ref str text);
+    uint8 hkl_str_byte(ref str text, copy int index);
+    str hkl_str_from(copy ptr<uint8> data, copy int len);
+    ptr<uint8> hkl_mem_alloc(copy int size);
+    ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size);
+    void hkl_mem_free(copy ptr<uint8> data);
+}
+
+public void print(ref str text) {
+    unsafe {
+        hkl_print_str(ref text);
+    }
+}
+
+public void println(ref str text) {
+    unsafe {
+        hkl_print_str(ref text);
+        hkl_print_char('\n');
+    }
+}
+
+public void print_int(copy int value) {
+    unsafe {
+        hkl_print_int(copy value);
+    }
+}
+
+public void print_float(copy float value) {
+    unsafe {
+        hkl_print_float(copy value);
+    }
+}
+
+public void print_char(copy char value) {
+    unsafe {
+        hkl_print_char(copy value);
+    }
+}
+
+// Stops the program with a message.
+public void panic(ref str message) {
+    unsafe {
+        hkl_panic(ref message);
+    }
+}
+
+// The size of a `T` in bytes. The compiler replaces every call with the real size.
+public int size_of<T>() {
+    return 0;
+}
+
+public enum Error {
+    OutOfMemory,
+    NotFound,
+    PermissionDenied,
+    InvalidArgument,
+    Io,
+}
+
+extend str {
+    // The number of bytes.
+    public int len(ref self) {
+        return unsafe { hkl_str_len(ref self); };
+    }
+
+    public bool is_empty(ref self) {
+        return (ref self).len() == 0;
+    }
+
+    public uint8 byte(ref self, copy int index) {
+        return unsafe { hkl_str_byte(ref self, copy index); };
+    }
+}
+
+// A growable list. Its elements live in one block of memory that the list owns.
+public type List<T> {
+    ptr<T> data;
+    int len;
+    int cap;
+}
+
+extend<T> List<T> {
+    public List<T> new() {
+        return List<T> { data = unsafe { hkl_mem_alloc(0) as ptr<T>; }; len = 0; cap = 0; };
+    }
+
+    public int len(ref self) {
+        return self.len;
+    }
+
+    public bool is_empty(ref self) {
+        return self.len == 0;
+    }
+
+    // Makes room for more elements by doubling the block.
+    void grow(borrow self) {
+        int wanted = if self.cap == 0 { 4; } else { self.cap * 2; };
+        unsafe {
+            self.data = hkl_mem_realloc(self.data as ptr<uint8>, wanted * size_of::<T>()) as ptr<T>;
+        }
+        self.cap = copy wanted;
+    }
+
+    public void push(borrow self, move T value) {
+        if self.len == self.cap {
+            (borrow self).grow();
+        }
+        unsafe {
+            self.data[self.len] = move value;
+        }
+        self.len += 1;
+    }
+
+    // Takes the last element out, or gives `none` if the list is empty.
+    public T? pop(borrow self) {
+        if self.len == 0 {
+            return none;
+        }
+        self.len -= 1;
+        unsafe {
+            return move self.data[self.len];
+        }
+    }
+
+    // The element at `index`. This is what `list[index]` and `for` loops use.
+    public ref T at(ref self, copy int index) {
+        if index < 0 || index >= self.len {
+            panic("list index out of range");
+        }
+        unsafe {
+            return self.data[index];
+        }
+    }
+
+    // Removes every element, releasing each one.
+    public void clear(borrow self) {
+        while self.len > 0 {
+            self.len -= 1;
+            unsafe {
+                T removed = move self.data[self.len];
+            }
+        }
+    }
+}
+
+extend<T> List<T> with Drop {
+    void drop(borrow self) {
+        (borrow self).clear();
+        unsafe {
+            hkl_mem_free(self.data as ptr<uint8>);
+        }
+    }
+}
+
+extend<T: Deepcopy> List<T> with Deepcopy {
+    List<T> deepcopy(ref self) {
+        mut List<T> result = new List<T>();
+        for (int i in 0..self.len) {
+            unsafe {
+                (borrow result).push(deep self.data[i]);
+            }
+        }
+        return result;
+    }
+}
+
+// Owned UTF-8 text.
+public type String {
+    List<uint8> bytes;
+}
+
+extend String {
+    public String new(ref str text) {
+        mut String result = String { bytes = new List<uint8>(); };
+        (borrow result).push_str(ref text);
+        return result;
+    }
+
+    // The number of bytes.
+    public int len(ref self) {
+        return self.bytes.len;
+    }
+
+    public bool is_empty(ref self) {
+        return self.bytes.len == 0;
+    }
+
+    public void push_byte(borrow self, copy uint8 byte) {
+        (borrow self.bytes).push(copy byte);
+    }
+
+    public void push_str(borrow self, ref str text) {
+        for (int i in 0..(ref text).len()) {
+            (borrow self.bytes).push((ref text).byte(copy i));
+        }
+    }
+
+    // A view of the text. It is only valid while the `String` is alive and unchanged.
+    public str as_str(ref self) {
+        return unsafe { hkl_str_from(copy self.bytes.data, copy self.bytes.len); };
+    }
+
+    public bool equals(ref self, ref str other) {
+        return (ref self).as_str() == other;
+    }
+}
+
+extend String with Deepcopy {
+    String deepcopy(ref self) {
+        return String { bytes = deep self.bytes; };
+    }
+}

@@ -1,0 +1,174 @@
+// A program that runs: build it with `hklc run examples/hello.hkl`.
+
+type Vec2 {
+    float32 x;
+    float32 y;
+}
+
+enum Shape {
+    float32 Circle,
+    Vec2 Rect,
+    Empty,
+    (float32, float32) Ellipse,
+}
+
+extend Shape {
+    float32 area(ref self) {
+        return switch by self {
+            Shape::Circle r         => { 3.0 * r * r; }
+            Shape::Rect size        => { size.x * size.y; }
+            Shape::Empty            => { 0.0; }
+            Shape::Ellipse (rx, ry) => { 3.0 * rx * ry; }
+        };
+    }
+
+    str name(ref self) {
+        return switch by self {
+            Shape::Circle => "circle",
+            Shape::Rect => "rect",
+            default => "other",
+        };
+    }
+}
+
+void show(ref str label, copy int value) {
+    print(ref label);
+    print(": ");
+    print_int(copy value);
+    println("");
+}
+
+// A type with a destructor: the compiler calls `drop` when the value dies.
+type Resource {
+    int id;
+}
+
+extend Resource with Drop {
+    void drop(borrow self) {
+        show("dropped resource", copy self.id);
+    }
+}
+
+void consume(move Resource resource) {
+    show("consumed resource", copy resource.id);
+}
+
+int factorial(copy int n) {
+    if n <= 1 {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+int? find_first_even(copy int from, copy int to) {
+    for (int i in from..to) {
+        if i % 2 == 0 {
+            return i;
+        }
+    }
+    return none;
+}
+
+enum MathError {
+    DivisionByZero,
+    Error Wrapped,
+}
+
+extend MathError with From<Error> auto;
+
+int!MathError divide(copy int a, copy int b) {
+    if b == 0 {
+        return MathError::DivisionByZero;
+    }
+    return a / b;
+}
+
+int! lookup(copy int key) {
+    if key < 0 {
+        return Error::NotFound;
+    }
+    return key * 10;
+}
+
+int!MathError combined(copy int key, copy int divisor) {
+    int found = lookup(copy key)?;          // an `Error` becomes a `MathError`
+    int result = divide(copy found, copy divisor)?;
+    return result;
+}
+
+// `?` passes an empty value on to the caller, so the caller must return a `T?` too.
+int? show_first_even(copy int from, copy int to) {
+    int value = find_first_even(copy from, copy to)?;
+    show("first even number", copy value);
+    return value;
+}
+
+int!MathError main() {
+    println("hello from hkl");
+
+    show("factorial(10)", factorial(10));
+
+    mut int sum = 0;
+    mut int i = 0;
+    while true {
+        i += 1;
+        if i > 100 {
+            break;
+        }
+        if i % 2 == 1 {
+            continue;
+        }
+        sum += i;
+    }
+    show("sum of even numbers to 100", copy sum);
+
+    Shape circle = Shape::Circle(2.0);
+    Shape rect = Shape::Rect(new Vec2(3.0, 4.0));
+    Shape ellipse = Shape::Ellipse(1.0, 2.0);
+    print((ref circle).name());
+    show(" area", (ref circle).area() as int);
+    print((ref rect).name());
+    show(" area", (ref rect).area() as int);
+    print((ref ellipse).name());
+    show(" area", (ref ellipse).area() as int);
+
+    show_first_even(7, 20);
+    show_first_even(7, 8);                  // finds nothing, so nothing is printed
+
+    int quotient = combined(4, 8)?;
+    show("combined(4, 8)", copy quotient);
+
+    // `switch by` looks inside a `T!` or `T?` instead of passing a failure on.
+    switch by divide(1, 0) {
+        ok value  => { show("1 / 0", copy value); }
+        error why => { println("1 / 0 failed"); }
+    }
+    switch by find_first_even(7, 8) {
+        some value => { show("found", copy value); }
+        none       => { println("no even number in 7..8"); }
+    }
+
+    mut int a = 0;
+    int b = 1;
+    int c = 2;
+    int d = 3;
+    mode borrow (a) {
+        mode copy (b, c) {
+            a = b + c + move d;
+        }
+    }
+    show("mode block result", copy a);
+
+    Resource first = new Resource(1);
+    Resource second = new Resource(2);
+    {
+        Resource inner = new Resource(3);
+        show("inner scope has resource", copy inner.id);
+    }
+    consume(move first);
+    heap Resource boxed = new Resource(4);
+    show("boxed resource", copy boxed.id);
+
+    println("leaving main");
+    return 0;
+}

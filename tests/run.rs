@@ -1,0 +1,540 @@
+//! End-to-end tests: compile hkl programs to C, build them with clang and run them.
+//! They are skipped when clang is not installed.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use hklc::driver;
+
+fn clang_available() -> bool {
+    Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Compiles and runs a program. Returns its output and exit code.
+fn run(name: &str, source: &str) -> Option<(String, i32)> {
+    if !clang_available() {
+        eprintln!("clang not found: skipping {name}");
+        return None;
+    }
+    let full = driver::with_prelude(source);
+    let checked = driver::check(&full).unwrap_or_else(|diags| {
+        let rendered: Vec<String> = diags.iter().map(|d| d.render(name, &full)).collect();
+        panic!("{}", rendered.join("\n\n"));
+    });
+    let c = driver::emit_c(&checked).unwrap_or_else(|diags| {
+        let rendered: Vec<String> = diags.iter().map(|d| d.render(name, &full)).collect();
+        panic!("{}", rendered.join("\n\n"));
+    });
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c_path = dir.join("program.c");
+    let runtime_path = dir.join("hkl_runtime.c");
+    let exe = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&c_path, c).unwrap();
+    std::fs::write(&runtime_path, driver::RUNTIME_C).unwrap();
+
+    let compiled = Command::new("clang")
+        .args(["-std=c11", "-O1", "-w", "-fno-builtin"])
+        .arg(&c_path)
+        .arg(&runtime_path)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "clang failed:\n{}", String::from_utf8_lossy(&compiled.stderr));
+
+    let output = Command::new(&exe).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    Some((text, output.status.code().unwrap_or(-1)))
+}
+
+/// Runs a program made of `decls` and a `main` with the given body, and returns what it prints.
+fn output(name: &str, decls: &str, body: &str) -> Option<String> {
+    let source = format!("{decls}\nint main() {{\n{body}\nreturn 0;\n}}\n");
+    let (text, code) = run(name, &source)?;
+    assert_eq!(code, 0, "program exited with {code}; output:\n{text}");
+    Some(text)
+}
+
+const SHOW: &str = "void show(copy int value) { print_int(copy value); println(\"\"); }";
+
+#[test]
+fn hello_example() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/hello.hkl")).unwrap();
+    let Some((text, code)) = run("hello", &source) else { return };
+    assert_eq!(code, 0);
+    let expected = "\
+hello from hkl
+factorial(10): 3628800
+sum of even numbers to 100: 2550
+circle area: 12
+rect area: 12
+other area: 6
+first even number: 8
+combined(4, 8): 5
+1 / 0 failed
+no even number in 7..8
+mode block result: 6
+inner scope has resource: 3
+dropped resource: 3
+consumed resource: 1
+dropped resource: 1
+boxed resource: 4
+leaving main
+dropped resource: 4
+dropped resource: 2
+";
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn shapes_example_runs() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shapes.hkl")).unwrap();
+    let Some((_, code)) = run("shapes", &source) else { return };
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn arithmetic_and_control_flow() {
+    let body = "
+        show(7 / 2); show(7 % 3); show(1 << 10); show(-5 + 2 * 3);
+        show((0xFF & 0x0F) | 0x30); show(6 ^ 3);
+        int32 small = 40000; int big = copy small; show(big * big);
+        float half = 0.5; show((half * 10.0) as int);
+        char letter = 'a'; show(letter as int);
+        mut int total = 0;
+        for (int i in 0..5) { if i == 2 { continue; } if i == 4 { break; } total += i; }
+        show(copy total);
+        int picked = if total > 3 { 100; } else { 200; };
+        show(copy picked);
+        bool both = total > 0 && picked == 100; bool either = total > 100 || picked == 100;
+        show(both as int); show(either as int);";
+    let Some(text) = output("arithmetic", SHOW, body) else { return };
+    assert_eq!(text, "3\n1\n1024\n1\n63\n5\n1600000000\n5\n97\n4\n100\n1\n1\n");
+}
+
+#[test]
+fn short_circuit_skips_the_right_side() {
+    let decls = format!("{SHOW} bool loud(copy int id, copy bool result) {{ show(copy id); return result; }}");
+    let body = "
+        bool a = loud(1, false) && loud(2, true);
+        bool b = loud(3, true) || loud(4, true);
+        bool c = loud(5, true) && loud(6, false);
+        show(a as int); show(b as int); show(c as int);";
+    let Some(text) = output("short_circuit", &decls, body) else { return };
+    assert_eq!(text, "1\n3\n5\n6\n0\n1\n0\n");
+}
+
+#[test]
+fn calls_happen_in_source_order() {
+    let decls = format!("{SHOW} int loud(copy int id) {{ show(copy id); return id; }} int add3(copy int a, copy int b, copy int c) {{ return a + b + c; }}");
+    let body = "show(add3(loud(1), loud(2) * loud(3), { loud(4); loud(5); }));";
+    let Some(text) = output("order", &decls, body) else { return };
+    assert_eq!(text, "1\n2\n3\n4\n5\n12\n");
+}
+
+#[test]
+fn structs_methods_and_borrows() {
+    let decls = format!(
+        "{SHOW}
+        type Account {{ int balance; int deposits; }}
+        extend Account {{
+            Account new(copy int start) {{ return Account {{ balance = copy start; deposits = 0; }}; }}
+            void deposit(borrow self, copy int amount) {{ self.balance += amount; self.deposits += 1; }}
+            copy int get(ref self) {{ return self.balance; }}
+        }}
+        void double(borrow Account account) {{ account.balance = account.balance * 2; }}
+        int peek(ref Account account) {{ return account.balance; }}"
+    );
+    let body = "
+        mut Account a = new Account(10);
+        (borrow a).deposit(5); (borrow a).deposit(7);
+        double(borrow a);
+        show((ref a).get()); show(peek(ref a)); show(copy a.deposits);
+        Account b = copy a;
+        a.balance = 1;
+        show(copy b.balance); show(copy a.balance);
+        mode borrow (a) { a.deposit(100); double(a); }
+        mode ref { show(peek(a)); }";
+    let Some(text) = output("structs", &decls, body) else { return };
+    assert_eq!(text, "44\n44\n2\n44\n1\n202\n");
+}
+
+#[test]
+fn enums_and_switch() {
+    let decls = format!(
+        "{SHOW}
+        type Point {{ int x; int y; }}
+        enum Event {{ Quit, int Key, Point Click, (int, int) Resize }}
+        int score(ref Event e) {{
+            return switch by e {{
+                Event::Quit => 0,
+                Event::Key code => code,
+                Event::Click at => at.x * 10 + at.y,
+                Event::Resize (w, h) => w * h,
+            }};
+        }}
+        int kind(ref dynamic<Event::Quit, Event::Key> e) {{
+            return switch by e {{ Event::Quit => {{ 1; }} Event::Key => {{ 2; }} }};
+        }}
+        str word(copy int n) {{ return switch by n {{ 1 => \"one\", 2 => \"two\", default => \"many\", }}; }}"
+    );
+    let body = "
+        Event quit = Event::Quit; Event key = Event::Key(65);
+        show(score(ref quit)); show(score(ref key));
+        show(score(Event::Click(new Point(3, 4)))); show(score(Event::Resize(6, 7)));
+        show(kind(ref quit)); show(kind(ref key));
+        println(word(1)); println(word(2)); println(word(9));
+        str s = \"two\";
+        show(switch by s { \"one\" => 1, \"two\" => 2, default => 0, });";
+    let Some(text) = output("enums", &decls, body) else { return };
+    assert_eq!(text, "0\n65\n34\n42\n1\n2\none\ntwo\nmany\n2\n");
+}
+
+#[test]
+fn destructors_run_once_and_in_order() {
+    let decls = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(copy self.id); }} }}
+        type Pair {{ Res first; Res second; }}
+        enum Holder {{ Empty, Res Full }}
+        void take(move Res r) {{ show(r.id + 1000); }}
+        Res make(copy int id) {{ Res r = new Res(copy id); return r; }}
+        void early(copy bool leave) {{ Res a = new Res(50); if leave {{ return; }} Res b = new Res(51); }}"
+    );
+    let body = "
+        Res a = new Res(1);
+        mut Res b = new Res(2);
+        { Res c = new Res(3); }
+        take(move a);
+        b = new Res(4);
+        Res made = make(5);
+        Pair pair = new Pair(new Res(6), new Res(7));
+        Holder holder = Holder::Full(new Res(8));
+        Holder empty = Holder::Empty;
+        for (int i in 0..2) { Res each = new Res(20 + i); if i == 0 { continue; } }
+        early(true); early(false);
+        heap Res boxed = new Res(9);
+        Res moved = new Res(10);
+        Res target = move moved;
+        show(0);";
+    let Some(text) = output("destructors", &decls, body) else { return };
+    // After `show(0)`: locals die in reverse order of declaration.
+    assert_eq!(text, "3\n1001\n1\n2\n20\n21\n50\n51\n50\n0\n10\n9\n8\n6\n7\n5\n4\n");
+}
+
+#[test]
+fn optional_values_and_errors() {
+    let decls = format!(
+        "{SHOW}
+        enum MyError {{ Small, Error Wrapped }}
+        extend MyError with From<Error> auto;
+        int? half(copy int n) {{ if n % 2 == 1 {{ return none; }} return n / 2; }}
+        int? quarter(copy int n) {{ int h = half(copy n)?; int q = half(copy h)?; return q; }}
+        int! checked(copy int n) {{ if n < 0 {{ return Error::InvalidArgument; }} return n; }}
+        int!MyError big(copy int n) {{ int c = checked(copy n)?; if c < 10 {{ return MyError::Small; }} return c * 2; }}
+        int!MyError chain(copy int n) {{ int b = big(copy n)?; show(copy b); return b; }}
+        int? report(copy int n) {{ int q = quarter(copy n)?; show(copy q); return q; }}"
+    );
+    let body = "report(20); report(6); report(7); chain(50); chain(5); chain(-1); show(99);";
+    let Some(text) = output("optional", &decls, body) else { return };
+    assert_eq!(text, "5\n100\n99\n");
+}
+
+#[test]
+fn an_error_from_main_becomes_the_exit_code() {
+    let source = "int! main() { println(\"before\"); int x = fail()?; println(\"after\"); return 0; } int! fail() { return Error::NotFound; }";
+    let Some((text, code)) = run("main_error", source) else { return };
+    assert_eq!(text, "before\n");
+    assert_eq!(code, 1);
+    let Some((_, code)) = run("main_code", "int main() { return 7; }") else { return };
+    assert_eq!(code, 7);
+}
+
+#[test]
+fn deep_copy_and_pointers() {
+    let decls = format!(
+        "{SHOW}
+        extern \"C\" {{ ptr<int> malloc(copy uint64 size); void free(move ptr<int> p); }}
+        type Cell {{ ptr<int> slot; }}
+        extend Cell {{
+            Cell new(copy int value) {{ ptr<int> slot = unsafe {{ malloc(8); }}; unsafe {{ *slot = copy value; }} return Cell {{ slot = move slot; }}; }}
+            copy int get(ref self) {{ return unsafe {{ *self.slot; }}; }}
+            void set(borrow self, copy int value) {{ unsafe {{ *self.slot = copy value; }} }}
+        }}
+        extend Cell with Drop {{ void drop(borrow self) {{ unsafe {{ free(copy self.slot); }} }} }}
+        extend Cell with Deepcopy {{ Cell deepcopy(ref self) {{ return new Cell((ref self).get()); }} }}
+        type Wrapper {{ Cell inner; int tag; }}
+        extend Wrapper with Deepcopy auto;"
+    );
+    let body = "
+        mut Cell a = new Cell(1);
+        Cell b = deep a;
+        (borrow a).set(2);
+        show((ref a).get()); show((ref b).get());
+        mut Wrapper w = new Wrapper(new Cell(10), 7);
+        Wrapper copied = deep w;
+        (borrow w.inner).set(11);
+        show((ref w.inner).get()); show((ref copied.inner).get()); show(copy copied.tag);";
+    let Some(text) = output("deep", &decls, body) else { return };
+    assert_eq!(text, "2\n1\n11\n10\n7\n");
+}
+
+#[test]
+fn unsupported_features_are_reported() {
+    let rejects = |source: &str, text: &str| {
+        let full = driver::with_prelude(source);
+        let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
+        let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    rejects("void main() { heap<int> boxed; }", "not supported");
+    rejects("void main() { (int, int) pair = (1, 2); }", "not supported");
+}
+
+#[test]
+fn switch_looks_inside_optional_values_and_errors() {
+    let decls = format!(
+        "{SHOW}
+        enum MyError {{ Small, int TooBig }}
+        int? half(copy int n) {{ if n % 2 == 1 {{ return none; }} return n / 2; }}
+        int!MyError check(copy int n) {{ if n < 0 {{ return MyError::Small; }} if n > 9 {{ return MyError::TooBig(copy n); }} return n; }}
+        int describe(copy int n) {{
+            return switch by check(copy n) {{
+                ok value => value,
+                error why => switch by why {{ MyError::Small => -1, MyError::TooBig amount => -amount, }},
+            }};
+        }}
+        int or_zero(move int? value) {{ return switch by value {{ some v => v, none => 0, }}; }}"
+    );
+    let body = "
+        show(describe(5)); show(describe(-3)); show(describe(40));
+        show(or_zero(half(8))); show(or_zero(half(7)));
+        int? kept = half(10);
+        switch by kept { some v => { show(v + 100); } default => { show(-100); } }
+        switch by half(3) { some v => { show(copy v); } none => { show(-2); } }";
+    let Some(text) = output("outcomes", &decls, body) else { return };
+    assert_eq!(text, "5\n-1\n-40\n4\n0\n105\n-2\n");
+}
+
+const ORDER: &str = "
+interface Equal { bool equal(ref self, ref Self other); }
+interface Ordered: Equal { bool less(ref self, ref Self other); }
+extend int with Equal { bool equal(ref self, ref int other) { return self == other; } }
+extend int with Ordered { bool less(ref self, ref int other) { return self < other; } }
+type Money { int cents; }
+extend Money with Equal { bool equal(ref self, ref Money other) { return self.cents == other.cents; } }
+extend Money with Ordered { bool less(ref self, ref Money other) { return self.cents < other.cents; } }
+T max<T: Ordered>(copy T a, copy T b) { return if (ref a).less(ref b) { b; } else { a; }; }
+T max3<T: Ordered>(copy T a, copy T b, copy T c) { return max(max(copy a, copy b), copy c); }
+bool same<T: Equal>(ref T a, ref T b) { return (ref a).equal(ref b); }
+";
+
+#[test]
+fn generic_functions_and_interface_bounds() {
+    let decls = format!("{SHOW} {ORDER}");
+    let body = "
+        show(max(3, 9)); show(max3(4, 8, 6)); show(max::<int>(-1, -2));
+        Money rich = max(new Money(500), new Money(200));
+        show(copy rich.cents);
+        Money richest = max3(new Money(1), new Money(3), new Money(2));
+        show(copy richest.cents);
+        show(same(ref rich, ref richest) as int); show(same(ref rich, ref rich) as int);
+        int32 small = max3(1, 2, 3) as int32; show(small as int);";
+    let Some(text) = output("generic_fns", &decls, body) else { return };
+    assert_eq!(text, "9\n8\n-1\n500\n3\n0\n1\n3\n");
+}
+
+#[test]
+fn generic_types_and_their_methods() {
+    let decls = format!(
+        "{SHOW}
+        type Pair<A, B> {{ A first; B second; }}
+        extend<A, B> Pair<A, B> {{
+            copy B get_second(ref self) {{ return self.second; }}
+            Pair<B, A> swap(ref self) {{ return new Pair<B, A>(copy self.second, copy self.first); }}
+            Pair<A, C> with_second<C>(ref self, copy C other) {{ return new Pair<A, C>(copy self.first, copy other); }}
+        }}
+        enum Maybe<T> {{ T Just, Nothing }}
+        extend<T> Maybe<T> {{
+            T or_else(ref self, copy T fallback) {{
+                return switch by self {{ Maybe::Just value => value, Maybe::Nothing => fallback, }};
+            }}
+            bool is_just(ref self) {{ return switch by self {{ Maybe::Just => true, Maybe::Nothing => false, }}; }}
+        }}
+        T first_of<T, U>(ref Pair<T, U> pair) {{ return copy pair.first; }}
+        Maybe<T> wrap<T>(copy T value, copy bool keep) {{ if keep {{ return Maybe::Just(copy value); }} return Maybe::Nothing; }}"
+    );
+    let body = "
+        Pair<int, bool> p = new Pair<int, bool>(7, true);
+        Pair<bool, int> q = (ref p).swap();
+        show(first_of(ref p)); show(copy q.second); show((ref p).get_second() as int);
+        Pair<int, char> r = (ref p).with_second('x');
+        show(r.second as int);
+        Maybe<int> five = Maybe::Just(5);
+        Maybe<int> nothing = Maybe::Nothing;
+        show((ref five).or_else(1)); show((ref nothing).or_else(1));
+        show((ref five).is_just() as int); show((ref nothing).is_just() as int);
+        Maybe<float> half = wrap(0.5, true);
+        show(((ref half).or_else(0.0) * 10.0) as int);
+        Maybe<Pair<int, int>> nested = Maybe::Just(new Pair<int, int>(3, 4));
+        Pair<int, int> inner = (ref nested).or_else(new Pair<int, int>(0, 0));
+        show(inner.first * inner.second);";
+    let Some(text) = output("generic_types", &decls, body) else { return };
+    assert_eq!(text, "7\n7\n1\n120\n5\n1\n1\n0\n5\n12\n");
+}
+
+#[test]
+fn generic_types_with_destructors_and_interface_bodies() {
+    let decls = format!(
+        "{SHOW}
+        type Box<T> {{ T value; int id; }}
+        extend<T> Box<T> with Drop {{ void drop(borrow self) {{ show(copy self.id); }} }}
+        Box<T> make<T>(move T value, copy int id) {{ return new Box<T>(move value, copy id); }}
+        void boxes() {{ Box<int> a = new Box<int>(1, 10); Box<bool> b = make(true, 20); Box<Box<int>> c = make(make(5, 30), 40); }}
+        interface Named {{
+            str name(ref self);
+            void greet(ref self) {{ print(\"hello \"); println((ref self).name()); }}
+        }}
+        type Cat {{ }}
+        type Dog {{ }}
+        extend Cat with Named {{ str name(ref self) {{ return \"cat\"; }} }}
+        extend Dog with Named {{
+            str name(ref self) {{ return \"dog\"; }}
+            void greet(ref self) {{ println(\"woof\"); }}
+        }}
+        void welcome<T: Named>(ref T guest) {{ (ref guest).greet(); }}"
+    );
+    let body = "
+        boxes();
+        Cat cat = new Cat(); Dog dog = new Dog();
+        (ref cat).greet(); (ref dog).greet();
+        welcome(ref cat); welcome(ref dog);";
+    let Some(text) = output("generic_drop", &decls, body) else { return };
+    // `c` dies first: its own destructor (40), then the box inside it (30).
+    assert_eq!(text, "40\n30\n20\n10\nhello cat\nwoof\nhello cat\nwoof\n");
+}
+
+#[test]
+fn a_generic_argument_that_cannot_be_worked_out_is_reported() {
+    let source = "enum Maybe<T> { T Just, Nothing } void take<T>(ref Maybe<T> m) { } void main() { take(Maybe::Nothing); }";
+    let full = driver::with_prelude(source);
+    let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
+    let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
+    assert!(diags.iter().any(|d| d.msg.contains("write")), "{diags:#?}");
+}
+
+#[test]
+fn arrays_and_slices() {
+    let decls = format!(
+        "{SHOW}
+        int sum(ref int[] values) {{ mut int total = 0; for (int v in ref values) {{ total += v; }} return total; }}
+        int last(ref int[] values) {{ return values[(ref values).len() - 1]; }}
+        int[3] triple(copy int n) {{ return [n, n * 2, n * 3]; }}
+        type Grid {{ int[4] cells; }}"
+    );
+    let body = "
+        mut int[5] xs = [1, 2, 3, 4, 5];
+        show(xs[0] + xs[4]); show((ref xs).len());
+        xs[2] = 30;
+        show(sum(ref xs)); show(last(ref xs));
+        int[5] copied = copy xs;
+        xs[0] = 100;
+        show(copy copied[0]); show(copy xs[0]);
+        int32[3] small = [7, 8, 9];
+        mut int total = 0;
+        for (int32 v in ref small) { total += v as int; }
+        show(copy total);
+        int[3] made = triple(4);
+        show(copy made[2]);
+        mut Grid grid = new Grid([0, 0, 0, 0]);
+        grid.cells[3] = 9;
+        show(grid.cells[3] + grid.cells[0]);
+        for (int i in 0..(ref made).len()) { show(copy made[i]); }";
+    let Some(text) = output("arrays", &decls, body) else { return };
+    assert_eq!(text, "6\n5\n42\n5\n1\n100\n24\n12\n9\n4\n8\n12\n");
+}
+
+#[test]
+fn an_index_out_of_range_stops_the_program() {
+    let Some((text, code)) = run("out_of_range", "int main() { int[3] xs = [1, 2, 3]; int i = 5; println(\"before\"); int x = copy xs[i]; println(\"after\"); return 0; }")
+    else {
+        return;
+    };
+    assert_eq!(text, "before\n");
+    assert_eq!(code, 101);
+    let Some((_, code)) = run("list_out_of_range", "int main() { mut List<int> xs = new List<int>(); (borrow xs).push(1); int x = copy xs[3]; return 0; }")
+    else {
+        return;
+    };
+    assert_eq!(code, 101);
+}
+
+#[test]
+fn lists() {
+    let decls = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        int total(ref List<int> values) {{ mut int sum = 0; for (int v in ref values) {{ sum += v; }} return sum; }}
+        List<int> squares(copy int n) {{ mut List<int> out = new List<int>(); for (int i in 0..n) {{ (borrow out).push(i * i); }} return out; }}
+        void fill() {{
+            mut List<Res> held = new List<Res>();
+            (borrow held).push(new Res(1)); (borrow held).push(new Res(2)); (borrow held).push(new Res(3));
+            show((ref held).len());
+            switch by (borrow held).pop() {{ some last => {{ show(copy last.id); }} none => {{ show(0); }} }}
+            show(copy held[0].id);
+        }}"
+    );
+    let body = "
+        mut List<int> xs = new List<int>();
+        show((ref xs).is_empty() as int);
+        for (int i in 0..10) { (borrow xs).push(i + 1); }
+        show((ref xs).len()); show(xs[0] + xs[9]); show(total(ref xs));
+        xs[4] = 500;
+        show(copy xs[4]);
+        switch by (borrow xs).pop() { some v => { show(copy v); } none => { show(-1); } }
+        show((ref xs).len());
+        List<int> sq = squares(5);
+        show(total(ref sq));
+        List<int> cloned = deep xs;
+        xs[0] = -7;
+        show(copy cloned[0]); show(copy xs[0]);
+        mut List<List<int>> nested = new List<List<int>>();
+        (borrow nested).push(squares(3)); (borrow nested).push(squares(4));
+        show(copy nested[1][3]);
+        fill();
+        show(1000);";
+    let Some(text) = output("lists", &decls, body) else { return };
+    // `fill`: the popped `Res` (3) is a view of the value handed out by `pop`; the two
+    // that stay in the list are released with it, last first.
+    assert_eq!(text, "1\n10\n11\n55\n500\n10\n9\n30\n1\n-7\n9\n3\n3\n1\n-2\n-1\n1000\n");
+}
+
+#[test]
+fn strings() {
+    let decls = format!(
+        "{SHOW}
+        String greeting(ref str name) {{ mut String out = new String(\"hello, \"); (borrow out).push_str(ref name); (borrow out).push_str(\"!\"); return out; }}
+        type Person {{ String name; int age; }}"
+    );
+    let body = "
+        show(\"abc\".len()); show(\"\".is_empty() as int); show(\"abc\".byte(1) as int);
+        String hello = greeting(\"hkl\");
+        println((ref hello).as_str());
+        show((ref hello).len());
+        show((ref hello).equals(\"hello, hkl!\") as int); show((ref hello).equals(\"other\") as int);
+        mut String copied = deep hello;
+        (borrow copied).push_str(\" again\");
+        println((ref copied).as_str()); println((ref hello).as_str());
+        Person person = new Person(new String(\"Ada\"), 36);
+        print((ref person.name).as_str()); show(copy person.age);
+        mut List<String> words = new List<String>();
+        (borrow words).push(new String(\"one\")); (borrow words).push(new String(\"two\"));
+        for (String word in ref words) { println((ref word).as_str()); }
+        show((ref words).len());";
+    let Some(text) = output("strings", &decls, body) else { return };
+    assert_eq!(text, "3\n1\n98\nhello, hkl!\n11\n1\n0\nhello, hkl! again\nhello, hkl!\nAda36\none\ntwo\n2\n");
+}
