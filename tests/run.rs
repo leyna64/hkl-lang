@@ -703,3 +703,17 @@ fn dynamic_parameters_get_one_copy_per_variant() {
     let doubled_rect = c.split("static int64_t hkl_f_doubled__v_Rect(").nth(2).unwrap().split("\n}\n").next().unwrap();
     assert!(doubled_rect.contains("hkl_f_area__v_Rect(") && !doubled_rect.contains("->tag"), "{doubled_rect}");
 }
+
+#[test]
+fn a_result_nobody_takes_is_released() {
+    let decls = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        Res make(copy int id) {{ return new Res(copy id); }}
+        Res? maybe(copy int id) {{ return new Res(copy id); }}"
+    );
+    let body = "make(1); show(10); maybe(2); show(20); Res kept = make(3); show(30);";
+    let Some(text) = output("discarded", &decls, body) else { return };
+    assert_eq!(text, "-1\n10\n-2\n20\n30\n-3\n");
+}

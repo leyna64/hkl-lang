@@ -1,9 +1,9 @@
 # hkl language specification (draft 0)
 
-Status: design decisions agreed in discussion. The lexer, parser, name resolution, type
-checker and a first C code generator are implemented. `cargo run -- run examples/hello.hkl`
-compiles a program to C, builds it with clang and runs it. The borrow checker does not
-exist yet, and the code generator covers a subset (see "Code generation").
+Status: the whole compiler pipeline is implemented in Rust: lexer, parser, name
+resolution, type checker, borrow checker and C code generator. `cargo run -- run
+examples/hello.hkl` compiles a program to C, builds it with clang and runs it. The
+compiler has not been rewritten in hkl yet.
 
 ## Purpose
 
@@ -145,10 +145,61 @@ mode borrow (a) {        // only the listed variables
 
 ## Lifetimes
 
-Full Rust-style borrow checking with lifetimes.
+- Syntax: `ref<a> T` and `borrow<a> T`. The names are checked for being declared.
+- Most functions write no lifetime. The borrow checker works without them; see below.
 
-- Syntax: `ref<a> T` and `borrow<a> T`.
-- Rust's elision rules apply, so most functions write no lifetime.
+## Borrow checking
+
+The borrow checker runs after the type checker, one function at a time, and only rejects
+programs. These are its rules.
+
+Values:
+
+- A variable cannot be used before it has a value (`int x;` followed by a read), or
+  before it has one on every path that leads to the use.
+- A variable cannot be used after it was moved away (`take(move a); look(ref a);`).
+  Giving it a new value makes it usable again.
+- A move on one path counts: after `if flag { take(move a); }`, `a` may have been moved.
+  A path that leaves the function does not count.
+- A move inside a loop is missed in the next round, so it is an error unless the
+  variable gets a new value in the same round or the loop is left right after.
+- An explicit `move` always moves, also for a plain number.
+- Only a whole variable can be moved. A part of one (`move p.first`), a loop variable and
+  a name in a `switch by` arm cannot, unless the value can be copied. Use `deep` or `ref`.
+
+Borrows:
+
+- While a `borrow` of a variable is alive, the variable cannot be used in any other way.
+- While a `ref` of a variable is alive, the variable cannot be changed, moved, or borrowed
+  for changing. Any number of `ref`s may be alive together.
+- A borrow is alive as long as something that holds it is still going to be used: it ends
+  at the last use of the reference, not at the end of the block. Inside a loop it lasts
+  to the end of the loop.
+- Inside one call, the borrows of all arguments start together, after the arguments have
+  been computed. `(borrow xs).push((ref xs).len())` is fine; `both(borrow a, ref a)` is not.
+- A `for` loop keeps its collection borrowed for the whole loop, and the names in a
+  `switch by` arm keep the value being switched over borrowed while they are in use.
+- Views count as references: a `str`, a slice, and any type with a reference field. The
+  `str` from `(ref s).as_str()` keeps `s` borrowed, so `s` cannot be changed while the
+  view is in use.
+
+How long references live:
+
+- A function may only return a reference or view that comes from what the caller handed
+  in: a `ref` or `borrow` parameter, `self`, or a view passed by value. Returning a
+  reference to a local variable or to a by-value parameter is an error.
+- The result of a method refers to its receiver; the result of a function may refer to
+  any of its reference arguments.
+- A reference cannot be stored in something that lives longer than the value it points
+  at: `(borrow names).push((ref s).as_str())` is an error when `s` dies before `names`.
+- A reference cannot be pointed somewhere else. Assigning to a `ref` or `borrow` variable,
+  or to a field of that type, writes through it.
+
+Limits:
+
+- Borrows are tracked per variable, not per field: borrowing `a.x` borrows all of `a`.
+- What is behind a `ptr<T>` is not tracked. `unsafe` code is responsible for it.
+- A generic `T` is assumed not to be a reference when its uses are checked.
 
 ## Functions and blocks
 
@@ -448,9 +499,9 @@ How it works:
   released at the end of its scope, and before `return`, `break`, `continue` and `?`.
   `move x` and `return x` hand the value on instead. A by-value parameter is released by
   the function that received it. Assigning to a variable releases its old value first.
-- Known gaps in destructors: a temporary that is never stored (an unused call result) is
-  not released; moving a field out of a value that has a destructor is rejected; names
-  bound in a `switch by` arm are views into the enum and must not be moved.
+- A call result that nobody takes is released right away.
+- Known gap in destructors: a temporary that is passed on by reference without being
+  stored (`look(ref new Res(1))`) is not released. That is a leak, not a safety problem.
 - `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
 - `+`, `-`, `*`, `/` and `%` on whole numbers stop the program (exit code 101) when the
   result does not fit the type or the divisor is zero. `hklc build --release` and
@@ -472,10 +523,11 @@ library. It is written in hkl and provides:
 
 ## Compiler plan
 
-1. Compiler written in Rust, emitting C.
-2. Build order: lexer, parser, type checker, interfaces and generics, C code generation,
-   then the borrow checker last (it only rejects programs and never changes generated code).
-3. Once it works, rewrite the compiler in hkl.
+1. Compiler written in Rust, emitting C. Done: lexer, parser, name resolution, type
+   checker, interfaces and generics, C code generation, modules, borrow checker.
+2. Still needed before step 3: a map type, reading and writing files, and text helpers
+   (number parsing, building text from numbers).
+3. Rewrite the compiler in hkl.
 
 ## Open questions
 

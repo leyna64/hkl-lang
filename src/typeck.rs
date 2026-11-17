@@ -30,6 +30,8 @@ pub struct TypeInfo {
     pub types: HashMap<Span, Ty>,
     /// For every call of something generic, the types its generic parameters stand for.
     pub call_maps: HashMap<Span, HashMap<String, Ty>>,
+    /// The `move` expressions whose value can be copied. Such a move takes nothing away.
+    pub copy_moves: HashSet<Span>,
 }
 
 /// Like `check`, and also returns what the code generator needs.
@@ -56,6 +58,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         calls: Vec::new(),
         types: HashMap::new(),
         call_maps: HashMap::new(),
+        copy_moves: HashSet::new(),
         file_starts: &module.file_starts,
         current_file: 0,
         impl_methods: HashSet::new(),
@@ -66,7 +69,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
     }
     c.finish_generics();
     c.diags.sort_by_key(|d| d.span.start);
-    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps })
+    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves })
 }
 
 // ----- types -----
@@ -553,6 +556,7 @@ struct Checker<'a> {
     /// The type of every expression, for the code generator.
     types: HashMap<Span, Ty>,
     call_maps: HashMap<Span, HashMap<String, Ty>>,
+    copy_moves: HashSet<Span>,
     file_starts: &'a [u32],
     /// The file of the function being checked.
     current_file: usize,
@@ -1055,7 +1059,12 @@ impl<'a> Checker<'a> {
                 }
                 value
             }
-            Mode::Move => ty,
+            Mode::Move => {
+                if self.copyable(&value, &mut HashSet::new()) {
+                    self.copy_moves.insert(span);
+                }
+                ty
+            }
         }
     }
 

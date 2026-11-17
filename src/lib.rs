@@ -1,6 +1,7 @@
 //! The hkl compiler. See SPEC.md for the language.
 
 pub mod ast;
+pub mod borrowck;
 pub mod codegen;
 pub mod diag;
 pub mod driver;

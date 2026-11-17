@@ -1,0 +1,248 @@
+//! The borrow checker: programs that use memory wrongly must be rejected, and
+//! programs that use it rightly must not be.
+
+use hklc::driver;
+
+/// The messages of all errors in a program.
+fn errors(source: &str) -> Vec<String> {
+    let full = driver::with_prelude(source);
+    match driver::check(&full) {
+        Ok(_) => Vec::new(),
+        Err(diags) => diags.into_iter().filter(|d| !d.is_warning).map(|d| d.msg).collect(),
+    }
+}
+
+/// Asserts that a program has exactly one error, containing `text`.
+fn one_error(source: &str, text: &str) {
+    let found = errors(source);
+    assert!(found.len() == 1 && found[0].contains(text), "expected one error containing {text:?}, got {found:#?}\nin: {source}");
+}
+
+fn ok(source: &str) {
+    let found = errors(source);
+    assert!(found.is_empty(), "expected no errors, got {found:#?}\nin: {source}");
+}
+
+const DECLS: &str = "
+type Res { int id; }
+extend Res with Drop { void drop(borrow self) { } }
+type Point { int x; int y; }
+void take(move Res r) { }
+void look(ref Res r) { }
+void change(borrow Res r) { r.id += 1; }
+void both(borrow Res a, ref Res b) { }
+void two(ref Res a, ref Res b) { }
+void swap_ids(borrow Res a, borrow Res b) { }
+int id_of(ref Res r) { return r.id; }
+";
+
+/// Wraps statements in a function body.
+fn body(code: &str) -> String {
+    format!("{DECLS} void f(copy bool flag) {{ {code} }}")
+}
+
+// ----- moves -----
+
+#[test]
+fn a_moved_value_cannot_be_used() {
+    one_error(&body("Res a = new Res(1); take(move a); look(ref a);"), "`a` was moved away");
+    one_error(&body("Res a = new Res(1); Res b = move a; int n = copy a.id;"), "`a` was moved away");
+    one_error(&body("Res a = new Res(1); take(move a); take(move a);"), "`a` was moved away");
+    one_error(&body("int d = 3; int e = move d; int f = d + 1;"), "`d` was moved away");
+    ok(&body("Res a = new Res(1); look(ref a); look(ref a); take(move a);"));
+}
+
+#[test]
+fn giving_a_new_value_makes_a_variable_usable_again() {
+    ok(&body("mut Res a = new Res(1); take(move a); a = new Res(2); look(ref a);"));
+}
+
+#[test]
+fn a_move_on_one_path_counts() {
+    one_error(&body("Res a = new Res(1); if flag { take(move a); } look(ref a);"), "`a` may have been moved away");
+    ok(&body("Res a = new Res(1); if flag { take(move a); } else { take(move a); }"));
+    one_error(&body("Res a = new Res(1); if flag { take(move a); } else { take(move a); } look(ref a);"), "`a` was moved away");
+    // A path that leaves the function does not count.
+    ok(&body("Res a = new Res(1); if flag { take(move a); return; } look(ref a);"));
+    one_error(
+        &body("Res a = new Res(1); switch by flag { true => { take(move a); } false => { } } look(ref a);"),
+        "`a` may have been moved away",
+    );
+}
+
+#[test]
+fn a_move_inside_a_loop_is_missed_in_the_next_round() {
+    one_error(&body("Res a = new Res(1); for (int i in 0..3) { take(move a); }"), "`a` may have been moved away");
+    one_error(&body("Res a = new Res(1); while flag { take(move a); }"), "`a` may have been moved away");
+    ok(&body("for (int i in 0..3) { Res a = new Res(copy i); take(move a); }"));
+    ok(&body("mut Res a = new Res(1); for (int i in 0..3) { take(move a); a = new Res(copy i); }"));
+    ok(&body("Res a = new Res(1); for (int i in 0..3) { take(move a); break; }"));
+    one_error(&body("Res a = new Res(1); for (int i in 0..3) { if flag { take(move a); break; } } look(ref a);"), "`a` may have been moved away");
+}
+
+#[test]
+fn only_whole_variables_are_moved() {
+    let decls = format!("{DECLS} type Pair {{ Res first; Res second; }}");
+    one_error(
+        &format!("{decls} void f() {{ Pair p = new Pair(new Res(1), new Res(2)); take(move p.first); }}"),
+        "only a whole variable can be moved, not a part of `p`",
+    );
+    // A part that can be copied may be taken with `move`: nothing is lost.
+    ok(&format!("{DECLS} void f() {{ Point p = new Point(1, 2); int x = move p.x; int y = copy p.y; }}"));
+    one_error(
+        &format!("{decls} void f(ref List<Res> all) {{ for (Res each in ref all) {{ take(move each); }} }}"),
+        "`each` is only a view",
+    );
+    one_error(
+        &format!("{decls} enum Holder {{ Res Full, Empty }} void f(ref Holder h) {{ switch by h {{ Holder::Full r => {{ take(move r); }} Holder::Empty => {{ }} }} }}"),
+        "`r` is only a view",
+    );
+}
+
+// ----- values that are not there yet -----
+
+#[test]
+fn a_variable_needs_a_value_before_it_is_used() {
+    one_error(&body("int x; int y = x + 1;"), "`x` is used here, but it may not have a value yet");
+    one_error(&body("int x; if flag { x = 1; } int y = copy x;"), "may not have a value yet");
+    ok(&body("int x; if flag { x = 1; } else { x = 2; } int y = copy x;"));
+    ok(&body("int x; x = 5; int y = x + 1;"));
+}
+
+// ----- borrows -----
+
+#[test]
+fn one_call_cannot_change_and_read_the_same_variable() {
+    one_error(&body("mut Res a = new Res(1); both(borrow a, ref a);"), "`a` is used twice in one call");
+    one_error(&body("mut Res a = new Res(1); swap_ids(borrow a, borrow a);"), "`a` is used twice in one call");
+    ok(&body("mut Res a = new Res(1); two(ref a, ref a);"));
+    ok(&body("mut Res a = new Res(1); mut Res b = new Res(2); both(borrow a, ref b); swap_ids(borrow a, borrow b);"));
+    // The argument is computed before the borrow starts.
+    ok(&body("mut Res a = new Res(1); mut List<int> xs = new List<int>(); (borrow xs).push((ref xs).len()); (borrow xs).push(id_of(ref a));"));
+}
+
+#[test]
+fn a_view_of_a_string_blocks_changes_to_it() {
+    one_error(
+        "void f() { mut String s = new String(\"a\"); str view = (ref s).as_str(); (borrow s).push_str(\"b\"); println(ref view); }",
+        "`s` cannot be borrowed for changing: `view` still refers to it",
+    );
+    one_error(
+        "void f() { mut String s = new String(\"a\"); (borrow s).push_str((ref s).as_str()); }",
+        "`s` is used twice in one call",
+    );
+    // After the last use of the view the string is free again.
+    ok("void f() { mut String s = new String(\"a\"); str view = (ref s).as_str(); println(ref view); (borrow s).push_str(\"b\"); }");
+    one_error(
+        "void f() { String s = new String(\"a\"); str view = (ref s).as_str(); String t = move s; println(ref view); }",
+        "`s` cannot be moved: `view` still refers to it",
+    );
+}
+
+#[test]
+fn a_reference_blocks_changes_until_its_last_use() {
+    one_error(
+        &body("mut Res a = new Res(1); ref Res r = ref a; a.id = 5; look(ref r);"),
+        "`a` cannot be changed here: `r` still refers to it",
+    );
+    one_error(
+        &body("mut Res a = new Res(1); ref Res r = ref a; change(borrow a); look(ref r);"),
+        "`a` cannot be borrowed for changing: `r` still refers to it",
+    );
+    one_error(
+        &body("mut Res a = new Res(1); ref Res r = ref a; a = new Res(2); look(ref r);"),
+        "`a` cannot be changed here",
+    );
+    ok(&body("mut Res a = new Res(1); ref Res r = ref a; look(ref r); a.id = 5; change(borrow a);"));
+    ok(&body("mut Res a = new Res(1); ref Res r = ref a; ref Res s = ref a; look(ref r); look(ref s);"));
+}
+
+#[test]
+fn a_borrow_shuts_out_every_other_use() {
+    one_error(
+        &body("mut Res a = new Res(1); borrow Res b = borrow a; look(ref a); change(borrow b);"),
+        "`a` cannot be used here: `b` has borrowed it for changing",
+    );
+    one_error(
+        &body("mut Res a = new Res(1); borrow Res b = borrow a; borrow Res c = borrow a; change(borrow b); change(borrow c);"),
+        "`a` cannot be borrowed for changing: `b` still refers to it",
+    );
+    ok(&body("mut Res a = new Res(1); borrow Res b = borrow a; change(borrow b); look(ref a);"));
+}
+
+#[test]
+fn a_loop_keeps_its_collection_borrowed() {
+    one_error(
+        "void f() { mut List<int> xs = new List<int>(); (borrow xs).push(1); for (int x in ref xs) { (borrow xs).push(copy x); } }",
+        "`xs` cannot be borrowed for changing",
+    );
+    ok("void f() { mut List<int> xs = new List<int>(); mut List<int> ys = new List<int>(); for (int x in ref xs) { (borrow ys).push(copy x); } (borrow xs).push(1); }");
+    one_error(
+        "void f() { mut int[3] xs = [1, 2, 3]; for (int x in ref xs) { xs[0] = copy x; } }",
+        "`xs` cannot be changed here",
+    );
+}
+
+#[test]
+fn a_switch_arm_keeps_its_value_borrowed() {
+    let decls = "enum Holder { int Full, Empty } ";
+    one_error(
+        &format!("{decls} void f() {{ mut Holder h = Holder::Full(1); switch by h {{ Holder::Full n => {{ h = Holder::Empty; print_int(copy n); }} Holder::Empty => {{ }} }} }}"),
+        "`h` cannot be changed here: `n` still refers to it",
+    );
+    ok(&format!("{decls} void f() {{ mut Holder h = Holder::Full(1); switch by h {{ Holder::Full n => {{ print_int(copy n); h = Holder::Empty; }} Holder::Empty => {{ }} }} }}"));
+}
+
+// ----- references that outlive their value -----
+
+#[test]
+fn a_reference_to_a_local_cannot_be_returned() {
+    one_error(&format!("{DECLS} ref Res f() {{ Res a = new Res(1); return a; }}"), "returns a reference to `a`");
+    one_error(&format!("{DECLS} ref Res f() {{ Res a = new Res(1); ref Res r = ref a; return r; }}"), "returns a reference to `a`");
+    one_error(&format!("{DECLS} ref Res f(move Res a) {{ return a; }}"), "returns a reference to `a`");
+    one_error("str f() { String s = new String(\"a\"); return (ref s).as_str(); }", "returns a reference to `s`");
+    one_error("int[] f() { int[3] xs = [1, 2, 3]; return xs[0..2]; }", "returns a reference to `xs`");
+    // What the caller handed in may be handed back.
+    ok(&format!("{DECLS} ref Res f(ref Res a, ref Res b, copy bool first) {{ if first {{ return a; }} return b; }}"));
+    ok(&format!("{DECLS} ref int f(ref Res a) {{ return a.id; }}"));
+    ok("str f(ref str text) { return text[0..1]; } str g(ref String s) { return (ref s).as_str(); } str h() { return \"fixed\"; }");
+    ok("type Wrap { String text; } extend Wrap { str text(ref self) { return (ref self.text).as_str(); } ref String inner(ref self) { return self.text; } }");
+}
+
+#[test]
+fn a_reference_cannot_be_kept_longer_than_its_value() {
+    let decls = format!("{DECLS} type Holder {{ ref Res inside; }}");
+    one_error(
+        &format!("{decls} Holder f() {{ Res a = new Res(1); Holder h = new Holder(ref a); return h; }}"),
+        "returns a reference to `a`",
+    );
+    one_error(
+        &format!("{decls} void f() {{ mut Res a = new Res(1); Holder h = new Holder(ref a); a.id = 2; look(ref h.inside); }}"),
+        "`a` cannot be changed here: `h` still refers to it",
+    );
+    ok(&format!("{decls} Holder f(ref Res a) {{ return new Holder(ref a); }}"));
+    one_error(
+        "void f() { mut List<str> names = new List<str>(); { String s = new String(\"a\"); (borrow names).push((ref s).as_str()); } }",
+        "`names` would keep a reference to `s`",
+    );
+    ok("void f() { String s = new String(\"a\"); mut List<str> names = new List<str>(); (borrow names).push((ref s).as_str()); (borrow names).push(\"fixed\"); }");
+}
+
+// ----- things that must keep working -----
+
+#[test]
+fn ordinary_programs_pass() {
+    ok(&body("mut Res a = new Res(1); change(borrow a); look(ref a); change(borrow a); take(move a);"));
+    ok(&body("mut int total = 0; for (int i in 0..10) { if i == 3 { continue; } total += i; } int done = copy total;"));
+    ok(&body("mut Point p = new Point(1, 2); p.x = p.y + 1; Point q = copy p; p.y = copy q.x;"));
+    ok(&body("mode ref { Res a = new Res(1); look(a); two(a, a); }"));
+    ok(&body("mut Res a = new Res(1); mode borrow (a) { change(a); change(a); } take(move a);"));
+    ok("int f(ref List<int> xs) { mut int sum = 0; for (int x in ref xs) { sum += x; } return sum + xs[0]; }");
+    ok("String f(ref str a, ref str b) { mut String out = new String(a[0..1]); (borrow out).push_str(ref b); return out; }");
+    ok("int? first(ref List<int> xs) { if (ref xs).is_empty() { return none; } return copy xs[0]; }");
+}
+
+#[test]
+fn raw_pointers_are_not_tracked() {
+    ok("extern \"C\" { ptr<int> grab(); } void f() { unsafe { ptr<int> p = grab(); p[0] = 1; int a = move p[0]; int b = move p[0]; *p = a + b; } }");
+}

@@ -2075,8 +2075,19 @@ impl<'a> Gen<'a> {
 
     /// Writes a call as its own statement and returns its result.
     fn emit_call(&mut self, call: String, ret: Ty, want: bool, span: Span) -> Val {
-        if !want || is_void(&ret) {
+        if is_void(&ret) {
             self.line(format!("{call};"));
+            return nothing();
+        }
+        if !want {
+            // A result nobody takes is released right away.
+            if self.droppable(&ret) {
+                let name = self.temp(&call, &ret, span);
+                let f = self.drop_fn(&ret, span);
+                self.line(format!("{f}(&{name});"));
+            } else {
+                self.line(format!("{call};"));
+            }
             return nothing();
         }
         let name = self.temp(&call, &ret, span);

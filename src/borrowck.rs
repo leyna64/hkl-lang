@@ -1,0 +1,982 @@
+//! The borrow checker. It runs after the type checker and rejects programs
+//! that would use memory wrongly. It never changes the generated code.
+//!
+//! Checked, one function at a time:
+//!
+//! - a variable is not used before it has a value, or after it was moved away;
+//! - while a `borrow` of a variable is alive, the variable is not used otherwise;
+//! - while a `ref` of a variable is alive, the variable is not changed or moved;
+//! - a reference does not outlive what it points at: it is not returned from the
+//!   function that owns the value, and not stored in something that lives longer;
+//! - only whole variables are moved, not parts of them and not views.
+//!
+//! How it works. Every reference value carries "loans": which variables it points
+//! into, and whether it may change them. A loan stays alive as long as some
+//! variable holds it and that variable is still going to be used ("until its last
+//! use"). Inside one call, the borrows of all arguments start together, after the
+//! arguments themselves have been computed.
+//!
+//! Limits: borrows are tracked per variable, not per field, so borrowing `a.x`
+//! borrows all of `a`. What is behind a `ptr<T>` is not tracked at all.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+use crate::diag::Diag;
+use crate::token::{PrimTy, Span};
+use crate::typeck::{strip, Ty, TypeInfo};
+
+pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>) -> Vec<Diag> {
+    let mut c = Checker {
+        structs: HashMap::new(),
+        enums: HashMap::new(),
+        info,
+        block_modes,
+        diags: Vec::new(),
+        reported: HashSet::new(),
+        vars: Vec::new(),
+        scopes: Vec::new(),
+        last_use: HashMap::new(),
+        loops: Vec::new(),
+        diverged: false,
+        returns_view: false,
+        returns_ref: false,
+    };
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Type(d) => {
+                c.structs.insert(&d.name, d);
+            }
+            ItemKind::Enum(d) => {
+                c.enums.insert(&d.name, d);
+            }
+            _ => {}
+        }
+    }
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Fn(f) => c.function(f),
+            ItemKind::Extend(ExtendDecl { body: ExtendBody::Methods(methods), .. }) => {
+                for f in methods {
+                    c.function(f);
+                }
+            }
+            ItemKind::Interface(d) => {
+                for f in &d.methods {
+                    c.function(f);
+                }
+            }
+            _ => {}
+        }
+    }
+    c.diags.sort_by_key(|d| d.span.start);
+    c.diags
+}
+
+/// A reference into a variable.
+#[derive(Clone, Copy, PartialEq)]
+struct Loan {
+    /// The variable that is borrowed.
+    on: usize,
+    /// Whether the reference may change the variable (`borrow`) or only read it (`ref`).
+    mutable: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// Declared without a value, on at least one path to this point.
+    Unset,
+    Set,
+    Moved,
+    /// Moved on some path to this point, but not on all.
+    MaybeMoved,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// The variable owns its value.
+    Value,
+    /// The variable is a `ref` to a value owned elsewhere.
+    Shared,
+    /// The variable is a `borrow` of a value owned elsewhere.
+    Mut,
+}
+
+struct Var {
+    name: String,
+    /// How deeply nested the block is that declares it. Parameters are at 0.
+    depth: usize,
+    state: State,
+    kind: Kind,
+    /// A reference or view handed in by the caller. It may be returned.
+    from_caller: bool,
+    /// A name for a part of another value: a loop variable or a name in a `switch by` arm.
+    view: bool,
+    /// The loans this variable keeps alive.
+    holds: Vec<Loan>,
+    /// Its block has ended.
+    dead: bool,
+    /// Keeps the loans alive up to this position even without a later use.
+    alive_until: u32,
+}
+
+/// The state of every variable at one point of the function.
+type Snapshot = Vec<(State, Vec<Loan>)>;
+
+#[derive(Default)]
+struct LoopCtx {
+    breaks: Vec<Snapshot>,
+    continues: Vec<Snapshot>,
+}
+
+struct Checker<'a> {
+    structs: HashMap<&'a str, &'a TypeDecl>,
+    enums: HashMap<&'a str, &'a EnumDecl>,
+    info: &'a TypeInfo,
+    block_modes: &'a HashMap<Span, Mode>,
+    diags: Vec<Diag>,
+    /// Messages already given, so a loop body checked twice reports each problem once.
+    reported: HashSet<(u32, String)>,
+
+    // The function being checked.
+    vars: Vec<Var>,
+    scopes: Vec<Vec<usize>>,
+    /// For every variable name, the position of its last mention. A mention inside a
+    /// loop counts as the end of that loop, because the loop may run again.
+    last_use: HashMap<String, u32>,
+    loops: Vec<LoopCtx>,
+    /// Control cannot reach the current point: after `return`, `break` or `continue`.
+    diverged: bool,
+    /// The function hands back a reference or a view.
+    returns_view: bool,
+    /// The function is declared `ref T f(...)` or `borrow T f(...)`: what it returns is a
+    /// reference to the returned place, not the value in it.
+    returns_ref: bool,
+}
+
+fn peel(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Mode { expr, .. } => peel(expr),
+        _ => expr,
+    }
+}
+
+/// The variable a place starts from: `a` in `a.b[0]`.
+fn root_name(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::SelfValue => Some("self"),
+        ExprKind::Path(segments) if segments.len() == 1 => Some(&segments[0].name),
+        ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } => root_name(recv),
+        ExprKind::Index { recv, index } if !matches!(index.kind, ExprKind::Range { .. }) => root_name(recv),
+        _ => None,
+    }
+}
+
+fn is_whole_variable(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::SelfValue) || matches!(&expr.kind, ExprKind::Path(s) if s.len() == 1)
+}
+
+impl<'a> Checker<'a> {
+    fn err(&mut self, msg: String, span: Span) {
+        if self.reported.insert((span.start, msg.clone())) {
+            self.diags.push(Diag::new(msg, span));
+        }
+    }
+
+    // ----- types -----
+
+    /// Whether a written type is a reference or contains one: a `ref`, a `borrow`,
+    /// a slice, a `str`, or a type with such a field.
+    fn syntax_view(&self, ty: &Type, seen: &mut HashSet<String>) -> bool {
+        match &ty.kind {
+            TypeKind::Ref { .. } | TypeKind::Borrow { .. } | TypeKind::Slice(_) | TypeKind::Prim(PrimTy::Str) => true,
+            TypeKind::Path(path) => {
+                path.generics.iter().any(|g| self.syntax_view(g, seen)) || self.named_view(&path.segments[0], seen)
+            }
+            TypeKind::Failable(inner) | TypeKind::Heap(inner) | TypeKind::Array(inner, _) => self.syntax_view(inner, seen),
+            TypeKind::Errorable(value, error) => {
+                self.syntax_view(value, seen) || error.as_ref().is_some_and(|e| self.syntax_view(e, seen))
+            }
+            TypeKind::Tuple(items) => items.iter().any(|item| self.syntax_view(item, seen)),
+            _ => false,
+        }
+    }
+
+    /// Whether a `type` or `enum` has a field that is a reference.
+    fn named_view(&self, name: &str, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(name.to_string()) {
+            return false;
+        }
+        if let Some(decl) = self.structs.get(name) {
+            decl.fields.iter().any(|f| self.syntax_view(&f.ty, seen))
+        } else if let Some(decl) = self.enums.get(name) {
+            decl.variants.iter().flat_map(|v| &v.payload).any(|t| self.syntax_view(t, seen))
+        } else {
+            false
+        }
+    }
+
+    fn ty_view(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Ref(_) | Ty::Borrow(_) | Ty::Slice(_) | Ty::Prim(PrimTy::Str) => true,
+            Ty::Named(name, args) => args.iter().any(|a| self.ty_view(a)) || self.named_view(name, &mut HashSet::new()),
+            Ty::Variant(name, _) => self.named_view(name, &mut HashSet::new()),
+            Ty::Failable(inner) | Ty::Heap(inner) | Ty::Array(inner, _) => self.ty_view(inner),
+            Ty::Errorable(value, error) => self.ty_view(value) || self.ty_view(error),
+            Ty::Tuple(items) => items.iter().any(|item| self.ty_view(item)),
+            _ => false,
+        }
+    }
+
+    /// Whether the value of an expression is a reference or contains one.
+    fn is_view(&self, expr: &Expr) -> bool {
+        self.info.types.get(&expr.span).is_some_and(|ty| self.ty_view(ty))
+    }
+
+    /// The loans a value read from a place carries on. A value that is not a reference
+    /// carries none: an `int` copied out of a list has nothing to do with the list.
+    fn carried(&self, place: &Expr, loans: Vec<Loan>) -> Vec<Loan> {
+        if self.is_view(place) { loans } else { Vec::new() }
+    }
+
+    /// Whether a place is reached through a raw pointer, which is not tracked.
+    fn through_ptr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Unary { op: UnOp::Deref, .. } => true,
+            ExprKind::Index { recv, .. } => {
+                matches!(self.info.types.get(&recv.span).map(strip), Some(Ty::Ptr(_))) || self.through_ptr(recv)
+            }
+            ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } => self.through_ptr(recv),
+            ExprKind::Mode { expr, .. } => self.through_ptr(expr),
+            _ => false,
+        }
+    }
+
+    // ----- variables -----
+
+    fn lookup(&self, name: &str) -> Option<usize> {
+        self.scopes.iter().rev().flat_map(|scope| scope.iter().rev()).copied().find(|id| self.vars[*id].name == name)
+    }
+
+    fn declare(&mut self, name: &str, state: State, kind: Kind, holds: Vec<Loan>) -> usize {
+        let id = self.vars.len();
+        self.vars.push(Var {
+            name: name.to_string(),
+            depth: self.scopes.len().saturating_sub(1),
+            state,
+            kind,
+            from_caller: false,
+            view: false,
+            holds,
+            dead: false,
+            alive_until: 0,
+        });
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(id);
+        }
+        id
+    }
+
+    fn open_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn close_scope(&mut self) {
+        for id in self.scopes.pop().unwrap_or_default() {
+            self.vars[id].dead = true;
+            self.vars[id].holds.clear();
+        }
+    }
+
+    /// Whether the loans a variable holds still matter at `pos`: it is in scope and
+    /// will be used again.
+    fn alive(&self, id: usize, pos: u32) -> bool {
+        let var = &self.vars[id];
+        let last = self.last_use.get(&var.name).copied().unwrap_or(0).max(var.alive_until);
+        !var.dead && pos <= last
+    }
+
+    /// Finds a variable that holds a loan on `on` which forbids the intended use.
+    /// With `exclusive`, any loan is in the way; otherwise only a `borrow`.
+    fn blocker(&self, on: usize, exclusive: bool, pos: u32) -> Option<&str> {
+        self.vars.iter().enumerate().find_map(|(holder, var)| {
+            // A reference handed in by the caller holds a loan on itself: that marks
+            // where it comes from, and is not a borrow of the variable.
+            if holder == on || !self.alive(holder, pos) {
+                return None;
+            }
+            var.holds.iter().any(|l| l.on == on && (exclusive || l.mutable)).then_some(var.name.as_str())
+        })
+    }
+
+    fn check_set(&mut self, id: usize, span: Span) {
+        let name = self.vars[id].name.clone();
+        let msg = match self.vars[id].state {
+            State::Set => return,
+            State::Unset => format!("`{name}` is used here, but it may not have a value yet"),
+            State::Moved => format!("`{name}` was moved away and cannot be used any more"),
+            State::MaybeMoved => format!("`{name}` may have been moved away before this point"),
+        };
+        self.err(msg, span);
+        // Report each variable once.
+        self.vars[id].state = State::Set;
+    }
+
+    /// Reads a variable and returns the loans its value carries.
+    fn read(&mut self, id: usize, span: Span) -> Vec<Loan> {
+        self.check_set(id, span);
+        if let Some(holder) = self.blocker(id, false, span.start) {
+            let msg = format!(
+                "`{}` cannot be used here: `{holder}` has borrowed it for changing and is still in use",
+                self.vars[id].name
+            );
+            self.err(msg, span);
+        }
+        self.vars[id].holds.clone()
+    }
+
+    /// Checks that storing `loans` in `holder` does not let a reference outlive its value.
+    fn store(&mut self, holder: usize, loans: &[Loan], span: Span) {
+        for loan in loans {
+            let target = &self.vars[loan.on];
+            if target.depth > self.vars[holder].depth && !target.from_caller {
+                let msg = format!(
+                    "`{}` would keep a reference to `{}`, but `{}` does not live as long",
+                    self.vars[holder].name, target.name, target.name
+                );
+                self.err(msg, span);
+            }
+        }
+    }
+
+    // ----- flow -----
+
+    fn snapshot(&self) -> Snapshot {
+        self.vars.iter().map(|v| (v.state, v.holds.clone())).collect()
+    }
+
+    fn restore(&mut self, snapshot: &Snapshot) {
+        for (var, (state, holds)) in self.vars.iter_mut().zip(snapshot) {
+            var.state = *state;
+            var.holds = holds.clone();
+        }
+    }
+
+    /// Sets every variable to what is known when control arrives from any of `paths`.
+    fn join(&mut self, paths: &[Snapshot]) {
+        let Some(first) = paths.first() else { return };
+        for i in 0..first.len().min(self.vars.len()) {
+            let states: Vec<State> = paths.iter().filter_map(|p| p.get(i)).map(|(s, _)| *s).collect();
+            let all = |s: State| states.iter().all(|x| *x == s);
+            let any = |s: State| states.iter().any(|x| *x == s);
+            self.vars[i].state = if all(State::Set) {
+                State::Set
+            } else if all(State::Moved) {
+                State::Moved
+            } else if any(State::Moved) || any(State::MaybeMoved) {
+                State::MaybeMoved
+            } else {
+                State::Unset
+            };
+            let mut holds: Vec<Loan> = Vec::new();
+            for path in paths {
+                for loan in path.get(i).map(|(_, h)| h.as_slice()).unwrap_or_default() {
+                    if !holds.contains(loan) {
+                        holds.push(*loan);
+                    }
+                }
+            }
+            self.vars[i].holds = holds;
+        }
+    }
+
+    // ----- functions -----
+
+    fn function(&mut self, f: &FnDecl) {
+        let Some(body) = &f.body else { return };
+        self.vars.clear();
+        self.scopes.clear();
+        self.loops.clear();
+        self.last_use.clear();
+        self.diverged = false;
+        self.returns_ref = matches!(f.ret_mode, Mode::Ref | Mode::Borrow);
+        self.returns_view = self.returns_ref || self.syntax_view(&f.ret, &mut HashSet::new());
+        self.mentions_block(body, None);
+
+        self.open_scope();
+        for param in &f.params {
+            let (name, written_view) = match &param.kind {
+                ParamKind::SelfParam => ("self", false),
+                ParamKind::Named { ty, name } => (name.as_str(), self.syntax_view(ty, &mut HashSet::new())),
+            };
+            let kind = match param.mode {
+                Mode::Ref => Kind::Shared,
+                Mode::Borrow => Kind::Mut,
+                // A view passed by value (a `str`, a slice) points at the caller's data too.
+                _ if written_view => Kind::Shared,
+                _ => Kind::Value,
+            };
+            let id = self.declare(name, State::Set, kind, Vec::new());
+            if kind != Kind::Value {
+                self.vars[id].from_caller = true;
+                self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut }];
+            }
+        }
+        self.block(body);
+        self.close_scope();
+    }
+
+    /// Records the last mention of every variable. `loop_end` is the end of the
+    /// outermost loop around the current position.
+    fn mentions_block(&mut self, block: &Block, loop_end: Option<u32>) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(decl) => {
+                    if let Some(init) = &decl.init {
+                        self.mentions(init, loop_end);
+                    }
+                }
+                Stmt::Expr(expr) => self.mentions(expr, loop_end),
+            }
+        }
+    }
+
+    fn mention(&mut self, name: &str, pos: u32, loop_end: Option<u32>) {
+        let at = loop_end.unwrap_or(pos).max(pos);
+        let entry = self.last_use.entry(name.to_string()).or_insert(0);
+        *entry = (*entry).max(at);
+    }
+
+    fn mentions(&mut self, expr: &Expr, loop_end: Option<u32>) {
+        let each = |c: &mut Self, items: &[Expr]| items.iter().for_each(|item| c.mentions(item, loop_end));
+        match &expr.kind {
+            ExprKind::Path(segments) if segments.len() == 1 => self.mention(&segments[0].name, expr.span.start, loop_end),
+            ExprKind::SelfValue => self.mention("self", expr.span.start, loop_end),
+            ExprKind::New { args, .. } | ExprKind::Tuple(args) | ExprKind::Array(args) => each(self, args),
+            ExprKind::Init { fields, .. } => fields.iter().for_each(|f| self.mentions(&f.value, loop_end)),
+            ExprKind::Call { callee, args } => {
+                self.mentions(callee, loop_end);
+                each(self, args);
+            }
+            ExprKind::MethodCall { recv, args, .. } => {
+                self.mentions(recv, loop_end);
+                each(self, args);
+            }
+            ExprKind::Field { recv: inner, .. }
+            | ExprKind::TupleField { recv: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Mode { expr: inner, .. }
+            | ExprKind::Heap(inner)
+            | ExprKind::Unary { expr: inner, .. } => self.mentions(inner, loop_end),
+            ExprKind::Index { recv: a, index: b }
+            | ExprKind::Binary { lhs: a, rhs: b, .. }
+            | ExprKind::Assign { target: a, value: b, .. }
+            | ExprKind::Range { lo: a, hi: b } => {
+                self.mentions(a, loop_end);
+                self.mentions(b, loop_end);
+            }
+            ExprKind::Block(block) | ExprKind::Unsafe(block) | ExprKind::ModeBlock { body: block, .. } => {
+                self.mentions_block(block, loop_end)
+            }
+            ExprKind::If { cond, then, els } => {
+                self.mentions(cond, loop_end);
+                self.mentions_block(then, loop_end);
+                if let Some(els) = els {
+                    self.mentions(els, loop_end);
+                }
+            }
+            ExprKind::While { cond, body } => {
+                let end = loop_end.or(Some(expr.span.end));
+                self.mentions(cond, end);
+                self.mentions_block(body, end);
+            }
+            ExprKind::For { iter, body, .. } => {
+                self.mentions(iter, loop_end);
+                self.mentions_block(body, loop_end.or(Some(expr.span.end)));
+            }
+            ExprKind::Switch { subject, arms } => {
+                self.mentions(subject, loop_end);
+                for arm in arms {
+                    if let PatternKind::Literal(literal) = &arm.pattern.kind {
+                        self.mentions(literal, loop_end);
+                    }
+                    self.mentions(&arm.body, loop_end);
+                }
+            }
+            ExprKind::Return(Some(value)) => self.mentions(value, loop_end),
+            _ => {}
+        }
+    }
+
+    // ----- statements -----
+
+    /// Checks a block and returns the loans its value carries.
+    fn block(&mut self, block: &Block) -> Vec<Loan> {
+        self.open_scope();
+        let mut loans = Vec::new();
+        for stmt in &block.stmts {
+            if self.diverged {
+                break;
+            }
+            loans = match stmt {
+                Stmt::Let(decl) => {
+                    let kind = match &decl.ty.kind {
+                        TypeKind::Ref { .. } => Kind::Shared,
+                        TypeKind::Borrow { .. } => Kind::Mut,
+                        _ => Kind::Value,
+                    };
+                    let (state, holds) = match &decl.init {
+                        Some(init) => (State::Set, self.expr(init)),
+                        None => (State::Unset, Vec::new()),
+                    };
+                    self.declare(&decl.name, state, kind, holds);
+                    Vec::new()
+                }
+                Stmt::Expr(expr) => self.expr(expr),
+            };
+        }
+        // A value that leaves the block must not point at the block's own variables.
+        let inner = self.scopes.last().cloned().unwrap_or_default();
+        loans.retain(|loan| !inner.contains(&loan.on));
+        self.close_scope();
+        loans
+    }
+
+    // ----- places -----
+
+    /// Checks the index expressions inside a place, and anything a place hangs off
+    /// that is not a variable.
+    fn place_parts(&mut self, place: &Expr) {
+        match &place.kind {
+            ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } => self.place_parts(recv),
+            ExprKind::Index { recv, index } => {
+                self.expr(index);
+                self.place_parts(recv);
+            }
+            ExprKind::Unary { op: UnOp::Deref, expr } => {
+                self.expr(expr);
+            }
+            ExprKind::Path(_) | ExprKind::SelfValue => {}
+            _ => {
+                self.expr(place);
+            }
+        }
+    }
+
+    /// The variable a place belongs to, unless the place is behind a raw pointer.
+    fn root(&self, place: &Expr) -> Option<usize> {
+        if self.through_ptr(place) {
+            return None;
+        }
+        root_name(place).and_then(|name| self.lookup(name))
+    }
+
+    /// What a reference to `place` points at.
+    fn origin(&mut self, place: &Expr, span: Span) -> Vec<Loan> {
+        self.place_parts(place);
+        let Some(id) = self.root(place) else { return Vec::new() };
+        let holds = self.read(id, span);
+        match self.vars[id].kind {
+            // A reference to something reached through a reference points where that one does.
+            Kind::Shared | Kind::Mut => holds,
+            Kind::Value => vec![Loan { on: id, mutable: false }],
+        }
+    }
+
+    /// `mode place`: applies a passing mode and returns the loans the result carries.
+    fn moded(&mut self, mode: Mode, place: &Expr, span: Span) -> Vec<Loan> {
+        self.place_parts(place);
+        let Some(id) = self.root(place) else {
+            // A temporary, or something behind a raw pointer.
+            return if root_name(place).is_some() || self.through_ptr(place) { Vec::new() } else { self.expr(place) };
+        };
+        let name = self.vars[id].name.clone();
+        match mode {
+            Mode::Copy => {
+                let loans = self.read(id, span);
+                self.carried(place, loans)
+            }
+            Mode::Deep => {
+                self.read(id, span);
+                Vec::new()
+            }
+            Mode::Ref => {
+                let holds = self.read(id, span);
+                match self.vars[id].kind {
+                    Kind::Value => {
+                        let mut loans = vec![Loan { on: id, mutable: false }];
+                        loans.extend(holds);
+                        loans
+                    }
+                    _ => holds,
+                }
+            }
+            Mode::Borrow => {
+                self.check_set(id, span);
+                if let Some(holder) = self.blocker(id, true, span.start) {
+                    let msg = format!("`{name}` cannot be borrowed for changing: `{holder}` still refers to it");
+                    self.err(msg, span);
+                }
+                match self.vars[id].kind {
+                    Kind::Value => {
+                        let mut loans = vec![Loan { on: id, mutable: true }];
+                        loans.extend(self.vars[id].holds.clone());
+                        loans
+                    }
+                    _ => self.vars[id].holds.clone(),
+                }
+            }
+            Mode::Move => {
+                // Moving a value that can be copied is a copy: nothing is taken away.
+                let copies = self.info.copy_moves.contains(&span);
+                let holds = self.read(id, span);
+                let holds = self.carried(place, holds);
+                if !is_whole_variable(place) {
+                    if !copies {
+                        self.err(
+                            format!("only a whole variable can be moved, not a part of `{name}`: use `deep`, `ref`, or move `{name}` itself"),
+                            span,
+                        );
+                    }
+                    return holds;
+                }
+                if self.vars[id].view {
+                    if !copies {
+                        self.err(
+                            format!("`{name}` is only a view of a value that something else owns, so it cannot be moved: use `deep` or `ref`"),
+                            span,
+                        );
+                    }
+                    return holds;
+                }
+                if let Some(holder) = self.blocker(id, true, span.start) {
+                    let msg = format!("`{name}` cannot be moved: `{holder}` still refers to it");
+                    self.err(msg, span);
+                }
+                // A `ref` is copied when it is passed on; everything else is gone afterwards.
+                if self.vars[id].kind != Kind::Shared {
+                    self.vars[id].state = State::Moved;
+                }
+                holds
+            }
+        }
+    }
+
+    /// The mode an expression is passed with: written out, or given by a `mode` block.
+    fn mode_of<'e>(&self, expr: &'e Expr) -> Option<(Mode, &'e Expr)> {
+        match &expr.kind {
+            ExprKind::Mode { mode, expr: inner } => Some((*mode, inner)),
+            _ => self.block_modes.get(&expr.span).map(|mode| (*mode, expr)),
+        }
+    }
+
+    // ----- expressions -----
+
+    /// Checks an expression and returns the loans its value carries.
+    fn expr(&mut self, expr: &Expr) -> Vec<Loan> {
+        if let Some((mode, place)) = self.mode_of(expr) {
+            return self.moded(mode, place, expr.span);
+        }
+        match &expr.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None
+            | ExprKind::Mode { .. } => Vec::new(),
+            ExprKind::Path(_) | ExprKind::SelfValue | ExprKind::Field { .. } | ExprKind::TupleField { .. } => {
+                self.place_parts(expr);
+                match self.root(expr) {
+                    Some(id) => {
+                        let loans = self.read(id, expr.span);
+                        self.carried(expr, loans)
+                    }
+                    None => Vec::new(),
+                }
+            }
+            ExprKind::Index { recv, index } => {
+                if let ExprKind::Range { .. } = index.kind {
+                    // A range makes a view of the indexed value.
+                    self.expr(index);
+                    return self.origin(recv, expr.span);
+                }
+                self.place_parts(expr);
+                match self.root(expr) {
+                    Some(id) => {
+                        let loans = self.read(id, expr.span);
+                        self.carried(expr, loans)
+                    }
+                    None => Vec::new(),
+                }
+            }
+            ExprKind::Call { args, .. } => {
+                let args: Vec<&Expr> = args.iter().collect();
+                self.call(false, &args, expr)
+            }
+            ExprKind::MethodCall { recv, args, .. } => {
+                let mut all: Vec<&Expr> = vec![recv];
+                all.extend(args.iter());
+                self.call(true, &all, expr)
+            }
+            ExprKind::New { args, .. } | ExprKind::Tuple(args) | ExprKind::Array(args) => {
+                let args: Vec<&Expr> = args.iter().collect();
+                self.call(false, &args, expr)
+            }
+            ExprKind::Init { fields, .. } => {
+                let args: Vec<&Expr> = fields.iter().map(|f| &f.value).collect();
+                self.call(false, &args, expr)
+            }
+            ExprKind::Heap(inner) => self.call(false, &[inner.as_ref()], expr),
+            ExprKind::Try(inner) | ExprKind::Cast { expr: inner, .. } => self.expr(inner),
+            ExprKind::Unary { expr: inner, .. } => {
+                self.expr(inner);
+                Vec::new()
+            }
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::Range { lo: lhs, hi: rhs } => {
+                self.expr(lhs);
+                self.expr(rhs);
+                Vec::new()
+            }
+            ExprKind::Assign { op, target, value } => {
+                self.assign(op.is_some(), target, value, expr.span);
+                Vec::new()
+            }
+            ExprKind::Block(block) | ExprKind::Unsafe(block) | ExprKind::ModeBlock { body: block, .. } => self.block(block),
+            ExprKind::If { cond, then, els } => {
+                self.expr(cond);
+                let before = self.snapshot();
+                let mut paths = Vec::new();
+                let mut loans = self.block(then);
+                if !self.diverged {
+                    paths.push(self.snapshot());
+                }
+                self.diverged = false;
+                self.restore(&before);
+                if let Some(els) = els {
+                    loans.extend(self.expr(els));
+                }
+                if !self.diverged {
+                    paths.push(self.snapshot());
+                }
+                self.diverged = paths.is_empty();
+                self.join(&paths);
+                loans
+            }
+            ExprKind::While { cond, body } => {
+                self.repeat(|c| {
+                    c.expr(cond);
+                    c.block(body);
+                });
+                Vec::new()
+            }
+            ExprKind::For { var, iter, body, .. } => {
+                let loans = self.expr(iter);
+                let end = expr.span.end;
+                self.repeat(|c| {
+                    c.open_scope();
+                    let id = c.declare(var, State::Set, Kind::Value, loans.clone());
+                    // The collection stays borrowed for the whole loop.
+                    c.vars[id].view = !loans.is_empty();
+                    c.vars[id].alive_until = end;
+                    c.block(body);
+                    c.close_scope();
+                });
+                Vec::new()
+            }
+            ExprKind::Switch { subject, arms } => self.switch(subject, arms),
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    // Returning a place from a function that returns a reference refers to that place.
+                    let loans = if self.returns_ref && self.mode_of(value).is_none() && root_name(value).is_some() {
+                        self.origin(value, value.span)
+                    } else {
+                        self.expr(value)
+                    };
+                    if self.returns_view {
+                        for loan in loans {
+                            let target = &self.vars[loan.on];
+                            if !target.from_caller {
+                                let msg = format!(
+                                    "this returns a reference to `{}`, which is gone when the function returns",
+                                    target.name
+                                );
+                                self.err(msg, value.span);
+                            }
+                        }
+                    }
+                }
+                self.diverged = true;
+                Vec::new()
+            }
+            ExprKind::Break | ExprKind::Continue => {
+                let snapshot = self.snapshot();
+                if let Some(ctx) = self.loops.last_mut() {
+                    match expr.kind {
+                        ExprKind::Break => ctx.breaks.push(snapshot),
+                        _ => ctx.continues.push(snapshot),
+                    }
+                }
+                self.diverged = true;
+                Vec::new()
+            }
+        }
+    }
+
+    /// Checks a loop. The body is checked twice, the second time with what the first
+    /// run left behind, so that a value moved in one round is missed in the next.
+    fn repeat(&mut self, mut body: impl FnMut(&mut Self)) {
+        let before = self.snapshot();
+        let mut exits = vec![before.clone()];
+        let mut entries = vec![before];
+        for _ in 0..2 {
+            self.join(&entries);
+            self.diverged = false;
+            self.loops.push(LoopCtx::default());
+            body(self);
+            let ctx = self.loops.pop().unwrap_or_default();
+            if !self.diverged {
+                let end = self.snapshot();
+                entries.push(end.clone());
+                exits.push(end);
+            }
+            entries.extend(ctx.continues.iter().cloned());
+            exits.extend(ctx.continues);
+            exits.extend(ctx.breaks);
+        }
+        self.diverged = false;
+        self.join(&exits);
+    }
+
+    /// A call, or anything else that takes several values at once. The borrows of all
+    /// arguments start together, once every argument has been computed.
+    fn call(&mut self, has_receiver: bool, args: &[&Expr], expr: &Expr) -> Vec<Loan> {
+        let mut groups: Vec<Vec<Loan>> = Vec::new();
+        for arg in args {
+            groups.push(self.expr(arg));
+        }
+
+        for j in 0..groups.len() {
+            for i in 0..j {
+                let clash = groups[i].iter().find(|a| groups[j].iter().any(|b| a.on == b.on && (a.mutable || b.mutable)));
+                if let Some(loan) = clash {
+                    let msg = format!(
+                        "`{}` is used twice in one call, and one of the uses changes it",
+                        self.vars[loan.on].name
+                    );
+                    self.err(msg, args[j].span);
+                }
+            }
+        }
+
+        // A reference handed to something that is changed and can hold references
+        // (`(borrow views).push(ref x)`) may be kept by it.
+        for (i, arg) in args.iter().enumerate() {
+            let Some((Mode::Borrow, place)) = self.mode_of(arg) else { continue };
+            let Some(holder) = self.root(place) else { continue };
+            if !self.is_view(place) {
+                continue;
+            }
+            let kept: Vec<Loan> = groups
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, g)| g.iter().copied())
+                .filter(|loan| loan.on != holder)
+                .collect();
+            self.store(holder, &kept, arg.span);
+            for loan in kept {
+                if !self.vars[holder].holds.contains(&loan) {
+                    self.vars[holder].holds.push(loan);
+                }
+            }
+        }
+
+        if !self.is_view(expr) {
+            return Vec::new();
+        }
+        // A method's result refers to its receiver; a function's result may refer to
+        // any of its arguments.
+        if has_receiver { groups.into_iter().next().unwrap_or_default() } else { groups.into_iter().flatten().collect() }
+    }
+
+    fn assign(&mut self, compound: bool, target: &Expr, value: &Expr, span: Span) {
+        let loans = self.expr(value);
+        // Assigning to a copy changes nothing.
+        if let ExprKind::Mode { mode: Mode::Copy | Mode::Deep, .. } = &target.kind {
+            return;
+        }
+        let target = peel(target);
+        self.place_parts(target);
+        let Some(id) = self.root(target) else { return };
+        let name = self.vars[id].name.clone();
+
+        // Writing through a `borrow` changes the value it points at, not the variable.
+        let rebinds = is_whole_variable(target) && !compound && self.vars[id].kind != Kind::Mut;
+        if !rebinds {
+            self.check_set(id, span);
+        }
+        if let Some(holder) = self.blocker(id, true, span.start) {
+            let msg = format!("`{name}` cannot be changed here: `{holder}` still refers to it");
+            self.err(msg, target.span);
+        }
+        self.store(id, &loans, span);
+        if rebinds {
+            self.vars[id].state = State::Set;
+            self.vars[id].holds = loans;
+        } else {
+            for loan in loans {
+                if !self.vars[id].holds.contains(&loan) {
+                    self.vars[id].holds.push(loan);
+                }
+            }
+        }
+    }
+
+    fn switch(&mut self, subject: &Expr, arms: &[Arm]) -> Vec<Loan> {
+        // The names in an arm are views into the value being switched over.
+        let place = peel(subject);
+        let views = if root_name(place).is_some() && !self.through_ptr(place) {
+            let loans = self.expr(subject);
+            match self.root(place) {
+                Some(id) if self.vars[id].kind == Kind::Value => {
+                    let mut all = vec![Loan { on: id, mutable: false }];
+                    all.extend(loans);
+                    all
+                }
+                _ => loans,
+            }
+        } else {
+            self.expr(subject)
+        };
+
+        let before = self.snapshot();
+        let mut paths = Vec::new();
+        let mut loans = Vec::new();
+        for arm in arms {
+            self.restore(&before);
+            self.diverged = false;
+            self.open_scope();
+            let names: Vec<&String> = match &arm.pattern.kind {
+                PatternKind::Variant { bindings, .. } => bindings.iter().collect(),
+                PatternKind::Outcome { binding, .. } => binding.iter().collect(),
+                PatternKind::Literal(_) | PatternKind::Default => Vec::new(),
+            };
+            for name in names {
+                let id = self.declare(name, State::Set, Kind::Value, views.clone());
+                self.vars[id].view = true;
+            }
+            loans.extend(self.expr(&arm.body));
+            let inner = self.scopes.last().cloned().unwrap_or_default();
+            loans.retain(|loan| !inner.contains(&loan.on));
+            self.close_scope();
+            if !self.diverged {
+                paths.push(self.snapshot());
+            }
+        }
+        self.diverged = !arms.is_empty() && paths.is_empty();
+        self.join(&paths);
+        loans
+    }
+}

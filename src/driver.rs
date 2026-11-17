@@ -7,7 +7,7 @@ use crate::ast::{file_index, ItemKind, Mode, Module};
 use crate::diag::Diag;
 use crate::token::Span;
 use crate::typeck::TypeInfo;
-use crate::{codegen, parser, resolve, typeck};
+use crate::{borrowck, codegen, parser, resolve, typeck};
 
 /// Declarations available to every program.
 pub const PRELUDE: &str = include_str!("prelude.hkl");
@@ -68,6 +68,10 @@ fn check_module(module: Module) -> Result<Checked, Vec<Diag>> {
     // Types are only checked once every name is known.
     if diags.iter().all(|d| d.is_warning) {
         let (type_diags, table) = typeck::check_types(&module, &block_modes);
+        // Borrows are only checked once every type is right.
+        if type_diags.is_empty() {
+            diags.extend(borrowck::check(&module, &table, &block_modes));
+        }
         diags.extend(type_diags);
         diags.sort_by_key(|d| d.span.start);
         types = table;
