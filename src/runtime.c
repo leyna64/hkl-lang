@@ -70,6 +70,21 @@ int64_t hkl_index(int64_t i, int64_t len) {
     return i;
 }
 
+/* Checks that `lo..hi` lies inside something of length `len`. */
+void hkl_range(int64_t lo, int64_t hi, int64_t len) {
+    if (lo < 0 || hi < lo || hi > len) {
+        hkl_stop("range out of bounds", 19);
+    }
+}
+
+void hkl_overflow(void) {
+    hkl_stop("a whole number left the range of its type", 41);
+}
+
+void hkl_div_zero(void) {
+    hkl_stop("division by zero", 16);
+}
+
 bool hkl_str_eq(hkl_str a, hkl_str b) {
     return a.len == b.len && memcmp(a.ptr, b.ptr, (size_t)a.len) == 0;
 }

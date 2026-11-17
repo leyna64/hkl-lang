@@ -58,6 +58,12 @@ public int size_of<T>() {
     return 0;
 }
 
+// A type that decides for itself when two values are equal. `==` uses it; a type
+// without it is compared part by part.
+public interface Equal {
+    bool equal(ref self, ref Self other);
+}
+
 public enum Error {
     OutOfMemory,
     NotFound,
@@ -173,6 +179,22 @@ extend<T: Deepcopy> List<T> with Deepcopy {
     }
 }
 
+extend<T> List<T> with Equal {
+    bool equal(ref self, ref List<T> other) {
+        if self.len != other.len {
+            return false;
+        }
+        for (int i in 0..self.len) {
+            unsafe {
+                if self.data[i] != other.data[i] {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+}
+
 // Owned UTF-8 text.
 public type String {
     List<uint8> bytes;
@@ -211,6 +233,12 @@ extend String {
 
     public bool equals(ref self, ref str other) {
         return (ref self).as_str() == other;
+    }
+}
+
+extend String with Equal {
+    bool equal(ref self, ref String other) {
+        return self.bytes == other.bytes;
     }
 }
 

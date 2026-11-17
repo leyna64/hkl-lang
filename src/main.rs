@@ -11,7 +11,9 @@ const USAGE: &str = "usage:
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-c <file.hkl>            print the generated C
   hklc build <file.hkl> [-o <exe>]  compile to a program (needs clang)
-  hklc run <file.hkl>               compile and run";
+  hklc run <file.hkl>               compile and run
+
+`build` and `run` take `--release` to leave out the overflow checks.";
 
 fn report(diags: &[Diag], map: &SourceMap) {
     for diag in diags {
@@ -59,7 +61,7 @@ fn compile(file: &str) -> Option<String> {
 }
 
 /// Writes the C files next to the program and compiles them with clang.
-fn build(file: &str, exe: &Path) -> bool {
+fn build(file: &str, exe: &Path, release: bool) -> bool {
     let Some(c) = compile(file) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
@@ -72,8 +74,11 @@ fn build(file: &str, exe: &Path) -> bool {
         }
     }
     // `-fno-builtin`: the program may declare C functions like `malloc` with its own types.
+    // A release build leaves out the overflow checks and optimises harder.
+    let mode: &[&str] = if release { &["-O2", "-DHKL_RELEASE"] } else { &["-O1"] };
     let status = Command::new("clang")
-        .args(["-std=c11", "-O1", "-w", "-fno-builtin"])
+        .args(["-std=c11", "-w", "-fno-builtin"])
+        .args(mode)
         .arg(&c_path)
         .arg(&runtime_path)
         .arg("-o")
@@ -108,6 +113,8 @@ fn read(file: &str) -> Option<(String, SourceMap)> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let release = args.iter().any(|a| a == "--release");
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--release").collect();
     let (command, file, rest) = match args.as_slice() {
         [command, file, rest @ ..] => (command.as_str(), file.as_str(), rest),
         _ => {
@@ -162,8 +169,8 @@ fn main() -> ExitCode {
             }
             None => false,
         },
-        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.'))),
-        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe)),
+        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.')), release),
+        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe), release),
         ("run", []) => {
             let dir = std::env::temp_dir().join(format!("hklc-run-{}", std::process::id()));
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -171,7 +178,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             let exe = dir.join(format!("program{exe_suffix}"));
-            let code = if build(file, &exe) {
+            let code = if build(file, &exe, release) {
                 match Command::new(&exe).status() {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(e) => {

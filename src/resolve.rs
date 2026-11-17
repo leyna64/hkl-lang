@@ -625,6 +625,8 @@ impl<'a> Resolver<'a> {
                 segments.len() == 1
                     && (self.is_local(name) || matches!(self.values.get(name), Some(ValueDef::Global)))
             }
+            // `xs[1..3]` makes a new view; it is not a part of the variable.
+            ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }) => false,
             ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } | ExprKind::Index { recv, .. } => {
                 self.is_place(recv)
             }

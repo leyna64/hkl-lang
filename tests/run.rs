@@ -291,7 +291,6 @@ fn unsupported_features_are_reported() {
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
     };
     rejects("void main() { heap<int> boxed; }", "not supported");
-    rejects("void main() { (int, int) pair = (1, 2); }", "not supported");
 }
 
 #[test]
@@ -320,7 +319,6 @@ fn switch_looks_inside_optional_values_and_errors() {
 }
 
 const ORDER: &str = "
-interface Equal { bool equal(ref self, ref Self other); }
 interface Ordered: Equal { bool less(ref self, ref Self other); }
 extend int with Equal { bool equal(ref self, ref int other) { return self == other; } }
 extend int with Ordered { bool less(ref self, ref int other) { return self < other; } }
@@ -537,4 +535,99 @@ fn strings() {
         show((ref words).len());";
     let Some(text) = output("strings", &decls, body) else { return };
     assert_eq!(text, "3\n1\n98\nhello, hkl!\n11\n1\n0\nhello, hkl! again\nhello, hkl!\nAda36\none\ntwo\n2\n");
+}
+
+#[test]
+fn tuples() {
+    let decls = format!(
+        "{SHOW}
+        (int, int) divide(copy int a, copy int b) {{ return (a / b, a % b); }}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        void held() {{ (Res, int) pair = (new Res(7), 1); show(copy pair.1); }}"
+    );
+    let body = "
+        (int, bool) pair = (5, true);
+        show(copy pair.0); show(pair.1 as int);
+        (int, int) result = divide(17, 5);
+        show(result.0 * 10 + result.1);
+        mut (int32, str) named = (3, \"three\");
+        named.0 = 4;
+        show(named.0 as int); println(ref named.1);
+        ((int, int), int) nested = ((1, 2), 3);
+        show(nested.0.1 + nested.1);
+        held();
+        show((pair == (5, true)) as int); show((result == (3, 3)) as int);";
+    let Some(text) = output("tuples", &decls, body) else { return };
+    assert_eq!(text, "5\n1\n32\n4\nthree\n5\n1\n-7\n1\n0\n");
+}
+
+#[test]
+fn equality_of_types() {
+    let decls = format!(
+        "{SHOW}
+        type Vec2 {{ int x; int y; }}
+        enum Shape {{ int Circle, Vec2 Rect, Empty }}
+        type Tagged {{ int id; str label; }}
+        extend Tagged with Equal {{ bool equal(ref self, ref Tagged other) {{ return self.id == other.id; }} }}"
+    );
+    let body = "
+        Vec2 a = new Vec2(1, 2); Vec2 b = new Vec2(1, 2); Vec2 c = new Vec2(1, 3);
+        show((a == b) as int); show((a == c) as int); show((a != c) as int);
+        Shape s = Shape::Rect(new Vec2(1, 2));
+        show((s == Shape::Rect(copy a)) as int); show((s == Shape::Circle(1)) as int); show((Shape::Empty == Shape::Empty) as int);
+        // `Tagged` decides for itself: only the id counts.
+        show((new Tagged(1, \"one\") == new Tagged(1, \"uno\")) as int);
+        int[3] xs = [1, 2, 3]; int[3] ys = [1, 2, 3]; int[3] zs = [1, 2, 4];
+        show((xs == ys) as int); show((xs == zs) as int);
+        String hello = new String(\"hello\"); String same = new String(\"hello\"); String other = new String(\"world\");
+        show((hello == same) as int); show((hello == other) as int);
+        mut List<int> first = new List<int>(); mut List<int> second = new List<int>();
+        (borrow first).push(1); (borrow second).push(1);
+        show((first == second) as int);
+        (borrow second).push(2);
+        show((first == second) as int);
+        int? some = 3; int? nothing = none;
+        show((some == nothing) as int); show((some == 3) as int);";
+    let Some(text) = output("equality", &decls, body) else { return };
+    assert_eq!(text, "1\n0\n1\n1\n0\n1\n1\n1\n0\n1\n0\n1\n0\n0\n1\n");
+}
+
+#[test]
+fn ranges_take_parts_of_arrays_and_text() {
+    let decls = format!(
+        "{SHOW}
+        int sum(ref int[] values) {{ mut int total = 0; for (int v in ref values) {{ total += v; }} return total; }}"
+    );
+    let body = "
+        int[6] xs = [1, 2, 3, 4, 5, 6];
+        show(sum(xs[1..4])); show(sum(xs[0..0])); show(sum(xs[0..6]));
+        int[] middle = xs[2..5];
+        show((ref middle).len()); show(copy middle[0]); show(sum(middle[1..3]));
+        str text = \"hello world\";
+        println(text[0..5]); println(text[6..11]);
+        show(text[4] as int); show(text[6..11].len());
+        str word = text[6..11];
+        show((word == \"world\") as int);";
+    let Some(text) = output("ranges", &decls, body) else { return };
+    assert_eq!(text, "9\n0\n21\n3\n3\n9\nhello\nworld\n111\n5\n1\n");
+}
+
+#[test]
+fn arithmetic_that_leaves_its_type_stops_the_program() {
+    let fails = |name: &str, body: &str| {
+        let source = format!("int main() {{ println(\"start\"); {body} println(\"end\"); return 0; }}");
+        let Some((text, code)) = run(name, &source) else { return };
+        assert_eq!(text, "start\n", "{name}");
+        assert_eq!(code, 101, "{name}");
+    };
+    fails("overflow_add", "int8 a = 100; int8 b = 100; int8 c = a + b;");
+    fails("overflow_mul", "int big = 4611686018427387904; int twice = big * 4;");
+    fails("overflow_sub", "uint8 a = 1; uint8 b = 2; uint8 c = a - b;");
+    fails("overflow_assign", "mut int32 a = 2147483647; a += 1;");
+    fails("div_zero", "int a = 1; int zero = 0; int c = a / zero;");
+    fails("rem_zero", "int a = 1; int zero = 0; int c = a % zero;");
+    fails("range_out", "int[3] xs = [1, 2, 3]; int n = 5; int[] part = xs[1..n];");
+    let Some(text) = output("in_range", "", "int8 a = 100; int8 b = 27; int8 c = a + b; print_int(c as int); int m = -7 / 2; print_int(copy m);") else { return };
+    assert_eq!(text, "127-3");
 }

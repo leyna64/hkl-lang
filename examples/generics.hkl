@@ -1,9 +1,5 @@
 // Generics, interfaces with bounds, lifetimes and automatic implementations.
 
-public interface Equal {
-    bool equal(ref self, ref Self other);
-}
-
 public interface Ordered: Equal {
     bool less(ref self, ref Self other);
 }

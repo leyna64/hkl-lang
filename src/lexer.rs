@@ -10,7 +10,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
 /// Like `lex`, with every position shifted by `base`. A program made of several files
 /// numbers its positions through all of them, so each file starts where the last ended.
 pub fn lex_at(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
-    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base };
+    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base, after_dot: false };
     let mut tokens = Vec::new();
     loop {
         let token = lexer.next_token()?;
@@ -25,6 +25,8 @@ pub fn lex_at(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
 struct Lexer<'a> {
     /// Added to every position this lexer reports.
     base: usize,
+    /// Whether the previous token was a `.`: then digits are a tuple part, as in `pair.0.1`.
+    after_dot: bool,
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -100,6 +102,7 @@ impl Lexer<'_> {
         } else {
             self.punct()?
         };
+        self.after_dot = tok == Tok::Dot;
         Ok(Token { tok, span: Span::new(self.base + start, self.base + self.pos) })
     }
 
@@ -151,7 +154,7 @@ impl Lexer<'_> {
             let mut text = self.digits(|b| b.is_ascii_digit());
             let mut is_float = false;
             // `1.5` is a float, but `1..5` is a range and `1.foo` is a member access.
-            if self.peek() == b'.' && self.peek_at(1).is_ascii_digit() {
+            if !self.after_dot && self.peek() == b'.' && self.peek_at(1).is_ascii_digit() {
                 is_float = true;
                 self.pos += 1;
                 text.push('.');

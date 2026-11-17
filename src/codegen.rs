@@ -77,6 +77,34 @@ void* hkl_alloc(int64_t size);
 void hkl_dealloc(void* p);
 void hkl_main_failed(void);
 int64_t hkl_index(int64_t i, int64_t len);
+void hkl_range(int64_t lo, int64_t hi, int64_t len);
+void hkl_overflow(void);
+void hkl_div_zero(void);
+
+/* Arithmetic on whole numbers. It stops the program when a result does not fit its
+   type or a division is by zero. Built with -DHKL_RELEASE the checks are left out. */
+#ifdef HKL_RELEASE
+#define HKL_ARITH(T, N) \
+    static inline T hkl_add_##N(T a, T b) { return a + b; } \
+    static inline T hkl_sub_##N(T a, T b) { return a - b; } \
+    static inline T hkl_mul_##N(T a, T b) { return a * b; } \
+    static inline T hkl_div_##N(T a, T b) { return a / b; } \
+    static inline T hkl_rem_##N(T a, T b) { return a % b; }
+#define HKL_SIGNED(T, N) HKL_ARITH(T, N)
+#else
+#define HKL_CHECKED(T, N) \
+    static inline T hkl_add_##N(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) hkl_overflow(); return r; } \
+    static inline T hkl_sub_##N(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) hkl_overflow(); return r; } \
+    static inline T hkl_mul_##N(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) hkl_overflow(); return r; }
+#define HKL_ARITH(T, N) HKL_CHECKED(T, N) \
+    static inline T hkl_div_##N(T a, T b) { if (b == 0) hkl_div_zero(); return a / b; } \
+    static inline T hkl_rem_##N(T a, T b) { if (b == 0) hkl_div_zero(); return a % b; }
+#define HKL_SIGNED(T, N) HKL_CHECKED(T, N) \
+    static inline T hkl_div_##N(T a, T b) { if (b == 0) hkl_div_zero(); if (b == -1) return hkl_sub_##N(0, a); return a / b; } \
+    static inline T hkl_rem_##N(T a, T b) { if (b == 0) hkl_div_zero(); if (b == -1) return 0; return a % b; }
+#endif
+HKL_SIGNED(int8_t, int8) HKL_SIGNED(int16_t, int16) HKL_SIGNED(int32_t, int32) HKL_SIGNED(int64_t, int64)
+HKL_ARITH(uint8_t, uint8) HKL_ARITH(uint16_t, uint16) HKL_ARITH(uint32_t, uint32) HKL_ARITH(uint64_t, uint64)
 ";
 
 /// A C expression with the hkl type it has.
@@ -524,6 +552,13 @@ impl<'a> Gen<'a> {
             Ty::Failable(inner) => format!("opt_{}", self.mangle(inner)),
             Ty::Errorable(value, error) => format!("res_{}_{}", self.mangle(value), self.mangle(error)),
             Ty::Array(inner, len) => format!("arr_{}_{len}", self.mangle(inner)),
+            Ty::Tuple(parts) => {
+                let mut out = String::from("tup");
+                for part in parts {
+                    out.push_str(&format!("_{}", self.mangle(part)));
+                }
+                out
+            }
             Ty::Slice(inner) => format!("slice_{}", self.mangle(inner)),
             Ty::IntLit => "int64".into(),
             Ty::FloatLit => "float64".into(),
@@ -613,6 +648,18 @@ impl<'a> Gen<'a> {
                 }
                 name
             }
+            Ty::Tuple(parts) if !parts.is_empty() => {
+                let name = format!("hkl_{}", self.mangle(ty));
+                if self.emitted.insert(name.clone()) {
+                    let mut fields = String::new();
+                    for (i, part) in parts.iter().enumerate() {
+                        let part_c = self.ctype(part, span);
+                        fields.push_str(&format!("{part_c} _{i}; "));
+                    }
+                    self.decls.push_str(&format!("typedef struct {{ {fields}}} {name};\n"));
+                }
+                name
+            }
             Ty::Unknown => {
                 self.unsupported("a value whose type is not known", span);
                 "int".into()
@@ -681,6 +728,7 @@ impl<'a> Gen<'a> {
             Ty::Variant(..) | Ty::Dynamic(_) => self.needs_drop(&Self::whole(ty), seen),
             Ty::Failable(inner) | Ty::Array(inner, _) => self.needs_drop(inner, seen),
             Ty::Errorable(value, error) => self.needs_drop(value, seen) || self.needs_drop(error, seen),
+            Ty::Tuple(parts) => parts.iter().any(|part| self.needs_drop(part, seen)),
             _ => false,
         }
     }
@@ -738,6 +786,14 @@ impl<'a> Gen<'a> {
                 if self.droppable(error) {
                     let f = self.drop_fn(error, span);
                     body.push_str(&format!("    if (!v->ok) {{ {f}(&v->error); }}\n"));
+                }
+            }
+            Ty::Tuple(parts) => {
+                for (i, part) in parts.iter().enumerate() {
+                    if self.droppable(part) {
+                        let f = self.drop_fn(part, span);
+                        body.push_str(&format!("    {f}(&v->_{i});\n"));
+                    }
                 }
             }
             Ty::Array(inner, len) => {
@@ -1490,13 +1546,156 @@ impl<'a> Gen<'a> {
                 self.unsupported("a range outside a `for` loop", span);
                 nothing()
             }
-            ExprKind::Tuple(_) | ExprKind::TupleField { .. } => {
-                self.unsupported("tuples", span);
-                nothing()
+            ExprKind::Tuple(items) => {
+                let ty = self.ty_of(expr);
+                let Ty::Tuple(parts) = &ty else {
+                    self.unsupported("this tuple", span);
+                    return nothing();
+                };
+                let c_ty = self.ctype(&ty, span);
+                let mut codes = Vec::new();
+                for (item, part) in items.iter().zip(parts) {
+                    let value = self.expr(item, true);
+                    codes.push(self.coerce(value, part, item.span));
+                }
+                Val { code: format!("(({c_ty}){{ {} }})", codes.join(", ")), ty, lvalue: false }
+            }
+            ExprKind::TupleField { recv, index } => {
+                let recv = self.value(recv);
+                Val { code: format!("{}._{index}", recv.code), ty: self.ty_of(expr), lvalue: recv.lvalue }
             }
             ExprKind::Array(items) => self.array_literal(items, expr),
             ExprKind::Index { recv, index } => self.index(recv, index, expr),
         }
+    }
+
+    /// The checked arithmetic helper for an operator on a whole-number type, if there is one.
+    fn checked_op(&self, op: BinOp, ty: &Ty) -> Option<String> {
+        let name = match op {
+            BinOp::Add => "add",
+            BinOp::Sub => "sub",
+            BinOp::Mul => "mul",
+            BinOp::Div => "div",
+            BinOp::Rem => "rem",
+            _ => return None,
+        };
+        match strip(ty) {
+            Ty::Prim(
+                PrimTy::Int8 | PrimTy::Int16 | PrimTy::Int32 | PrimTy::Int | PrimTy::Int64
+                | PrimTy::Uint8 | PrimTy::Uint16 | PrimTy::Uint32 | PrimTy::Uint64,
+            ) => Some(format!("hkl_{name}_{}", self.mangle(strip(ty)))),
+            _ => None,
+        }
+    }
+
+    /// A C expression that is true when two values of type `ty` are equal.
+    fn eq_code(&mut self, a: &str, b: &str, ty: &Ty, span: Span) -> String {
+        match ty {
+            Ty::Prim(PrimTy::Str) => format!("hkl_str_eq({a}, {b})"),
+            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) => format!("({a} == {b})"),
+            other => {
+                let f = self.eq_fn(other, span);
+                format!("{f}(&{a}, &{b})")
+            }
+        }
+    }
+
+    /// The C function that compares two values of a `type`, `enum`, tuple, array, `T?` or `T!`.
+    /// A type that implements `Equal` decides for itself; otherwise every part is compared.
+    fn eq_fn(&mut self, ty: &Ty, span: Span) -> String {
+        let ty = Self::whole(ty);
+        let name = format!("hkl_eq_{}", self.mangle(&ty));
+        if !self.emitted.insert(name.clone()) {
+            return name;
+        }
+        let c = self.ctype(&ty, span);
+        self.protos.push_str(&format!("static bool {name}({c}* a, {c}* b);\n"));
+
+        let mut body = String::new();
+        let mut differ = |code: String, guard: &str| body.push_str(&format!("    if ({guard}!{code}) return false;\n"));
+        match &ty {
+            Ty::Named(type_name, _) => {
+                let own = self.impls.contains(&(type_name.clone(), "Equal".to_string()));
+                let equal = if own { self.find_method(&ty, "equal", &HashMap::new(), span) } else { None };
+                if let Some(equal) = equal {
+                    differ(format!("{}(a, b)", equal.c), "");
+                } else if let Some(fields) = self.fields_of(&ty) {
+                    for (field, field_ty) in fields {
+                        let code = self.eq_code(&format!("a->{field}"), &format!("b->{field}"), &field_ty, span);
+                        differ(code, "");
+                    }
+                } else if let Some(variants) = self.variants_of(&ty) {
+                    differ("(a->tag == b->tag)".to_string(), "");
+                    for (tag, (variant, payload)) in variants.iter().enumerate() {
+                        for (i, payload_ty) in payload.iter().enumerate() {
+                            let path = format!("as.v_{variant}._{i}");
+                            let code = self.eq_code(&format!("a->{path}"), &format!("b->{path}"), payload_ty, span);
+                            differ(code, &format!("a->tag == {tag} && "));
+                        }
+                    }
+                }
+            }
+            Ty::Tuple(parts) => {
+                for (i, part) in parts.iter().enumerate() {
+                    let code = self.eq_code(&format!("a->_{i}"), &format!("b->_{i}"), part, span);
+                    differ(code, "");
+                }
+            }
+            Ty::Array(inner, len) => {
+                let code = self.eq_code("a->data[i]", "b->data[i]", inner, span);
+                differ(code, &format!("i < {len}; i++) if ("));
+            }
+            Ty::Failable(inner) => {
+                differ("(a->has == b->has)".to_string(), "");
+                let code = self.eq_code("a->value", "b->value", inner, span);
+                differ(code, "a->has && ");
+            }
+            Ty::Errorable(value, error) => {
+                differ("(a->ok == b->ok)".to_string(), "");
+                if !is_void(value) {
+                    let code = self.eq_code("a->value", "b->value", value, span);
+                    differ(code, "a->ok && ");
+                }
+                let code = self.eq_code("a->error", "b->error", error, span);
+                differ(code, "!a->ok && ");
+            }
+            other => self.unsupported(&format!("comparing two `{other}` values"), span),
+        }
+        // The array case above opens a `for` loop in its guard.
+        let body = body.replace("    if (i < ", "    for (int64_t i = 0; i < ");
+        self.glue.push_str(&format!("static bool {name}({c}* a, {c}* b) {{\n{body}    return true;\n}}\n\n"));
+        name
+    }
+
+    /// `value[lo..hi]`: a view of a part of an array, a slice or a text.
+    fn slice_of(&mut self, recv_val: Val, lo: &'a Expr, hi: &'a Expr, expr: &'a Expr) -> Val {
+        let span = expr.span;
+        let lo_code = self.value(lo).code;
+        let hi_code = self.value(hi).code;
+        let int = Ty::Prim(PrimTy::Int64);
+        let lo = self.temp(&lo_code, &int, span);
+        let hi = self.temp(&hi_code, &int, span);
+        let (base, len, ty) = match strip(&recv_val.ty).clone() {
+            Ty::Array(inner, len) => {
+                let r = self.place(recv_val, span);
+                (format!("{r}.data"), len.to_string(), Ty::Slice(inner))
+            }
+            Ty::Slice(inner) => {
+                let r = self.place(recv_val, span);
+                (format!("{r}.ptr"), format!("{r}.len"), Ty::Slice(inner))
+            }
+            Ty::Prim(PrimTy::Str) => {
+                let r = self.place(recv_val, span);
+                (format!("{r}.ptr"), format!("{r}.len"), Ty::Prim(PrimTy::Str))
+            }
+            other => {
+                self.unsupported(&format!("taking a range out of a `{other}`"), span);
+                return nothing();
+            }
+        };
+        self.line(format!("hkl_range({lo}, {hi}, {len});"));
+        let c_ty = self.ctype(&ty, span);
+        Val { code: format!("(({c_ty}){{ {base} + {lo}, {hi} - {lo} }})"), ty, lvalue: false }
     }
 
     /// Whether a place is reached through a raw pointer. The compiler does not track what
@@ -1538,8 +1737,15 @@ impl<'a> Gen<'a> {
     fn index(&mut self, recv: &'a Expr, index: &'a Expr, expr: &'a Expr) -> Val {
         let span = expr.span;
         let recv_val = self.expr(recv, true);
+        if let ExprKind::Range { lo, hi } = &index.kind {
+            return self.slice_of(recv_val, lo, hi, expr);
+        }
         let i = self.value(index).code;
         match strip(&recv_val.ty).clone() {
+            Ty::Prim(PrimTy::Str) => {
+                let r = self.place(recv_val, span);
+                Val { code: format!("{r}.ptr[hkl_index({i}, {r}.len)]"), ty: Ty::Prim(PrimTy::Uint8), lvalue: false }
+            }
             Ty::Array(inner, len) => {
                 let r = self.place(recv_val, span);
                 Val { code: format!("{r}.data[hkl_index({i}, {len})]"), ty: *inner, lvalue: true }
@@ -1788,8 +1994,20 @@ impl<'a> Gen<'a> {
                 return Val { code: format!("({not}hkl_str_eq({}, {}))", left.code, right.code), ty, lvalue: false };
             }
             if !scalar(&left.ty) || !scalar(&right.ty) {
-                self.unsupported(&format!("comparing two `{}` values with `{}`", left.ty, bin_op(op)), expr.span);
+                // Compared part by part, or by the type's own `equal`.
+                let compared = if scalar(&left.ty) { right.ty.clone() } else { left.ty.clone() };
+                // Both sides become values of the compared type first: `some == 3` wraps the 3.
+                let a = self.coerce(left, &compared, expr.span);
+                let a = self.temp(&a, &compared, expr.span);
+                let b = self.coerce(right, &compared, expr.span);
+                let b = self.temp(&b, &compared, expr.span);
+                let code = self.eq_code(&a, &b, &compared, expr.span);
+                let not = if op == BinOp::Ne { "!" } else { "" };
+                return Val { code: format!("({not}{code})"), ty, lvalue: false };
             }
+        }
+        if let Some(checked) = self.checked_op(op, &ty) {
+            return Val { code: format!("{checked}({}, {})", left.code, right.code), ty, lvalue: false };
         }
         Val { code: format!("({} {} {})", left.code, bin_op(op), right.code), ty, lvalue: false }
     }
@@ -1803,7 +2021,10 @@ impl<'a> Gen<'a> {
         let target_val = self.value(target);
         if let Some(op) = op {
             let value = self.value(value);
-            self.line(format!("{0} = ({0} {1} {2});", target_val.code, bin_op(op), value.code));
+            match self.checked_op(op, &target_val.ty) {
+                Some(checked) => self.line(format!("{0} = {checked}({0}, {1});", target_val.code, value.code)),
+                None => self.line(format!("{0} = ({0} {1} {2});", target_val.code, bin_op(op), value.code)),
+            }
             return;
         }
 

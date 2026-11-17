@@ -908,6 +908,13 @@ impl<'a> Checker<'a> {
             }
             return;
         }
+        // `(int32, bool) pair = (1, true);`: the literal's parts take the declared types.
+        if let (Ty::Tuple(parts), Ty::Tuple(wanted)) = (actual, strip(expected)) {
+            if !settled(actual) && parts.len() == wanted.len() {
+                self.types.insert(span, strip(expected).clone());
+            }
+            return;
+        }
         let Ty::Named(name, args) = actual else { return };
         if args.iter().all(settled) {
             return;
@@ -1562,6 +1569,19 @@ impl<'a> Checker<'a> {
 
     fn index(&mut self, recv: &Ty, index: &Ty, span: Span, index_span: Span) -> Ty {
         let index = strip(index);
+        // Text: one byte, or a part of the text.
+        if *strip(recv) == Ty::Prim(PrimTy::Str) {
+            return match index {
+                Ty::Range(_) => Ty::Prim(PrimTy::Str),
+                Ty::Unknown => Ty::Unknown,
+                other if is_int(other) => Ty::Prim(PrimTy::Uint8),
+                other => {
+                    let msg = format!("an index must be a whole number or a range, found `{other}`");
+                    self.err(msg, index_span);
+                    Ty::Unknown
+                }
+            };
+        }
         let Some(element) = self.element_of(recv, span) else {
             let msg = format!("a `{}` cannot be indexed", strip(recv));
             self.err(msg, span);
