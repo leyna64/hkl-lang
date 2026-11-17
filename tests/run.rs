@@ -290,7 +290,7 @@ fn unsupported_features_are_reported() {
         let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
     };
-    rejects("void main() { heap<int> boxed; }", "not supported");
+    rejects("void main() { float16 small = 1.5; }", "not supported");
 }
 
 #[test]
@@ -630,4 +630,76 @@ fn arithmetic_that_leaves_its_type_stops_the_program() {
     fails("range_out", "int[3] xs = [1, 2, 3]; int n = 5; int[] part = xs[1..n];");
     let Some(text) = output("in_range", "", "int8 a = 100; int8 b = 27; int8 c = a + b; print_int(c as int); int m = -7 / 2; print_int(copy m);") else { return };
     assert_eq!(text, "127-3");
+}
+
+#[test]
+fn heap_values() {
+    let decls = format!(
+        "{SHOW}
+        type Node {{ int value; heap<Node>? next; }}
+        extend Node {{
+            int sum(ref self) {{
+                return switch by self.next {{ some rest => self.value + (ref rest).sum(), none => self.value, }};
+            }}
+        }}
+        enum Tree {{ int Leaf, (heap<Tree>, heap<Tree>) Branch }}
+        int total(ref Tree tree) {{
+            return switch by tree {{ Tree::Leaf n => n, Tree::Branch (left, right) => total(ref left) + total(ref right), }};
+        }}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        void boxed() {{ heap<Res> one = heap new Res(1); heap<Res> two = heap new Res(2); show(copy one.id); heap<Res> moved = move one; }}"
+    );
+    let body = "
+        Node list = new Node(1, heap new Node(2, heap new Node(3, none)));
+        show((ref list).sum());
+        Tree tree = Tree::Branch(heap Tree::Leaf(4), heap Tree::Branch(heap Tree::Leaf(5), heap Tree::Leaf(6)));
+        show(total(ref tree));
+        mut heap<int> counter = heap 41;
+        *counter += 1;
+        show(*counter);
+        boxed();";
+    let Some(text) = output("heap_values", &decls, body) else { return };
+    assert_eq!(text, "6\n15\n42\n1\n-1\n-2\n");
+}
+
+#[test]
+fn dynamic_parameters_get_one_copy_per_variant() {
+    let source = format!(
+        "{SHOW}
+        type Vec2 {{ int x; int y; }}
+        enum Shape {{ int Circle, Vec2 Rect, Empty }}
+        int area(ref dynamic<Shape> s) {{
+            return switch by s {{ Shape::Circle r => 3 * r * r, Shape::Rect size => size.x * size.y, Shape::Empty => 0, }};
+        }}
+        int doubled(ref dynamic<Shape> s) {{ return area(ref s) + area(ref s); }}
+        int kind(ref dynamic<Shape::Circle, Shape::Empty> s) {{ return switch by s {{ Shape::Circle => 1, default => 2, }}; }}
+        int both(ref dynamic<Shape> a, ref dynamic<Shape> b) {{ return area(ref a) * 100 + area(ref b); }}
+        int main() {{
+            Shape circle = Shape::Circle(2);
+            Shape rect = Shape::Rect(new Vec2(3, 4));
+            Shape empty = Shape::Empty;
+            show(area(ref circle)); show(area(ref rect)); show(area(ref empty));
+            show(area(Shape::Circle(1)));
+            show(doubled(ref rect));
+            show(kind(ref circle)); show(kind(ref empty));
+            show(both(ref circle, ref rect)); show(both(Shape::Empty, ref circle));
+            return 0;
+        }}"
+    );
+    let Some((text, code)) = run("dynamic", &source) else { return };
+    assert_eq!(code, 0);
+    assert_eq!(text, "12\n12\n0\n3\n24\n1\n2\n1212\n12\n");
+
+    // One copy per variant, and no general copy.
+    let full = driver::with_prelude(&source);
+    let c = driver::emit_c(&driver::check(&full).unwrap()).unwrap();
+    for name in ["hkl_f_area__v_Circle(", "hkl_f_area__v_Rect(", "hkl_f_area__v_Empty(", "hkl_f_both__v_Empty__v_Circle("] {
+        assert!(c.contains(name), "missing {name}");
+    }
+    assert!(!c.contains("hkl_f_area("));
+    // Inside a copy the choice is already made: `doubled` for a rectangle calls the
+    // rectangle copy of `area` directly.
+    let doubled_rect = c.split("static int64_t hkl_f_doubled__v_Rect(").nth(2).unwrap().split("\n}\n").next().unwrap();
+    assert!(doubled_rect.contains("hkl_f_area__v_Rect(") && !doubled_rect.contains("->tag"), "{doubled_rect}");
 }

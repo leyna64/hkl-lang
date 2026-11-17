@@ -389,9 +389,25 @@ Arrays (`T[N]`), slices (`T[]`), indexing, array literals, and `for` over an arr
 or a list are supported. An index into an array, slice or list is checked; out of range
 stops the program with exit code 101.
 
-Not supported yet, and reported as such: tuples, slicing with a range (`xs[1..3]`),
-`heap<T>` as a type, module-level variables with non-literal values, `==` on a `type` or
-`enum`.
+Also supported: tuples (`(int, bool) pair = (5, true);`, `pair.0`), ranges that take a
+part of an array, slice or text (`xs[1..4]`, `text[0..5]`), a single byte of a text
+(`text[4]`), `heap<T>` values, and `==` / `!=` on every type.
+
+Not supported yet, and reported as such: `float16`, `float128`, `float256`, and
+module-level variables with non-literal values.
+
+Rules that came with these:
+
+- `heap value` moves a value into its own allocation and gives a `heap<T>`:
+  `heap<Node>? next = heap new Node(2, none);`. A `heap<T>` owns its allocation and frees
+  it when it dies. Its fields and methods are used like those of `T`, `*boxed` reads or
+  writes the value, and a reference to it can be used as a reference to `T`. This is how
+  a `type` or `enum` contains itself.
+- `==` and `!=`: a type that implements the prelude interface `Equal`
+  (`bool equal(ref self, ref Self other)`) decides for itself. Every other `type`, `enum`,
+  tuple, array, `T?` and `T!` is compared part by part. `String` and `List` implement
+  `Equal` and compare by content.
+- `xs[a..b]` and `text[a..b]` are views; out-of-range bounds stop the program.
 
 Rules that came with collections:
 
@@ -421,8 +437,13 @@ How it works:
   for them to be written out, as in `name::<int>(...)`.
 - A `switch by` pattern never repeats generic arguments: `Maybe::Just value`, not
   `Maybe<int>::Just value`.
-- `dynamic<...>` compiles as its enum. The per-variant copies are not generated yet, so it
-  is correct but not faster.
+- A function with `dynamic<...>` parameters is compiled once per combination of variants,
+  never in a general form. Inside a copy, a `switch by` on that parameter compiles to just
+  the arm for its variant, without a test, and calls that pass the parameter on go straight
+  to the matching copy. A caller that knows the variant (it writes `Shape::Circle(...)`, or
+  holds a narrowed value) calls the copy directly; any other caller tests the tag once.
+- The local form (`dynamic<Shape::Circle, Shape::Rect> x = s;`) is still compiled as a
+  plain enum value, except that a local narrowed to one variant counts as known.
 - Destructors: a variable whose type implements `Drop`, or contains such a type, is
   released at the end of its scope, and before `return`, `break`, `continue` and `?`.
   `move x` and `return x` hand the value on instead. A by-value parameter is released by
@@ -431,7 +452,9 @@ How it works:
   not released; moving a field out of a value that has a destructor is rejected; names
   bound in a `switch by` arm are views into the enum and must not be moved.
 - `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
-- Integer overflow does not trap yet.
+- `+`, `-`, `*`, `/` and `%` on whole numbers stop the program (exit code 101) when the
+  result does not fit the type or the divisor is zero. `hklc build --release` and
+  `hklc run --release` leave these checks out.
 
 The prelude (`src/prelude.hkl`) is appended to every program until there is a standard
 library. It is written in hkl and provides:

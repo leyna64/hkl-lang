@@ -246,6 +246,8 @@ pub enum ExprKind {
     Cast { expr: Box<Expr>, ty: Type },
     /// `ref x`, `borrow x`, `move x`, `copy x`, `deep x`.
     Mode { mode: Mode, expr: Box<Expr> },
+    /// `heap value`: moves the value into its own heap allocation, giving a `heap<T>`.
+    Heap(Box<Expr>),
     Unary { op: UnOp, expr: Box<Expr> },
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
     /// `op` is `None` for plain `=`, and the operator for `+=` and friends.

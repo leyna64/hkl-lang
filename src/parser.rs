@@ -807,6 +807,9 @@ impl Parser {
         let kind = if let Some(op) = op {
             self.bump();
             ExprKind::Unary { op, expr: Box::new(self.unary()?) }
+        } else if self.at_kw(Kw::Heap) {
+            self.bump();
+            ExprKind::Heap(Box::new(self.unary()?))
         } else if let Some(mode) = self.mode() {
             self.bump();
             ExprKind::Mode { mode, expr: Box::new(self.unary()?) }

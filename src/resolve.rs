@@ -783,6 +783,8 @@ impl<'a> Resolver<'a> {
             ExprKind::Try(inner) | ExprKind::Mode { expr: inner, .. } | ExprKind::Unary { expr: inner, .. } => {
                 self.expr(inner)
             }
+            // The value moves into the allocation, so a variable says how: `heap move x`.
+            ExprKind::Heap(inner) => self.stored(inner),
             ExprKind::Cast { expr: inner, ty } => {
                 self.expr(inner);
                 self.ty(ty);

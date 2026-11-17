@@ -225,6 +225,12 @@ pub fn assignable(expected: &Ty, actual: &Ty) -> bool {
         return false;
     }
     let (e, a) = (strip(expected), strip(actual));
+    // A reference to a `heap<T>` can be used as a reference to the `T` it holds.
+    if let (Ref(_) | Borrow(_), Heap(held)) = (expected, a) {
+        if !matches!(e, Heap(_)) {
+            return assignable(e, held);
+        }
+    }
     if e == a {
         return true;
     }
@@ -901,31 +907,28 @@ impl<'a> Checker<'a> {
     /// A constructor whose generic arguments do not follow from its own arguments takes
     /// them from the type it is stored into: `Maybe<int> m = Maybe::Nothing;`.
     fn refine(&mut self, span: Span, expected: &Ty, actual: &Ty) {
-        // `int32[3] xs = [1, 2, 3];`: the literal's elements take the declared type.
-        if let (Ty::Array(_, len), Ty::Array(element, _) | Ty::Slice(element)) = (actual, strip(expected)) {
-            if !settled(actual) {
-                self.types.insert(span, Ty::Array(element.clone(), *len));
-            }
+        if settled(actual) {
             return;
         }
-        // `(int32, bool) pair = (1, true);`: the literal's parts take the declared types.
-        if let (Ty::Tuple(parts), Ty::Tuple(wanted)) = (actual, strip(expected)) {
-            if !settled(actual) && parts.len() == wanted.len() {
-                self.types.insert(span, strip(expected).clone());
-            }
-            return;
-        }
-        let Ty::Named(name, args) = actual else { return };
-        if args.iter().all(settled) {
-            return;
-        }
+        // The declared type may wrap the value: `Maybe<int>? m = Maybe::Nothing;`.
         let mut candidates = vec![strip(expected)];
         while let Some(candidate) = candidates.pop() {
-            match candidate {
-                Ty::Named(other, _) if other == name => {
-                    self.types.insert(span, candidate.clone());
+            let same_shape = match (actual, candidate) {
+                (Ty::Named(name, _), Ty::Named(other, _)) => name == other,
+                (Ty::Tuple(parts), Ty::Tuple(wanted)) => parts.len() == wanted.len(),
+                (Ty::Heap(_), Ty::Heap(_)) => true,
+                // `int32[3] xs = [1, 2, 3];`: the literal's elements take the declared type.
+                (Ty::Array(_, len), Ty::Array(element, _) | Ty::Slice(element)) => {
+                    self.types.insert(span, Ty::Array(element.clone(), *len));
                     return;
                 }
+                _ => false,
+            };
+            if same_shape {
+                self.types.insert(span, candidate.clone());
+                return;
+            }
+            match candidate {
                 Ty::Failable(inner) => candidates.push(strip(inner)),
                 Ty::Errorable(value, error) => {
                     candidates.push(strip(error));
@@ -1131,6 +1134,10 @@ impl<'a> Checker<'a> {
             ExprKind::Mode { mode, expr: inner } => {
                 let ty = self.infer(inner);
                 self.apply_mode(*mode, inner, ty, expr.span)
+            }
+            ExprKind::Heap(inner) => {
+                let ty = self.infer(inner);
+                Ty::Heap(Box::new(strip(&ty).clone()))
             }
             ExprKind::Unary { op, expr: inner } => {
                 let ty = self.infer(inner);
@@ -1520,6 +1527,11 @@ impl<'a> Checker<'a> {
                 }
             }
             Ty::Unknown | Ty::Param(_) => Ty::Unknown,
+            // A `heap<T>` is used like the `T` it holds.
+            Ty::Heap(inner) => {
+                let inner = (**inner).clone();
+                self.field(&inner, name, span)
+            }
             other => {
                 let msg = format!("a `{other}` has no fields");
                 self.err(msg, span);
@@ -2124,7 +2136,11 @@ impl<'a> Checker<'a> {
     }
 
     fn find_method(&mut self, recv: &Ty, name: &str, span: Span) -> Method {
-        let recv = strip(recv).clone();
+        // A `heap<T>` has the methods of the `T` it holds.
+        let recv = match strip(recv) {
+            Ty::Heap(inner) => strip(inner).clone(),
+            other => other.clone(),
+        };
         if recv == Ty::Unknown {
             return Method::Opaque;
         }

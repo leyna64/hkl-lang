@@ -135,6 +135,8 @@ struct Local {
     live: Option<String>,
     /// The value lives in a heap allocation and `c` is the pointer to it.
     heap: bool,
+    /// The enum variant this local is known to hold while compiling, if any.
+    variant: Option<String>,
 }
 
 /// A function declared in an `extend` block.
@@ -154,6 +156,8 @@ struct Instance<'a> {
     c: String,
     self_ty: Option<Ty>,
     map: TypeMap,
+    /// For `dynamic` parameters: the variant each one is known to hold in this copy.
+    narrow: Vec<(String, String)>,
 }
 
 struct Gen<'a> {
@@ -491,7 +495,11 @@ impl<'a> Gen<'a> {
     /// Finds the method `name` of a concrete type and queues its code. `given` holds
     /// generic arguments that are already known from the call.
     fn find_method(&mut self, recv: &Ty, name: &str, given: &TypeMap, span: Span) -> Option<Instance<'a>> {
-        let recv = Self::whole(strip(recv));
+        // A `heap<T>` has the methods of the `T` it holds.
+        let recv = match strip(recv) {
+            Ty::Heap(inner) => Self::whole(strip(inner)),
+            other => Self::whole(other),
+        };
         let key = key_of(&recv)?;
         let candidates: Vec<Method<'a>> =
             self.methods.get(&key).map(|m| m.iter().filter(|m| m.decl.name == name).cloned().collect()).unwrap_or_default();
@@ -510,7 +518,7 @@ impl<'a> Gen<'a> {
             // The receiver's name already tells the block's arguments; the method's own follow.
             self.suffix(&method.tparams, &map, span);
             let c = format!("hkl_m_{}_{name}{}", self.mangle(&self_ty), self.suffix(&own, &map, span));
-            let instance = Instance { decl: method.decl, c, self_ty: Some(self_ty), map };
+            let instance = Instance { decl: method.decl, c, self_ty: Some(self_ty), map, narrow: Vec::new() };
             self.request(instance.clone());
             return Some(instance);
         }
@@ -523,7 +531,7 @@ impl<'a> Gen<'a> {
             let Some(f) = decl.methods.iter().find(|f| f.name == name && f.body.is_some()) else { continue };
             let own = type_param_names(&f.generics);
             let c = format!("hkl_m_{}_{name}{}", self.mangle(&recv), self.suffix(&own, given, span));
-            let instance = Instance { decl: f, c, self_ty: Some(recv.clone()), map: given.clone() };
+            let instance = Instance { decl: f, c, self_ty: Some(recv.clone()), map: given.clone(), narrow: Vec::new() };
             self.request(instance.clone());
             return Some(instance);
         }
@@ -552,6 +560,7 @@ impl<'a> Gen<'a> {
             Ty::Failable(inner) => format!("opt_{}", self.mangle(inner)),
             Ty::Errorable(value, error) => format!("res_{}_{}", self.mangle(value), self.mangle(error)),
             Ty::Array(inner, len) => format!("arr_{}_{len}", self.mangle(inner)),
+            Ty::Heap(inner) => format!("heap_{}", self.mangle(inner)),
             Ty::Tuple(parts) => {
                 let mut out = String::from("tup");
                 for part in parts {
@@ -613,7 +622,7 @@ impl<'a> Gen<'a> {
                 let whole = Self::whole(ty);
                 self.ctype(&whole, span)
             }
-            Ty::Ptr(inner) | Ty::Ref(inner) | Ty::Borrow(inner) => format!("{}*", self.ctype(inner, span)),
+            Ty::Ptr(inner) | Ty::Ref(inner) | Ty::Borrow(inner) | Ty::Heap(inner) => format!("{}*", self.ctype(inner, span)),
             Ty::Failable(inner) => {
                 let name = format!("hkl_{}", self.mangle(ty));
                 if self.emitted.insert(name.clone()) {
@@ -729,6 +738,8 @@ impl<'a> Gen<'a> {
             Ty::Failable(inner) | Ty::Array(inner, _) => self.needs_drop(inner, seen),
             Ty::Errorable(value, error) => self.needs_drop(value, seen) || self.needs_drop(error, seen),
             Ty::Tuple(parts) => parts.iter().any(|part| self.needs_drop(part, seen)),
+            // A `heap<T>` owns its allocation.
+            Ty::Heap(_) => true,
             _ => false,
         }
     }
@@ -787,6 +798,13 @@ impl<'a> Gen<'a> {
                     let f = self.drop_fn(error, span);
                     body.push_str(&format!("    if (!v->ok) {{ {f}(&v->error); }}\n"));
                 }
+            }
+            Ty::Heap(inner) => {
+                if self.droppable(inner) {
+                    let f = self.drop_fn(inner, span);
+                    body.push_str(&format!("    {f}(*v);\n"));
+                }
+                body.push_str("    hkl_dealloc(*v);\n");
             }
             Ty::Tuple(parts) => {
                 for (i, part) in parts.iter().enumerate() {
@@ -854,8 +872,8 @@ impl<'a> Gen<'a> {
         // Everything without generic parameters is generated; the rest follows from its uses.
         for item in &module.items {
             match &item.kind {
-                ItemKind::Fn(f) if type_param_names(&f.generics).is_empty() => {
-                    self.request(Instance { decl: f, c: format!("hkl_f_{}", f.name), self_ty: None, map: none.clone() });
+                ItemKind::Fn(f) if type_param_names(&f.generics).is_empty() && !Self::has_dynamic(f) => {
+                    self.request(Instance { decl: f, c: format!("hkl_f_{}", f.name), self_ty: None, map: none.clone(), narrow: Vec::new() });
                 }
                 ItemKind::Extern(block) => {
                     for f in &block.fns {
@@ -867,7 +885,7 @@ impl<'a> Gen<'a> {
                     if let ExtendBody::Methods(methods) = &ext.body {
                         for f in methods.iter().filter(|f| type_param_names(&f.generics).is_empty()) {
                             let c = format!("hkl_m_{}_{}", self.mangle(&self_ty), f.name);
-                            self.request(Instance { decl: f, c, self_ty: Some(self_ty.clone()), map: none.clone() });
+                            self.request(Instance { decl: f, c, self_ty: Some(self_ty.clone()), map: none.clone(), narrow: Vec::new() });
                         }
                     }
                 }
@@ -915,6 +933,15 @@ impl<'a> Gen<'a> {
             };
             self.code.push_str(&format!("int main(void) {{\n{call}}}\n"));
         }
+    }
+
+    /// Whether a function has a `dynamic` parameter. Such a function is compiled once per
+    /// combination of variants it is called with, never in a general form.
+    fn has_dynamic(f: &FnDecl) -> bool {
+        f.params.iter().any(|p| match &p.kind {
+            ParamKind::Named { ty, .. } => matches!(ty.kind, TypeKind::Dynamic(_)),
+            ParamKind::SelfParam => false,
+        })
     }
 
     /// The parameter types of a function (with `self` first, if it has one) and its result type.
@@ -974,7 +1001,8 @@ impl<'a> Gen<'a> {
             } else {
                 None
             };
-            self.scopes[0].push(Local { name, c, ty, live, heap: false });
+            let variant = instance.narrow.iter().find(|(param, _)| *param == name).map(|(_, v)| v.clone());
+            self.scopes[0].push(Local { name, c, ty, live, heap: false, variant });
         }
 
         self.stmts(&body.stmts, None);
@@ -1070,7 +1098,15 @@ impl<'a> Gen<'a> {
         } else {
             None
         };
-        self.declare(Local { name: decl.name.clone(), c, ty, live, heap });
+        // `dynamic<Shape::Circle> c = ...` can only hold that one variant.
+        let variant = match &ty {
+            Ty::Dynamic(options) => match options.as_slice() {
+                [Ty::Variant(_, only)] => Some(only.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.declare(Local { name: decl.name.clone(), c, ty, live, heap, variant });
     }
 
     /// Generates `expr` and stores its value in `dest`, if there is one.
@@ -1140,6 +1176,18 @@ impl<'a> Gen<'a> {
         let mut ordered: Vec<&'a Arm> = arms.iter().filter(|a| a.pattern.kind != PatternKind::Default).collect();
         ordered.extend(arms.iter().filter(|a| a.pattern.kind == PatternKind::Default));
 
+        // In a copy of a function made for one variant, the choice is already made:
+        // only the arm for that variant is compiled, without a test.
+        let known = self.known_variant(subject);
+        if let Some(variant) = &known {
+            let chosen = ordered.iter().copied().find(|arm| match &arm.pattern.kind {
+                PatternKind::Variant { path, .. } => path.segments.last() == Some(variant),
+                _ => false,
+            });
+            let fallback = ordered.iter().copied().find(|arm| arm.pattern.kind == PatternKind::Default);
+            ordered = chosen.or(fallback).into_iter().collect();
+        }
+
         for (i, arm) in ordered.iter().enumerate() {
             let mut bindings: Vec<(String, Ty, String)> = Vec::new();
             let cond = match &arm.pattern.kind {
@@ -1182,6 +1230,7 @@ impl<'a> Gen<'a> {
                 }
             };
             let head = match (i, cond) {
+                _ if known.is_some() => "{".to_string(),
                 (0, Some(cond)) => format!("if ({cond}) {{"),
                 (0, None) => "if (1) {".to_string(),
                 (_, Some(cond)) => format!("}} else if ({cond}) {{"),
@@ -1197,7 +1246,7 @@ impl<'a> Gen<'a> {
                 let c_ty = self.ctype(&ty, arm.pattern.span);
                 self.line(format!("{c_ty} {c} = {source};"));
                 // The name is a view of the value inside the subject, which keeps owning it.
-                self.declare(Local { name, c, ty, live: None, heap: false });
+                self.declare(Local { name, c, ty, live: None, heap: false, variant: None });
             }
             self.into(&arm.body, dest);
             self.close_scope();
@@ -1238,6 +1287,10 @@ impl<'a> Gen<'a> {
     fn coerce(&mut self, value: Val, to: &Ty, span: Span) -> String {
         match to {
             Ty::Ref(inner) | Ty::Borrow(inner) => {
+                // A `heap<T>` already is a pointer to its `T`.
+                if matches!(strip(&value.ty), Ty::Heap(_)) && !matches!(strip(inner), Ty::Heap(_)) {
+                    return self.deref(value).code;
+                }
                 // A reference to an array is not a reference to a slice: the array has to be
                 // turned into a view first.
                 let converts = matches!((strip(inner), strip(&value.ty)), (Ty::Slice(_), Ty::Array(..)));
@@ -1453,11 +1506,13 @@ impl<'a> Gen<'a> {
             ExprKind::Field { recv, name } => {
                 let recv = self.expr(recv, true);
                 let recv = match recv.ty.clone() {
-                    // One level of reference becomes `->`; deeper ones are followed first.
-                    Ty::Ref(inner) | Ty::Borrow(inner) if matches!(*inner, Ty::Ref(_) | Ty::Borrow(_)) => self.deref(recv),
+                    // One level of pointer becomes `->`; deeper ones are followed first.
+                    Ty::Ref(inner) | Ty::Borrow(inner) if matches!(*inner, Ty::Ref(_) | Ty::Borrow(_) | Ty::Heap(_)) => {
+                        self.deref(recv)
+                    }
                     _ => recv,
                 };
-                let through_pointer = matches!(recv.ty, Ty::Ref(_) | Ty::Borrow(_));
+                let through_pointer = matches!(recv.ty, Ty::Ref(_) | Ty::Borrow(_) | Ty::Heap(_));
                 let op = if through_pointer { "->" } else { "." };
                 Val { code: format!("{}{op}{name}", recv.code), ty: self.ty_of(expr), lvalue: through_pointer || recv.lvalue }
             }
@@ -1472,6 +1527,7 @@ impl<'a> Gen<'a> {
                 let value = self.expr(inner, true);
                 self.apply_mode(*mode, value, inner, span)
             }
+            ExprKind::Heap(inner) => self.heap_value(inner, expr),
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.value(inner);
                 let ty = self.ty_of(expr);
@@ -1525,7 +1581,7 @@ impl<'a> Gen<'a> {
                 self.line(format!("for ({c_ty} {c} = {}; {c} < {end}; {c}++) {{", lo.code));
                 self.loops.push(self.scopes.len());
                 self.open_scope();
-                self.declare(Local { name: var.clone(), c, ty: var_ty, live: None, heap: false });
+                self.declare(Local { name: var.clone(), c, ty: var_ty, live: None, heap: false, variant: None });
                 self.stmts(&body.stmts, None);
                 self.close_scope();
                 self.loops.pop();
@@ -1567,6 +1623,151 @@ impl<'a> Gen<'a> {
             ExprKind::Array(items) => self.array_literal(items, expr),
             ExprKind::Index { recv, index } => self.index(recv, index, expr),
         }
+    }
+
+    // ----- dynamic -----
+
+    /// The variants a `dynamic<...>` parameter can hold, each with its tag.
+    fn allowed_variants(&self, ty: &Ty) -> Vec<(usize, String)> {
+        let Ty::Dynamic(options) = strip(ty) else { return Vec::new() };
+        let whole = options.iter().any(|o| matches!(o, Ty::Named(..)));
+        self.variants_of(strip(ty))
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (name, _))| whole || options.iter().any(|o| matches!(o, Ty::Variant(_, v) if v == name)))
+            .map(|(tag, (name, _))| (tag, name))
+            .collect()
+    }
+
+    /// The variant an expression is known to hold while compiling, if any: a variable
+    /// that was narrowed, or an enum value written out as `Shape::Circle(...)`.
+    fn known_variant(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Mode { expr, .. } => self.known_variant(expr),
+            ExprKind::Path(segments) if segments.len() == 1 => self.local(&segments[0].name).and_then(|l| l.variant),
+            ExprKind::Path(segments) => self.written_variant(segments),
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Path(segments) if segments.len() == 2 => self.written_variant(segments),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn written_variant(&self, segments: &[PathSegment]) -> Option<String> {
+        let decl = self.enums.get(self.type_name(&segments[0].name).as_str())?;
+        let name = &segments.get(1)?.name;
+        decl.variants.iter().any(|v| v.name == *name).then(|| name.clone())
+    }
+
+    /// Calls a function that has `dynamic` parameters. There is one compiled copy of the
+    /// function per combination of variants. Where the variant of an argument is known
+    /// the copy is called directly; otherwise the call branches on the tag once.
+    #[allow(clippy::too_many_arguments)]
+    fn dynamic_call(
+        &mut self,
+        decl: &'a FnDecl,
+        c: &str,
+        map: &TypeMap,
+        args: &'a [Expr],
+        expected: &[Ty],
+        codes: &[String],
+        ret: Ty,
+        want: bool,
+        span: Span,
+    ) -> Val {
+        // For every `dynamic` parameter: its name, the tag of the argument, the variants
+        // it may hold, and the variant if it is known.
+        let mut params = Vec::new();
+        for (i, ty) in expected.iter().enumerate() {
+            if !matches!(strip(ty), Ty::Dynamic(_)) {
+                continue;
+            }
+            let name = match &decl.params[i].kind {
+                ParamKind::Named { name, .. } => name.clone(),
+                ParamKind::SelfParam => "self".to_string(),
+            };
+            let arrow = if matches!(ty, Ty::Ref(_) | Ty::Borrow(_)) { "->" } else { "." };
+            let tag = format!("({}){arrow}tag", codes[i]);
+            let known = args.get(i).and_then(|arg| self.known_variant(arg));
+            params.push((name, tag, self.allowed_variants(ty), known));
+        }
+
+        let result = if want && !is_void(&ret) {
+            let c_ty = self.ctype(&ret, span);
+            let name = self.fresh("t");
+            self.line(format!("{c_ty} {name};"));
+            Some(name)
+        } else {
+            None
+        };
+        let call = Instance { decl, c: c.to_string(), self_ty: None, map: map.clone(), narrow: Vec::new() };
+        self.dispatch(&params, 0, call, &codes.join(", "), result.as_deref());
+        match result {
+            Some(name) => Val { code: name, ty: ret, lvalue: true },
+            None => nothing(),
+        }
+    }
+
+    /// Writes the branches for the `dynamic` parameters from `level` on, then the call.
+    fn dispatch(
+        &mut self,
+        params: &[(String, String, Vec<(usize, String)>, Option<String>)],
+        level: usize,
+        chosen: Instance<'a>,
+        args: &str,
+        result: Option<&str>,
+    ) {
+        let Some((name, tag, allowed, known)) = params.get(level) else {
+            let mut instance = chosen;
+            for (_, variant) in &instance.narrow {
+                instance.c.push_str(&format!("__v_{variant}"));
+            }
+            let call = format!("{}({args})", instance.c);
+            self.request(instance);
+            match result {
+                Some(result) => self.line(format!("{result} = {call};")),
+                None => self.line(format!("{call};")),
+            }
+            return;
+        };
+        let with = |variant: &str| {
+            let mut next = chosen.clone();
+            next.narrow.push((name.clone(), variant.to_string()));
+            next
+        };
+        if let Some(variant) = known {
+            self.dispatch(params, level + 1, with(variant), args, result);
+            return;
+        }
+        for (i, (variant_tag, variant)) in allowed.iter().enumerate() {
+            let head = if i == 0 { format!("if ({tag} == {variant_tag}) {{") } else { format!("}} else if ({tag} == {variant_tag}) {{") };
+            self.line(head);
+            self.indent += 1;
+            self.dispatch(params, level + 1, with(variant), args, result);
+            self.indent -= 1;
+        }
+        if !allowed.is_empty() {
+            self.line("}");
+        }
+    }
+
+    /// Makes a `heap<T>`: a new allocation that holds `value`.
+    fn heap_value(&mut self, inner: &'a Expr, expr: &'a Expr) -> Val {
+        let span = expr.span;
+        let ty = self.ty_of(expr);
+        let Ty::Heap(held) = &ty else {
+            self.unsupported("this `heap` value", span);
+            return nothing();
+        };
+        let value = self.expr(inner, true);
+        let code = self.coerce(value, held, inner.span);
+        let c_ty = self.ctype(held, span);
+        let name = self.fresh("t");
+        self.line(format!("{c_ty}* {name} = hkl_alloc(sizeof({c_ty}));"));
+        self.line(format!("*{name} = {code};"));
+        Val { code: name, ty, lvalue: true }
     }
 
     /// The checked arithmetic helper for an operator on a whole-number type, if there is one.
@@ -1815,7 +2016,7 @@ impl<'a> Gen<'a> {
         self.open_scope();
         self.line(format!("{c_ty} {c} = {element};"));
         // The loop variable is a view of the element, which the collection keeps owning.
-        self.declare(Local { name: var.to_string(), c, ty: var_ty, live: None, heap: false });
+        self.declare(Local { name: var.to_string(), c, ty: var_ty, live: None, heap: false, variant: None });
         self.stmts(&body.stmts, None);
         self.close_scope();
         self.loops.pop();
@@ -1901,12 +2102,16 @@ impl<'a> Gen<'a> {
             let c = if is_extern {
                 first.to_string()
             } else {
-                let c = format!("hkl_f_{first}{}", self.suffix(&type_param_names(&decl.generics), &map, span));
-                self.request(Instance { decl, c: c.clone(), self_ty: None, map: map.clone() });
-                c
+                format!("hkl_f_{first}{}", self.suffix(&type_param_names(&decl.generics), &map, span))
             };
             let (expected, ret) = self.signature(decl, None, &map);
             let codes = self.args(args, &expected);
+            if !is_extern && Self::has_dynamic(decl) {
+                return self.dynamic_call(decl, &c, &map, args, &expected, &codes, ret, want, span);
+            }
+            if !is_extern {
+                self.request(Instance { decl, c: c.clone(), self_ty: None, map: map.clone(), narrow: Vec::new() });
+            }
             return self.emit_call(format!("{c}({})", codes.join(", ")), ret, want, span);
         }
 
