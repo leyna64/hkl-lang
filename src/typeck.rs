@@ -640,6 +640,8 @@ impl<'a> Checker<'a> {
             TypeKind::Dynamic(options) => Ty::Dynamic(options.iter().map(|o| self.lower(o, tparams, self_ty)).collect()),
             TypeKind::Tuple(items) => Ty::Tuple(items.iter().map(|i| self.lower(i, tparams, self_ty)).collect()),
             TypeKind::Array(inner, len) => Ty::Array(go(inner), *len),
+            // The length is put in before the type checker runs.
+            TypeKind::ArrayNamed(inner, _) => Ty::Array(go(inner), 0),
             TypeKind::Slice(inner) => Ty::Slice(go(inner)),
             TypeKind::Ref { inner, .. } => Ty::Ref(go(inner)),
             TypeKind::Borrow { inner, .. } => Ty::Borrow(go(inner)),
@@ -710,7 +712,7 @@ impl<'a> Checker<'a> {
                     let ty = self.lower(&v.ty, &[], None);
                     self.globals.insert(&v.name, Local { ty, mutable: v.mutable });
                 }
-                ItemKind::Import(_) | ItemKind::Extend(_) => {}
+                ItemKind::Import(_) | ItemKind::Alias(_) | ItemKind::Extend(_) => {}
             }
         }
 
@@ -803,7 +805,7 @@ impl<'a> Checker<'a> {
                     self.scopes.clear();
                 }
             }
-            ItemKind::Import(_) | ItemKind::Extern(_) => {}
+            ItemKind::Import(_) | ItemKind::Alias(_) | ItemKind::Extern(_) => {}
         }
     }
 

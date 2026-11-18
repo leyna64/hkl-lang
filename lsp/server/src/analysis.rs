@@ -471,6 +471,10 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
 
         let (found, block_modes) = resolve::resolve_modes(&module);
         diags = found;
+        // As in the compiler's driver: constants and type aliases are put in next.
+        if diags.iter().all(|d| d.is_warning) {
+            diags.extend(hklc::expand::expand(&mut module));
+        }
         // Types are only checked once every name is known, as in the compiler's driver.
         if diags.iter().all(|d| d.is_warning) {
             let (type_diags, info) = typeck::check_types(&module, &block_modes);
@@ -539,6 +543,7 @@ fn symbols(module: &Module, src: &str) -> Vec<Symbol> {
         let methods = |fns: &[FnDecl], kind: u32| fns.iter().map(|f| fn_symbol(f, kind, src)).collect::<Vec<_>>();
         out.push(match &item.kind {
             ItemKind::Import(_) => continue,
+            ItemKind::Alias(decl) => symbol(&decl.name, text(src, decl.target.span), SYM_STRUCT, item.span, Vec::new()),
             ItemKind::Type(decl) => {
                 let fields = decl.fields.iter().map(|f| symbol(&f.name, text(src, f.ty.span), SYM_FIELD, f.span, Vec::new()));
                 symbol(&decl.name, "type".into(), SYM_STRUCT, item.span, fields.collect())

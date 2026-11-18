@@ -5,6 +5,7 @@ pub mod borrowck;
 pub mod codegen;
 pub mod diag;
 pub mod driver;
+pub mod expand;
 pub mod lexer;
 pub mod link;
 pub mod parser;

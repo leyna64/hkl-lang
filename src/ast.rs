@@ -50,6 +50,7 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     Import(ImportDecl),
+    Alias(AliasDecl),
     Type(TypeDecl),
     Enum(EnumDecl),
     Interface(InterfaceDecl),
@@ -103,6 +104,14 @@ pub struct Variant {
     /// Empty for `Empty,`; one type for `float32 Circle,`; several for `(A, B) Ellipse,`.
     pub payload: Vec<Type>,
     pub span: Span,
+}
+
+/// `type Compare = function<bool(ref int, ref int)>;`: another name for a type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AliasDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub target: Type,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +207,9 @@ pub enum TypeKind {
     Tuple(Vec<Type>),
     /// `T[N]`
     Array(Box<Type>, u64),
+    /// `int[size]`: an array whose length is a constant. The length is put in before
+    /// the type checker runs.
+    ArrayNamed(Box<Type>, String),
     /// `T[]`
     Slice(Box<Type>),
     Ref { lifetime: Option<String>, inner: Box<Type> },
@@ -230,6 +242,8 @@ pub enum Stmt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VarDecl {
+    /// `const`: the value is worked out when the program is compiled.
+    pub constant: bool,
     pub mutable: bool,
     pub storage: Storage,
     pub ty: Type,

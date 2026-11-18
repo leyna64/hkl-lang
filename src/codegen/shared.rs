@@ -115,6 +115,7 @@ impl<'a> Gen<'a> {
             TypeKind::Dynamic(options) => Ty::Dynamic(options.iter().map(|o| self.lower(o, self_ty, map)).collect()),
             TypeKind::Tuple(items) => Ty::Tuple(items.iter().map(|i| self.lower(i, self_ty, map)).collect()),
             TypeKind::Array(inner, len) => Ty::Array(go(inner), *len),
+            TypeKind::ArrayNamed(inner, _) => Ty::Array(go(inner), 0),
             TypeKind::Slice(inner) => Ty::Slice(go(inner)),
             TypeKind::Ref { inner, .. } => Ty::Ref(go(inner)),
             TypeKind::Borrow { inner, .. } => Ty::Borrow(go(inner)),

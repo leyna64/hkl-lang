@@ -1210,3 +1210,87 @@ fn closures_are_checked() {
     passes("int f() { mut int total = 0; function<void()> g = function void() with (borrow total) { total += 1; }; g(); g(); return total; }");
     passes("int f(copy bool flag) { int a = 1; mut function<int()> g = function int() { return 0; }; if flag { g = function int() with (copy a) { return a; }; } return g(); }");
 }
+
+#[test]
+fn constants_and_type_aliases() {
+    let decls = format!(
+        "{SHOW}
+        const int width = 2;
+        const int height = width * 2 - 1;
+        const int cells = width * height;
+        const int8 small = -5;
+        const float half = 1 / 2.0;
+        const bool wide = width > 3;
+        const char mark = 'x';
+        const str greeting = \"hi\";
+        const int mask = 0xF0 | 0b1010;
+
+        type Grid = int[cells];
+        type Compare = function<bool(ref int, ref int)>;
+        type Pair<T> = (T, T);
+        type Maybe<T> = T?;
+        type Numbers = List<int>;
+        enum Shape {{ int Circle, Empty }}
+        type Figure = Shape;
+
+        bool descending(ref int a, ref int b) {{ return a > b; }}
+        int total(ref Grid grid) {{
+            mut int sum = 0;
+            for (int cell in ref grid) {{ sum += cell; }}
+            return sum;
+        }}
+        Pair<int> swap(copy Pair<int> pair) {{ return (pair.1, pair.0); }}
+        Maybe<int> first_over(ref Numbers numbers, copy int limit) {{
+            for (int n in ref numbers) {{ if n > limit {{ return n; }} }}
+            return none;
+        }}
+        int size(ref Figure figure) {{
+            return switch by figure {{ Figure::Circle r => r, Figure::Empty => 0, }};
+        }}"
+    );
+    let body = "
+        show(copy width); show(height); show(cells); show(small as int); show((half * 10.0) as int);
+        show(wide as int); show(mark as int); show((ref greeting).len()); show(mask);
+        mut Grid grid = [0, 0, 0, 0, 0, 0];
+        show((ref grid).len());
+        for (int i in 0..cells) { grid[i] = copy i; }
+        show(total(ref grid));
+        int[width] row = [1, 2];
+        show(copy row[width - 1]);
+
+        mut Numbers numbers = new Numbers();
+        for (int i in 0..5) { (borrow numbers).push(i * 3); }
+        Compare order = descending;
+        (borrow numbers).sort_by(copy order);
+        show(copy numbers[0]);
+        Pair<int> swapped = swap((1, 2));
+        show(copy swapped.0);
+        show(switch by first_over(ref numbers, 7) { some n => n, none => -1, });
+        show(size(Figure::Circle(9))); show(size(Shape::Empty));";
+    let Some(text) = output("constants", &decls, body) else { return };
+    assert_eq!(text, "2\n3\n6\n-5\n5\n0\n120\n2\n250\n6\n15\n2\n12\n2\n12\n9\n0\n");
+}
+
+#[test]
+fn constants_and_aliases_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    fails("const int a = b + 1; const int b = a; int main() { return a; }", "needs its own value to be worked out");
+    fails("int f() { return 1; } const int a = f(); int main() { return a; }", "a constant must be known when the program is compiled");
+    fails("const int8 a = 200; int main() { return 0; }", "200 does not fit in a `int8`");
+    fails("const int a = 1 / 0; int main() { return 0; }", "this divides by zero");
+    fails("const int a = true; int main() { return 0; }", "this value is not a `int`");
+    fails("const String a = 1; int main() { return 0; }", "a constant is a number, a `bool`, a `char` or a `str`");
+    fails("const int a = 1; int main() { a = 2; return a; }", "`a` is a constant: it cannot be given another value");
+    fails("const int a = 1; int main() { int a = 2; return a; }", "`a` is a constant: a variable cannot have its name");
+    fails("const int a; int main() { return 0; }", "expected `=` and the value of the constant");
+    fails("const int8 a = 3; int main() { int8 b = a; bool c = a; return 0; }", "expected `bool`, found `int8`");
+    fails("const int negative = -2; int main() { int[negative] xs; return 0; }", "the length of an array is a whole number that is not negative");
+    fails("int main() { int n = 3; int[n] xs; return 0; }", "`n` is not a constant");
+    fails("type Loop = Loop?; int main() { Loop x = none; return 0; }", "the type alias `Loop` stands for itself");
+    fails("type Pair<T> = (T, T); int main() { Pair x = (1, 2); return 0; }", "`Pair` takes 1 generic argument, but 0 were given");
+    fails("type Count = int; int main() { Count c = true; return 0; }", "expected `int`, found `bool`");
+}

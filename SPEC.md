@@ -82,6 +82,32 @@ Vec2 a = new Vec2(1.0, 2.0);
 mut int count = 0;
 ```
 
+## Constants and type aliases
+
+```
+const int width = 4;
+const int cells = width * 8;
+const str greeting = "hi";
+
+type Grid = int[cells];
+type Compare = function<bool(ref int, ref int)>;
+type Pair<T> = (T, T);
+```
+
+- `const Type name = value;` is a module-level value that is worked out when the
+  program is compiled. Its type is a number, `bool`, `char` or `str`. The value is made
+  of literals, other constants, arithmetic, comparisons and `as`; anything else, like a
+  call, is an error. A value that does not fit the declared type is an error too.
+- A constant is a value, not a place: it is used without a passing mode, cannot be
+  assigned to, and a local variable cannot take its name.
+- The length of an array type may be a constant: `int[cells]`.
+- `type Name = Type;` gives a type another name. The alias and the type are the same
+  type everywhere: `Grid` is `int[32]`. An alias may have generic parameters, and
+  `Alias::Variant` and `new Alias(...)` work where the alias names an enum or a type.
+- Both can be `public`, and are imported like any other name.
+- A constant cannot be used in a `switch by` pattern yet: a lone name there is a new
+  name for the value.
+
 ## Allocation
 
 The compiler never chooses the heap silently.

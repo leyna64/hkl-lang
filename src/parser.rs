@@ -265,6 +265,17 @@ impl Parser {
             Tok::Kw(Kw::Extend) => self.extend_decl()?,
             Tok::Kw(Kw::Extern) => self.extern_block()?,
             Tok::Kw(Kw::Mut) => ItemKind::Global(self.var_decl()?),
+            Tok::Kw(Kw::Const) => {
+                self.bump();
+                let ty = self.ty()?;
+                let name = self.ident("a name for the constant")?;
+                if !self.at(Tok::Eq) {
+                    return self.expected("`=` and the value of the constant");
+                }
+                let mut decl = self.var_decl_rest(start, false, Storage::Auto, ty, name)?;
+                decl.constant = true;
+                ItemKind::Global(decl)
+            }
             _ if self.mode().is_some() || self.can_start_type() => {
                 let mode_span = self.span();
                 let ret = self.ret_spec()?;
@@ -352,6 +363,12 @@ impl Parser {
         self.expect_kw(Kw::Type)?;
         let name = self.type_ident("a type name")?;
         let generics = self.generic_params()?;
+        // `type Name = Type;` gives a type another name.
+        if self.eat(Tok::Eq) {
+            let target = self.ty()?;
+            self.expect(Tok::Semi)?;
+            return Ok(ItemKind::Alias(AliasDecl { name, generics, target }));
+        }
         self.expect(Tok::LBrace)?;
         let mut fields = Vec::new();
         while !self.at(Tok::RBrace) {
@@ -604,6 +621,8 @@ impl Parser {
                             self.bump();
                             TypeKind::Array(Box::new(ty), len)
                         }
+                        // The name of a constant.
+                        Tok::Ident(_) => TypeKind::ArrayNamed(Box::new(ty), self.ident("an array length")?),
                         _ => return self.expected("an array length or `]`"),
                     };
                     self.expect(Tok::RBracket)?;
@@ -828,7 +847,7 @@ impl Parser {
     fn var_decl_rest(&mut self, start: Span, mutable: bool, storage: Storage, ty: Type, name: String) -> PResult<VarDecl> {
         let init = if self.eat(Tok::Eq) { Some(self.expr()?) } else { None };
         self.expect(Tok::Semi)?;
-        Ok(VarDecl { mutable, storage, ty, name, init, span: start.to(self.prev_span()) })
+        Ok(VarDecl { constant: false, mutable, storage, ty, name, init, span: start.to(self.prev_span()) })
     }
 
     // ----- expressions -----

@@ -56,6 +56,8 @@ enum TypeDef<'a> {
     Struct(&'a TypeDecl),
     Enum(&'a EnumDecl),
     Interface(&'a InterfaceDecl),
+    /// Another name for a type. What it stands for is put in after name resolution.
+    Alias(&'a AliasDecl),
     /// Provided by the compiler until the standard library exists.
     /// `methods` is set for interfaces and lists the methods to implement.
     Builtin { params: usize, methods: Option<&'static [&'static str]> },
@@ -65,6 +67,8 @@ enum TypeDef<'a> {
 enum ValueDef<'a> {
     Fn(&'a FnDecl),
     Global,
+    /// A `const`. It is a value, not a place: it needs no passing mode.
+    Const,
 }
 
 /// What a type path refers to.
@@ -183,6 +187,7 @@ impl<'a> Resolver<'a> {
                 ItemKind::Type(d) => vec![&d.name],
                 ItemKind::Enum(d) => vec![&d.name],
                 ItemKind::Interface(d) => vec![&d.name],
+                ItemKind::Alias(d) => vec![&d.name],
                 ItemKind::Fn(f) => vec![&f.name],
                 ItemKind::Global(v) => vec![&v.name],
                 ItemKind::Extern(block) => block.fns.iter().map(|f| f.name.as_str()).collect(),
@@ -208,6 +213,8 @@ impl<'a> Resolver<'a> {
                 ItemKind::Enum(d) => self.declare_type(&d.name, TypeDef::Enum(d), item.span),
                 ItemKind::Interface(d) => self.declare_type(&d.name, TypeDef::Interface(d), item.span),
                 ItemKind::Fn(f) => self.declare_value(&f.name, ValueDef::Fn(f), item.span),
+                ItemKind::Alias(d) => self.declare_type(&d.name, TypeDef::Alias(d), item.span),
+                ItemKind::Global(v) if v.constant => self.declare_value(&v.name, ValueDef::Const, item.span),
                 ItemKind::Global(v) => self.declare_value(&v.name, ValueDef::Global, item.span),
                 ItemKind::Extern(block) => {
                     for f in &block.fns {
@@ -327,6 +334,13 @@ impl<'a> Resolver<'a> {
             }
             ItemKind::Extend(ext) => self.extend(ext),
             ItemKind::Fn(f) => self.function(f),
+            ItemKind::Alias(d) => {
+                let (types, lifetimes) = (self.type_params.len(), self.lifetimes.len());
+                self.generics(&d.generics);
+                self.ty(&d.target);
+                self.type_params.truncate(types);
+                self.lifetimes.truncate(lifetimes);
+            }
             ItemKind::Global(v) => {
                 self.ty(&v.ty);
                 if let Some(init) = &v.init {
@@ -527,6 +541,7 @@ impl<'a> Resolver<'a> {
                 TypeDef::Struct(d) => count_generics(&d.generics),
                 TypeDef::Enum(d) => count_generics(&d.generics),
                 TypeDef::Interface(d) => count_generics(&d.generics),
+                TypeDef::Alias(d) => count_generics(&d.generics),
                 TypeDef::Builtin { params, .. } => (params, params),
             };
             // Lifetime arguments may be left out.
@@ -555,6 +570,8 @@ impl<'a> Resolver<'a> {
             TypeDef::Interface(_) | TypeDef::Builtin { methods: Some(_), .. } if extra == 0 => Some(Found::Interface),
             // `Error::NotFound`: the variants of the built-in enum are not fixed yet.
             TypeDef::Builtin { methods: None, .. } if extra <= 1 => Some(Found::Opaque),
+            // What an alias stands for is checked once it has been put in.
+            TypeDef::Alias(_) if extra <= 1 => Some(Found::Opaque),
             _ => {
                 self.err(format!("`{}` is not a type", path.segments.join("::")), span);
                 None
@@ -579,6 +596,14 @@ impl<'a> Resolver<'a> {
             | TypeKind::Ptr(inner)
             | TypeKind::Slice(inner)
             | TypeKind::Array(inner, _) => self.ty(inner),
+            TypeKind::ArrayNamed(inner, name) => {
+                self.ty(inner);
+                if let Some(msg) = self.out_of_reach(name) {
+                    self.err(msg, ty.span);
+                } else if !matches!(self.values.get(name.as_str()), Some(ValueDef::Const)) {
+                    self.err(format!("the length of an array is a whole number or a constant, and `{name}` is not a constant"), ty.span);
+                }
+            }
             TypeKind::Errorable(value, error) => {
                 self.ty(value);
                 if let Some(error) = error {
@@ -640,6 +665,10 @@ impl<'a> Resolver<'a> {
 
     fn declare_local(&mut self, name: &'a str, span: Span) {
         if name == "_" {
+            return;
+        }
+        if matches!(self.values.get(name), Some(ValueDef::Const)) {
+            self.err(format!("`{name}` is a constant: a variable cannot have its name"), span);
             return;
         }
         let scope = self.scopes.last_mut().expect("locals are only declared inside functions");
@@ -1057,7 +1086,7 @@ impl<'a> Resolver<'a> {
                     }
                     Some(f.params.as_slice())
                 }
-                Some(ValueDef::Global) => {
+                Some(ValueDef::Global | ValueDef::Const) => {
                     None
                 }
                 None if self.outer_locals.contains(&first) => {
@@ -1134,7 +1163,8 @@ impl<'a> Resolver<'a> {
             }
         }
 
-        if matches!(def, Some(TypeDef::Builtin { .. })) {
+        // What an alias stands for is checked once it has been put in.
+        if matches!(def, Some(TypeDef::Builtin { .. } | TypeDef::Alias(_))) {
             return None;
         }
         let method = self.methods.get(&type_name).and_then(|m| m.iter().find(|f| f.name == member)).copied();

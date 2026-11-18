@@ -59,6 +59,7 @@ word_enum! {
         With => "with",
         Auto => "auto",
         Mut => "mut",
+        Const => "const",
         Mode => "mode",
         New => "new",
         Return => "return",

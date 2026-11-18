@@ -8,7 +8,7 @@ use crate::diag::Diag;
 use crate::link::{self, LinkFile, LinkImport};
 use crate::token::Span;
 use crate::typeck::TypeInfo;
-use crate::{borrowck, codegen, parser, resolve, typeck};
+use crate::{borrowck, codegen, expand, parser, resolve, typeck};
 
 /// The standard library: the name of each module after `std::`, and its source.
 /// It is part of the compiler, so a program needs nothing installed beside it.
@@ -79,8 +79,12 @@ impl SourceMap {
 }
 
 /// Checks a parsed program: names first, then types, then borrows.
-fn check_module(module: Module) -> Result<Checked, Vec<Diag>> {
+fn check_module(mut module: Module) -> Result<Checked, Vec<Diag>> {
     let (mut diags, block_modes) = resolve::resolve_modes(&module);
+    // With every name known, constants and type aliases are put in where they are used.
+    if diags.iter().all(|d| d.is_warning) {
+        diags.extend(expand::expand(&mut module));
+    }
     let mut types = TypeInfo::default();
     // Types are only checked once every name is known.
     if diags.iter().all(|d| d.is_warning) {

@@ -124,6 +124,9 @@ fn declarations(items: &[Item]) -> HashMap<String, bool> {
             ItemKind::Interface(d) => {
                 names.insert(d.name.clone(), item.public);
             }
+            ItemKind::Alias(d) => {
+                names.insert(d.name.clone(), item.public);
+            }
             ItemKind::Fn(f) => {
                 names.insert(f.name.clone(), item.public);
             }
@@ -204,6 +207,11 @@ impl Linker<'_> {
     fn item(&mut self, item: &mut Item) {
         match &mut item.kind {
             ItemKind::Import(_) => {}
+            ItemKind::Alias(d) => {
+                self.own(&mut d.name);
+                self.generics(&mut d.generics);
+                self.ty(&mut d.target);
+            }
             ItemKind::Type(d) => {
                 self.own(&mut d.name);
                 self.generics(&mut d.generics);
@@ -300,6 +308,7 @@ impl Linker<'_> {
             | TypeKind::Ptr(inner)
             | TypeKind::Slice(inner)
             | TypeKind::Array(inner, _)
+            | TypeKind::ArrayNamed(inner, _)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Borrow { inner, .. } => self.ty(inner),
             TypeKind::Errorable(value, error) => {
