@@ -301,6 +301,9 @@ pub enum ExprKind {
     Range { lo: Box<Expr>, hi: Box<Expr> },
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
+    /// `[value; count]`: an array with `count` places that all hold `value`. The count
+    /// is known when the program is compiled.
+    Repeat { value: Box<Expr>, count: Box<Expr> },
     Block(Block),
     Unsafe(Block),
     /// `mode borrow (a, b) { ... }`: gives the listed variables (all variables when

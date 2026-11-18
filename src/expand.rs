@@ -562,6 +562,15 @@ impl Expander {
                 self.expr(b);
             }
             ExprKind::Tuple(items) | ExprKind::Array(items) => self.exprs(items),
+            ExprKind::Repeat { value, count } => {
+                self.expr(value);
+                // How many places there are is worked out here.
+                match self.eval(count) {
+                    Some(Value::Int(n)) if (0..=u32::MAX as i128).contains(&n) => count.kind = ExprKind::Int(n as u64),
+                    Some(_) => self.err("the number of places of an array is a whole number that is not negative", count.span),
+                    None => {}
+                }
+            }
             ExprKind::Block(block) | ExprKind::Unsafe(block) | ExprKind::ModeBlock { body: block, .. } => self.block(block),
             ExprKind::If { cond, then, els } => {
                 self.expr(cond);

@@ -465,7 +465,7 @@ fn a_program_is_one_file_of_llvm_ir() {
     for defined in ["define internal i8* @hkl_f_hkl_alloc(", "define internal ptr @hkl_f_hkl_alloc("] {
         if ir.contains(defined) {
             // What it needs from the system are functions of the C library.
-            assert!(ir.contains("@malloc(") && ir.contains("@putchar("));
+            assert!(ir.contains("declare") && ir.contains("@malloc(") && ir.contains("@memcpy("));
             assert!(ir.lines().filter(|line| line.starts_with("declare ")).all(|line| !line.contains("@hkl_")), "a function is left to C");
             return;
         }

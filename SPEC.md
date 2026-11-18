@@ -101,6 +101,10 @@ type Pair<T> = (T, T);
 - A constant is a value, not a place: it is used without a passing mode, cannot be
   assigned to, and a local variable cannot take its name.
 - The length of an array type may be a constant: `int[cells]`.
+- `[value; count]` is an array with `count` places that all hold `value`:
+  `int[cells] grid = [0; cells];`. The count is a whole number, a constant, or
+  arithmetic on those. The value is copied into every place, so its type must be one
+  that can be copied.
 - `type Name = Type;` gives a type another name. The alias and the type are the same
   type everywhere: `Grid` is `int[32]`. An alias may have generic parameters, and
   `Alias::Variant` and `new Alias(...)` work where the alias names an enum or a type.
@@ -129,6 +133,9 @@ println(ref format "{name} has {(ref items).len()} items");
 - A reference to a `String` can be passed where a `ref str` is wanted, so
   `println(ref name)` and `println(ref format "...")` work without `as_str()`.
 - There are no widths or number formats yet: `{x}` writes the value in its usual form.
+- What a program prints is collected in a buffer of the runtime and sent out when the
+  buffer is full, when the program ends, before anything goes to the error output and
+  before input is read. Output and error output therefore keep their order.
 
 ## Operators on your own types
 
@@ -769,6 +776,11 @@ How it works:
   become two struct types. Only what the program uses is generated.
 - A method call on a generic parameter is resolved when the copy is generated, so it is a
   direct call with no lookup at run time.
+- A value of a generic type `T` may own something, so it is moved wherever a value
+  that owns something would be: returned, or used as the value of a block, it is gone
+  afterwards, and a part of something else cannot be handed out that way. `copy x`, or
+  a function declared `copy T name(...)`, copies instead; the function can then only
+  be used with types that can be copied, which is checked where it is called.
 - Generic arguments follow from the arguments of a call, or from the type a value is stored
   into (`Maybe<int> m = Maybe::Nothing;`). Where neither decides them, the compiler asks
   for them to be written out, as in `name::<int>(...)`.

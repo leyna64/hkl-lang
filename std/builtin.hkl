@@ -14,8 +14,6 @@ extern "C" {
     int32 memcmp(copy ptr<uint8> first, copy ptr<uint8> second, copy uint64 count);
     ptr<uint8> memcpy(copy ptr<uint8> to, copy ptr<uint8> from, copy uint64 count);
     uint64 strlen(copy ptr<uint8> text);
-    int32 putchar(copy int32 byte);
-    int32 fflush(copy ptr<uint8> stream);
     int write_bytes(copy int32 file, copy ptr<uint8> data, copy uint64 count) as "write" windows "_write";
     int32 snprintf(copy ptr<uint8> buffer, copy uint64 size, copy ptr<uint8> pattern, ...);
 }
@@ -572,21 +570,71 @@ mut int hkl_argc;
 mut ptr<ptr<uint8>> hkl_argv;
 mut ptr<str> hkl_arg_texts;
 
+// What was written to the output and has not gone out yet. The output is the file
+// with the number 1; it is not the `stdout` of the C library, which has no name that
+// is the same everywhere.
+mut ptr<uint8> hkl_out_buffer;
+mut int hkl_out_used;
+
+// Hands `count` bytes to a file of the system, all of them.
+void hkl_write_all(copy int32 file, copy ptr<uint8> data, copy int count) {
+    mut int done = 0;
+    while done < count {
+        ptr<uint8> rest = ((data as int) + done) as ptr<uint8>;
+        mut int written = unsafe { write_bytes(copy file, copy rest, (count - done) as uint64); };
+        // On Windows the answer has 32 bits.
+        if on_windows() {
+            written = (written as int32) as int;
+        }
+        if written <= 0 {
+            return;
+        }
+        done += written;
+    }
+}
+
+// Sends out what was written to the output so far. It happens by itself when the
+// buffer is full, when the program ends, and before anything goes to the error output
+// or is read from the input.
+public void hkl_flush() {
+    if hkl_out_used > 0 {
+        int count = copy hkl_out_used;
+        hkl_out_used = 0;
+        hkl_write_all(1, copy hkl_out_buffer, copy count);
+    }
+}
+
 // Writes bytes to the output.
 public void hkl_out(copy ptr<uint8> data, copy int count) {
-    for (int i in 0..count) {
-        unsafe {
-            putchar(data[i] as int32);
+    if (hkl_out_buffer as int) == 0 {
+        hkl_out_buffer = unsafe { malloc(8192); };
+        if (hkl_out_buffer as int) == 0 {
+            hkl_write_all(1, copy data, copy count);
+            return;
         }
+        unsafe {
+            atexit(hkl_flush);
+        }
+    }
+    mut int done = 0;
+    while done < count {
+        if hkl_out_used == 8192 {
+            hkl_flush();
+        }
+        int room = 8192 - hkl_out_used;
+        int part = if count - done < room { count - done; } else { room; };
+        unsafe {
+            memcpy(((hkl_out_buffer as int) + hkl_out_used) as ptr<uint8>, ((data as int) + done) as ptr<uint8>, part as uint64);
+        }
+        hkl_out_used += part;
+        done += part;
     }
 }
 
 // Writes bytes to the error output. What was written to the output so far goes out first.
 public void hkl_err(copy ptr<uint8> data, copy int count) {
-    unsafe {
-        fflush(0 as ptr<uint8>);
-        write_bytes(2, copy data, count as uint64);
-    }
+    hkl_flush();
+    hkl_write_all(2, copy data, copy count);
 }
 
 // Stops the program. Exit code 101 means "the program gave up".
@@ -742,8 +790,8 @@ void hkl_main_failed(copy int error) {
 // counted as lost.
 public void hkl_exit(copy int code) {
     hkl_stopped = true;
+    hkl_flush();
     unsafe {
-        fflush(0 as ptr<uint8>);
         exit(code as int32);
     }
 }

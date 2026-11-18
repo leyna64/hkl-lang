@@ -1201,7 +1201,24 @@ impl Parser {
             }
             Tok::LBracket => {
                 self.bump();
-                ExprKind::Array(self.comma_list(Tok::RBracket, |p| p.expr())?)
+                let mut items = Vec::new();
+                let mut repeat = None;
+                while !self.at(Tok::RBracket) {
+                    items.push(self.expr()?);
+                    // `[value; count]`
+                    if items.len() == 1 && self.eat(Tok::Semi) {
+                        repeat = Some(self.expr()?);
+                        break;
+                    }
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBracket)?;
+                match repeat {
+                    Some(count) => ExprKind::Repeat { value: Box::new(items.remove(0)), count: Box::new(count) },
+                    None => ExprKind::Array(items),
+                }
             }
             Tok::LBrace => ExprKind::Block(self.block()?),
             Tok::Kw(Kw::Unsafe) => {

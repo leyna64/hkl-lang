@@ -467,6 +467,7 @@ impl Linker<'_> {
             ExprKind::Index { recv: a, index: b }
             | ExprKind::Binary { lhs: a, rhs: b, .. }
             | ExprKind::Assign { target: a, value: b, .. }
+            | ExprKind::Repeat { value: a, count: b }
             | ExprKind::Range { lo: a, hi: b } => {
                 self.expr(a);
                 self.expr(b);

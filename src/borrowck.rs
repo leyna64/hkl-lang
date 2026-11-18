@@ -601,6 +601,7 @@ impl<'a> Checker<'a> {
             ExprKind::Path(segments) if segments.len() == 1 => self.mention(&segments[0].name, expr.span.start, loop_end),
             ExprKind::SelfValue => self.mention("self", expr.span.start, loop_end),
             ExprKind::New { args, .. } | ExprKind::Tuple(args) | ExprKind::Array(args) => each(self, args),
+            ExprKind::Repeat { value, .. } => self.mentions(value, loop_end),
             ExprKind::Init { fields, .. } => fields.iter().for_each(|f| self.mentions(&f.value, loop_end)),
             ExprKind::Call { callee, args } => {
                 self.mentions(callee, loop_end);
@@ -925,6 +926,7 @@ impl<'a> Checker<'a> {
                 loans
             }
             ExprKind::Format(_) => Vec::new(),
+            ExprKind::Repeat { value, .. } => self.call(false, &[value.as_ref()], expr),
             ExprKind::Closure(closure) => {
                 let captures: Vec<&Expr> = closure.captures.iter().collect();
                 let mut loans = self.call(false, &captures, expr);

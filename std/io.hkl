@@ -9,6 +9,8 @@ extern "C" {
 
 // The next line of the input, without its line break. Gives `none` at the end.
 public String? read_line() {
+    // A question that was printed is seen before the answer is waited for.
+    hkl_flush();
     mut int32 byte = unsafe { getchar(); };
     if byte < 0 {
         return none;

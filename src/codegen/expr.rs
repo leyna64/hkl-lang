@@ -309,6 +309,23 @@ impl<'a> Gen<'a> {
                 self.named_part(&recv, *index as usize, &format!("_{index}"), false, span)
             }
             ExprKind::Array(items) => self.array_literal(items, expr),
+            ExprKind::Repeat { value, .. } => {
+                let ty = self.ty_of(expr);
+                let Ty::Array(element, places) = &ty else {
+                    self.unsupported("this array", span);
+                    return nothing();
+                };
+                let ll = self.ll(&ty, span);
+                let element_ll = self.ll(element, span);
+                let given = self.expr(value, true);
+                let op = self.coerce(given, element, value.span);
+                let slot = self.alloca(&ll);
+                self.count_up(&places.to_string(), |g, i| {
+                    let at = g.element(&element_ll, &slot, i);
+                    g.store(&element_ll, &op, &at);
+                });
+                Val { op: slot, ty, mem: true, lvalue: false, root: None }
+            }
             ExprKind::Index { recv, index } => self.index(recv, index, expr),
         }
     }

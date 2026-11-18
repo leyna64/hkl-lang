@@ -51,6 +51,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         bounds: HashMap::new(),
         self_ty: None,
         ret: void(),
+        ret_copy: false,
         scopes: Vec::new(),
         unsafe_depth: 0,
         at_index: None,
@@ -574,6 +575,8 @@ struct Checker<'a> {
     bounds: HashMap<String, Vec<String>>,
     self_ty: Option<Ty>,
     ret: Ty,
+    /// The function is declared `copy T f(...)`: what it returns is a copy.
+    ret_copy: bool,
     scopes: Vec<HashMap<String, Local>>,
     unsafe_depth: u32,
     /// Set by `element_of` for a type that is indexed through its `at` method: what
@@ -875,6 +878,7 @@ impl<'a> Checker<'a> {
         self.bounds = sig.bounds.clone();
         self.self_ty = info.owner.as_ref().map(|owner| owner.self_ty.clone());
         self.ret = sig.ret.clone();
+        self.ret_copy = info.decl.ret_mode == Mode::Copy;
         self.unsafe_depth = 0;
         self.current_fn = sig.id;
         self.current_file = file_index(self.file_starts, info.decl.span);
@@ -1064,6 +1068,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a value of this type can be copied whatever the generic parameters in it
+    /// stand for. A value of a generic type may own something, so where the code does
+    /// not say `copy`, it is moved.
+    fn plainly_copyable(&self, ty: &Ty) -> bool {
+        let mut params = Vec::new();
+        params_in(ty, &mut params);
+        params.is_empty() && self.copyable(ty, &mut HashSet::new())
+    }
+
     fn deep_copyable(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Named(name, _) | Ty::Variant(name, _) => {
@@ -1114,7 +1127,7 @@ impl<'a> Checker<'a> {
                 value
             }
             Mode::Move => {
-                if self.copyable(&value, &mut HashSet::new()) {
+                if self.plainly_copyable(&value) {
                     self.copy_moves.insert(span);
                 }
                 ty
@@ -1133,7 +1146,7 @@ impl<'a> Checker<'a> {
             expr.kind,
             ExprKind::Path(_) | ExprKind::SelfValue | ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. }
         );
-        if is_place && self.copyable(strip(&ty), &mut HashSet::new()) {
+        if is_place && self.plainly_copyable(strip(&ty)) {
             self.copy_moves.insert(expr.span);
         }
         // A `mode` block gives this variable a mode that was not written out.
@@ -1193,7 +1206,7 @@ impl<'a> Checker<'a> {
             ExprKind::Try(inner) => {
                 let inner_ty = self.infer(inner);
                 // `x?` takes the value out of `x`, unless it can simply be copied.
-                if self.copyable(strip(&inner_ty), &mut HashSet::new()) {
+                if self.plainly_copyable(strip(&inner_ty)) {
                     self.copy_moves.insert(expr.span);
                 }
                 self.try_value(&inner_ty, expr.span)
@@ -1261,6 +1274,23 @@ impl<'a> Checker<'a> {
                 }
                 Ty::Array(Box::new(element), items.len() as u64)
             }
+            ExprKind::Repeat { value, count } => {
+                let element = self.infer(value);
+                let places = match count.kind {
+                    ExprKind::Int(places) => places,
+                    _ => 0,
+                };
+                // The value is copied into every place.
+                let held = strip(&element).clone();
+                if places != 1 && !self.copyable(&held, &mut HashSet::new()) {
+                    self.err(
+                        format!("a `{held}` owns a resource, so it cannot be copied into every place of the array"),
+                        value.span,
+                    );
+                }
+                self.needs_copy(&held);
+                Ty::Array(Box::new(held), places)
+            }
             ExprKind::Block(block) | ExprKind::ModeBlock { body: block, .. } => self.block(block),
             ExprKind::Unsafe(block) => {
                 self.unsafe_depth += 1;
@@ -1320,6 +1350,15 @@ impl<'a> Checker<'a> {
                     Some(value) => self.infer(value),
                     None => void(),
                 };
+                // A function declared `copy T f(...)` hands back a copy of the place it
+                // names, so the place keeps its value. That needs a `T` that can be copied.
+                if let (true, Some(value)) = (self.ret_copy, value) {
+                    let held = strip(&ty).clone();
+                    if self.copyable(&held, &mut HashSet::new()) {
+                        self.copy_moves.insert(value.span);
+                        self.needs_copy(&held);
+                    }
+                }
                 let wanted = self.ret.clone();
                 self.coerce(&wanted, &ty, value.as_ref().map_or(expr.span, |v| v.span));
                 Ty::Never
@@ -1354,6 +1393,7 @@ impl<'a> Checker<'a> {
 
         let outer_scopes = std::mem::replace(&mut self.scopes, vec![scope]);
         let outer_ret = std::mem::replace(&mut self.ret, ret.clone());
+        let outer_copy = std::mem::replace(&mut self.ret_copy, closure.ret_mode == Mode::Copy);
         let outer_unsafe = std::mem::replace(&mut self.unsafe_depth, 0);
         let end = self.block(&closure.body);
         let wanted = strip(&ret).clone();
@@ -1366,6 +1406,7 @@ impl<'a> Checker<'a> {
         }
         self.unsafe_depth = outer_unsafe;
         self.ret = outer_ret;
+        self.ret_copy = outer_copy;
         self.scopes = outer_scopes;
         Ty::Function(params, Box::new(ret))
     }

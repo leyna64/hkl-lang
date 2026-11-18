@@ -360,7 +360,7 @@ fn generic_types_and_their_methods() {
         enum Maybe<T> {{ T Just, Nothing }}
         extend<T> Maybe<T> {{
             T or_else(ref self, copy T fallback) {{
-                return switch by self {{ Maybe::Just value => value, Maybe::Nothing => fallback, }};
+                return switch by self {{ Maybe::Just value => copy value, Maybe::Nothing => fallback, }};
             }}
             bool is_just(ref self) {{ return switch by self {{ Maybe::Just => true, Maybe::Nothing => false, }}; }}
         }}
@@ -1345,4 +1345,69 @@ fn operators_are_checked() {
     fails(&format!("{decls} Vec2 f(ref Vec2 a) {{ return -a; }}"), "`-` needs a number, found `Vec2`");
     fails("T f<T>(ref T a, ref T b) { return a + b; }", "`T` has no `+` here: add the bound `T: Add`");
     fails(&format!("{decls} bool f(ref Vec2 a, ref Vec2 b) {{ return a + b; }}"), "expected `bool`, found `Vec2`");
+}
+
+#[test]
+fn arrays_with_one_value_in_every_place() {
+    let decls = format!(
+        "{SHOW}
+        const int size = 6;
+        type Grid = int[size];
+        int sum(ref int[] values) {{ mut int total = 0; for (int v in ref values) {{ total += v; }} return total; }}"
+    );
+    let body = "
+        mut int[4] zeros = [0; 4];
+        zeros[2] = 9;
+        show(sum(ref zeros));
+        Grid grid = [7; size];
+        show(sum(ref grid)); show((ref grid).len());
+        uint8[3] bytes = [255; 3];
+        show(bytes[1] as int);
+        int start = 5;
+        int[12] many = [start + 1; size * 2];
+        show(sum(ref many));
+        bool[2] flags = [true; 2];
+        show(flags[1] as int);
+        (int, bool)[2] pairs = [(4, true); 2];
+        show(copy pairs[1].0);
+        int[0] nothing = [1; 0];
+        show((ref nothing).len());";
+    let Some(text) = output("array_repeat", &decls, body) else { return };
+    assert_eq!(text, "9\n42\n6\n255\n72\n1\n4\n0\n");
+
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    fails("int main() { String[2] names = [new String(\"a\"); 2]; return 0; }", "a `String` owns a resource, so it cannot be copied into every place of the array");
+    fails("int main() { int n = 3; int[3] xs = [0; n]; return 0; }", "a constant must be known when the program is compiled");
+    fails("int main() { int[3] xs = [0; 4]; return 0; }", "expected `int[3]`, found `whole number[4]`");
+    fails("int main() { int[2] xs = [0; -2]; return 0; }", "the number of places of an array is a whole number that is not negative");
+}
+
+#[test]
+fn a_value_of_a_generic_type_is_moved_unless_copied() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let passes = |source: &str| {
+        let full = with_std(source);
+        if let Err(diags) = driver::check(&full) {
+            let errors: Vec<_> = diags.into_iter().filter(|d| !d.is_warning).collect();
+            assert!(errors.is_empty(), "{errors:#?}");
+        }
+    };
+    // Used as a value, a `T` is handed on: it may own something.
+    fails("T twice<T>(move T a, ref List<T> seen) { T first = { a; }; return a; }", "`a` was moved away");
+    fails("type Box<T> { T value; } extend<T> Box<T> { T get(ref self) { return self.value; } }", "only a whole variable can be moved, not a part of `self`");
+    // Saying `copy` asks for a `T` that can be copied, which every use is checked for.
+    passes("type Box<T> { T value; } extend<T> Box<T> { T get(ref self) { return copy self.value; } copy T again(ref self) { return self.value; } } int main() { Box<int> b = new Box<int>(1); return (ref b).get() + (ref b).again(); }");
+    fails(
+        "type Box<T> { T value; } extend<T> Box<T> { copy T get(ref self) { return self.value; } } int main() { Box<String> b = new Box<String>(new String(\"x\")); String s = (ref b).get(); return 0; }",
+        "`String`",
+    );
+    passes("T pick<T>(move T a, move T b, copy bool first) { if first { return a; } return b; } int main() { String s = pick(new String(\"a\"), new String(\"b\"), true); return pick(1, 2, false); }");
 }

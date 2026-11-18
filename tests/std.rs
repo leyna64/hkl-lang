@@ -491,3 +491,20 @@ fn main_takes_the_arguments() {
     let diags = driver::emit(&result.unwrap()).expect_err("expected the code generator to refuse this");
     assert!(diags[0].msg.contains("the arguments of the program as `copy str[] args`"), "{diags:#?}");
 }
+
+#[test]
+fn output_is_buffered_and_keeps_its_order() {
+    // More than the buffer holds, and the error output in between.
+    let source = "import std::io; import std::string;
+        int main() {
+            for (int i in 0..3000) { println(ref format \"line {i}\"); }
+            eprintln(\"note\");
+            print(\"end\");
+            return 0;
+        }";
+    let Some((text, code)) = run_with("output_buffer", source, &[]) else { return };
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3001, "{}", &text[..text.len().min(200)]);
+    assert_eq!((lines[0], lines[1234], lines[2999], lines[3000]), ("line 0", "line 1234", "line 2999", "end"));
+}

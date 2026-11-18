@@ -898,6 +898,10 @@ impl<'a> Resolver<'a> {
                     self.expr(item);
                 }
             }
+            ExprKind::Repeat { value, count } => {
+                self.expr(value);
+                self.expr(count);
+            }
             ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(block),
             ExprKind::ModeBlock { mode, vars, body } => {
                 if let Some(vars) = vars {
