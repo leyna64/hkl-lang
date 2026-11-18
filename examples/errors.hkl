@@ -1,5 +1,7 @@
 // Errors and conversion between error types.
 
+import std::string;
+
 enum ConfigError {
     String BadSyntax,
     Error FileProblem,

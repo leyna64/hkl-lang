@@ -1,6 +1,9 @@
 // Closures: functions written where they are used. What they take from the function
 // around them is listed after `with`, each with the mode it is captured by.
 
+import std::io;
+import std::list;
+
 void each(ref List<int> items, copy function<void(copy int)> action) {
     for (int item in ref items) {
         action(copy item);

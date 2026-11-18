@@ -195,11 +195,11 @@ fn the_standard_library_is_imported_by_name() {
 }
 
 #[test]
-fn prelude_internals_are_out_of_reach() {
-    one_error("prelude_private", &[("main.hkl", "int main() { unsafe { hkl_print_int(1); } return 0; }")], "`hkl_print_int` is private");
+fn library_internals_are_out_of_reach() {
+    one_error("library_private", &[("main.hkl", "import std::io; int main() { unsafe { hkl_print_int(1); } return 0; }")], "`hkl_print_int` is private");
     one_error(
-        "prelude_field",
-        &[("main.hkl", "int main() { List<int> xs = new List<int>(); int n = copy xs.len; return 0; }")],
+        "library_field",
+        &[("main.hkl", "import std::list; int main() { List<int> xs = new List<int>(); int n = copy xs.len; return 0; }")],
         "the field `len` of `List` is private",
     );
 }
@@ -304,4 +304,18 @@ int fine() {
     assert!(has("main.hkl:15:10", "expected `;`"), "{lines:#?}");
     assert!(has("lib.hkl:1:28", "expected an expression"), "{lines:#?}");
     assert_eq!(lines.len(), 6, "{lines:#?}");
+}
+
+#[test]
+fn nothing_of_the_library_is_there_without_an_import() {
+    one_error("no_io", &[("main.hkl", "int main() { println(\"hi\"); return 0; }")], "cannot find `println`: add `import std::io;`");
+    one_error("no_list", &[("main.hkl", "void f(ref List<int> xs) { }")], "cannot find the type `List`: add `import std::list;`");
+    one_error("no_string", &[("main.hkl", "void f(ref String s) { }")], "cannot find the type `String`: add `import std::string;`");
+    // What belongs to the language needs no import.
+    ok("built_in", &[(
+        "main.hkl",
+        "type Id { int n; } extend Id with Equal { bool equal(ref self, ref Id other) { return self.n == other.n; } }
+         int! half(copy int n) { if n % 2 == 1 { return Error::InvalidArgument; } return n / 2; }
+         int main() { assert(\"abc\".len() == 3, \"length\"); if size_of::<int>() != 8 { panic(\"size\"); } return 0; }",
+    )]);
 }

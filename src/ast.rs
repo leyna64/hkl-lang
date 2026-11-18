@@ -12,8 +12,8 @@ pub struct Module {
     pub file_imports: Vec<Vec<FileImport>>,
     /// For each file, the name shown in messages.
     pub file_names: Vec<String>,
-    /// The file that holds the prelude, whose public names every file sees.
-    pub prelude_file: Option<usize>,
+    /// The file that holds the built-in declarations, which every file sees.
+    pub builtin_file: Option<usize>,
 }
 
 /// One import of a file: the file it reads, and the names it takes from it.

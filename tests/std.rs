@@ -10,13 +10,26 @@ fn clang_available() -> bool {
     Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
+/// The program with the imports nearly every test needs, unless it has them already.
+fn with_std(source: &str) -> String {
+    let mut full = source.to_string();
+    for module in ["io", "list", "string"] {
+        let import = format!("import std::{module};");
+        if !source.contains(&import) {
+            full.push_str(&format!("
+{import}"));
+        }
+    }
+    full
+}
+
 /// Compiles and runs a program. Returns its output and exit code.
 fn run_with(name: &str, source: &str, args: &[&str]) -> Option<(String, i32)> {
     if !clang_available() {
         eprintln!("clang not found: skipping {name}");
         return None;
     }
-    let (map, result) = driver::check_text("main.hkl", source);
+    let (map, result) = driver::check_text("main.hkl", &with_std(source));
     let render = |diags: Vec<hklc::diag::Diag>| diags.iter().map(|d| map.render(d)).collect::<Vec<_>>().join("\n\n");
     let checked = result.unwrap_or_else(|diags| panic!("{}", render(diags)));
     let c = driver::emit_c(&checked).unwrap_or_else(|diags| panic!("{}", render(diags)));
@@ -187,7 +200,7 @@ fn a_missing_key_stops_the_program() {
 #[test]
 fn a_map_cannot_be_looped_over_directly() {
     let source = "import std::map; int main() { Map<int, int> m = new Map<int, int>(); for (int v in ref m) { } return 0; }";
-    let (map, result) = driver::check_text("main.hkl", source);
+    let (map, result) = driver::check_text("main.hkl", &with_std(source));
     let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
     assert!(rendered[0].contains("a `for` loop needs a range, an array or a list"), "{rendered:#?}");
 }
@@ -195,7 +208,7 @@ fn a_map_cannot_be_looped_over_directly() {
 #[test]
 fn a_key_type_needs_a_hash() {
     let source = "import std::map; type Point { int x; } int main() { Map<Point, int> m = new Map<Point, int>(); return 0; }";
-    let (map, result) = driver::check_text("main.hkl", source);
+    let (map, result) = driver::check_text("main.hkl", &with_std(source));
     let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
     assert!(rendered.iter().any(|r| r.contains("needs `K` to implement `Hash`, but `Point` does not")), "{rendered:#?}");
 }
@@ -244,7 +257,7 @@ fn ordering_and_sorting() {
 #[test]
 fn a_type_without_an_order_cannot_be_compared_or_sorted() {
     let fails = |source: &str, text: &str| {
-        let (map, result) = driver::check_text("main.hkl", source);
+        let (map, result) = driver::check_text("main.hkl", &with_std(source));
         let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
         assert!(rendered.iter().any(|r| r.contains(text)), "expected {text:?} in {rendered:#?}");
     };

@@ -355,7 +355,7 @@ uint64_t hkl_hash_int(int64_t value) {
     return x;
 }
 
-/* `error` is the variant of the prelude's `Error` enum, in the order it declares them,
+/* `error` is the variant of the built-in `Error` enum, in the order it declares them,
    or -1 for another error type. */
 void hkl_main_failed(int64_t error) {
     static const char* names[] = { "OutOfMemory", "NotFound", "PermissionDenied", "InvalidArgument", "Io" };

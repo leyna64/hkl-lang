@@ -1,0 +1,142 @@
+// What belongs to the language itself and is there in every file without an import:
+// the interfaces behind `==` and `<`, the error type behind `T!`, the methods of `str`,
+// and the few functions the compiler knows by name.
+
+extern "C" {
+    void hkl_panic(ref str message);
+    int hkl_str_len(ref str text);
+    uint8 hkl_str_byte(ref str text, copy int index);
+    int hkl_str_cmp(ref str first, ref str second);
+}
+
+// Stops the program with a message.
+public void panic(ref str message) {
+    unsafe {
+        hkl_panic(ref message);
+    }
+}
+
+// The size of a `T` in bytes. The compiler replaces every call with the real size.
+public int size_of<T>() {
+    return 0;
+}
+
+// A type that decides for itself when two values are equal. `==` uses it; a type
+// without it is compared part by part.
+public interface Equal {
+    bool equal(ref self, ref Self other);
+}
+
+// A type whose values have an order. `<`, `>`, `<=` and `>=` use it, and so does
+// sorting. Numbers and characters have it built in; text is ordered byte by byte.
+public interface Ordered {
+    bool less(ref self, ref Self other);
+}
+
+extend int8 with Ordered {
+    bool less(ref self, ref int8 other) {
+        return self < other;
+    }
+}
+
+extend int16 with Ordered {
+    bool less(ref self, ref int16 other) {
+        return self < other;
+    }
+}
+
+extend int32 with Ordered {
+    bool less(ref self, ref int32 other) {
+        return self < other;
+    }
+}
+
+extend int with Ordered {
+    bool less(ref self, ref int other) {
+        return self < other;
+    }
+}
+
+extend uint8 with Ordered {
+    bool less(ref self, ref uint8 other) {
+        return self < other;
+    }
+}
+
+extend uint16 with Ordered {
+    bool less(ref self, ref uint16 other) {
+        return self < other;
+    }
+}
+
+extend uint32 with Ordered {
+    bool less(ref self, ref uint32 other) {
+        return self < other;
+    }
+}
+
+extend uint64 with Ordered {
+    bool less(ref self, ref uint64 other) {
+        return self < other;
+    }
+}
+
+extend float32 with Ordered {
+    bool less(ref self, ref float32 other) {
+        return self < other;
+    }
+}
+
+extend float with Ordered {
+    bool less(ref self, ref float other) {
+        return self < other;
+    }
+}
+
+extend char with Ordered {
+    bool less(ref self, ref char other) {
+        return self < other;
+    }
+}
+
+extend str with Ordered {
+    bool less(ref self, ref str other) {
+        int order = unsafe { hkl_str_cmp(ref self, ref other); };
+        return order < 0;
+    }
+}
+
+// Stops the program with `message` unless `condition` holds.
+public void assert(copy bool condition, ref str message) {
+    if !condition {
+        panic(ref message);
+    }
+}
+
+// A view of `len` elements starting at `data`. The compiler replaces every call.
+public T[] slice_of<T>(copy ptr<T> data, copy int len) {
+    return [];
+}
+
+public enum Error {
+    OutOfMemory,
+    NotFound,
+    PermissionDenied,
+    InvalidArgument,
+    Io,
+}
+
+extend str {
+    // The number of bytes.
+    public int len(ref self) {
+        return unsafe { hkl_str_len(ref self); };
+    }
+
+    public bool is_empty(ref self) {
+        return (ref self).len() == 0;
+    }
+
+    public uint8 byte(ref self, copy int index) {
+        return unsafe { hkl_str_byte(ref self, copy index); };
+    }
+}

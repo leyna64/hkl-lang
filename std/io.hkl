@@ -1,6 +1,13 @@
-// `std::io`: reading what is typed in, and writing to the error output.
+// `std::io`: writing to the output, reading what is typed in, and writing to the
+// error output.
+
+import std::string;
 
 extern "C" {
+    void hkl_print_str(ref str text);
+    void hkl_print_int(copy int value);
+    void hkl_print_float(copy float value);
+    void hkl_print_char(copy char value);
     int hkl_line_read();
     str hkl_line_text();
     void hkl_print_err(ref str text);
@@ -27,5 +34,36 @@ public void eprintln(ref str text) {
     unsafe {
         hkl_print_err(ref text);
         hkl_print_err("\n");
+    }
+}
+
+public void print(ref str text) {
+    unsafe {
+        hkl_print_str(ref text);
+    }
+}
+
+public void println(ref str text) {
+    unsafe {
+        hkl_print_str(ref text);
+        hkl_print_char('\n');
+    }
+}
+
+public void print_int(copy int value) {
+    unsafe {
+        hkl_print_int(copy value);
+    }
+}
+
+public void print_float(copy float value) {
+    unsafe {
+        hkl_print_float(copy value);
+    }
+}
+
+public void print_char(copy char value) {
+    unsafe {
+        hkl_print_char(copy value);
     }
 }

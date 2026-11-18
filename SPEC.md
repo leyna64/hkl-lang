@@ -396,7 +396,7 @@ Imports:
 - `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the root of the
   package the importing file belongs to. Each file is read once.
 - A file sees its own declarations, the `public` declarations of the modules it imports,
-  and the prelude. Importing is not passed on: if `a` imports `b` and `b` imports `c`,
+  and what is built into the language. Importing is not passed on: if `a` imports `b` and `b` imports `c`,
   `a` does not see `c` unless it imports `c` itself. Using a name from a module that is
   not imported is an error that names the `import` to add.
 - Everything is private to its file unless declared `public`. This applies to functions,
@@ -442,14 +442,23 @@ The standard library:
 
 - `import std::text;` reads a module of the standard library. It is part of the compiler,
   so nothing needs to be installed. Its sources are in `std/`.
-- The prelude (`std/prelude.hkl`) is the part every file sees without an import.
+- There is no prelude: nothing of the library is there without an import. A program
+  that prints imports `std::io`, one that uses `List` imports `std::list`, one that
+  uses `String` imports `std::string`. Using one of these without its import is an
+  error that names the import to add.
+- Only what belongs to the language itself needs no import: `Error` (behind `T!`),
+  `Equal` and `Ordered` (behind `==` and `<`) with their implementations for the
+  primitive types, `Drop`, `Deepcopy`, `From`, the methods of `str` (`len`, `is_empty`,
+  `byte`), `panic`, `assert`, `size_of` and `slice_of`. They are written down in
+  `std/builtin.hkl`, which is not a module and cannot be imported.
 
 | Module | What it has |
 |---|---|
-| prelude | `print`, `println`, `print_int`, `print_float`, `print_char`, `panic`, `assert`, `size_of`, `Error`, `Equal`, `Ordered`, `List<T>`, `String`, methods on `str` |
+| `std::io` | `print`, `println`, `print_int`, `print_float`, `print_char`, `read_line`, `eprint`, `eprintln` |
+| `std::list` | `List<T>` |
+| `std::string` | `String` |
 | `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
 | `std::fs` | `read_file`, `write_file`, `file_exists` |
-| `std::io` | `read_line`, `eprint`, `eprintln` |
 | `std::env` | `args` |
 | `std::process` | `exit`, `run` |
 | `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round` |
@@ -601,13 +610,13 @@ Rules that came with these:
   it when it dies. Its fields and methods are used like those of `T`, `*boxed` reads or
   writes the value, and a reference to it can be used as a reference to `T`. This is how
   a `type` or `enum` contains itself.
-- `==` and `!=`: a type that implements the prelude interface `Equal`
+- `==` and `!=`: a type that implements the built-in interface `Equal`
   (`bool equal(ref self, ref Self other)`) decides for itself. Every other `type`, `enum`,
   tuple, array, `T?` and `T!` is compared part by part. `String` and `List` implement
   `Equal` and compare by content.
 - `xs[a..b]` and `text[a..b]` are views; out-of-range bounds stop the program.
 - `<`, `>`, `<=` and `>=` work on numbers and characters, and on every type that implements
-  the prelude interface `Ordered` (`bool less(ref self, ref Self other)`). Text has it,
+  the built-in interface `Ordered` (`bool less(ref self, ref Self other)`). Text has it,
   ordered byte by byte. In generic code the operators need the bound `T: Ordered`.
 - A module-level variable can have any starting value: `int limit = 10 * 2;`,
   `String name = new String("x");`. They get their values when the program starts, in the
@@ -681,7 +690,7 @@ How it works:
   result does not fit the type or the divisor is zero. `hklc build --release` and
   `hklc run --release` leave these checks out.
 
-The prelude and the standard library are described under "Modules and packages".
+The built-in declarations and the standard library are described under "Modules and packages".
 `List` and `String` use `unsafe`, `ptr<T>` and a few C functions for raw memory
 (`hkl_mem_alloc`, `hkl_mem_realloc`, `hkl_mem_free`), the way Rust's standard library does.
 

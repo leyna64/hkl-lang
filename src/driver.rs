@@ -13,31 +13,30 @@ use crate::{borrowck, codegen, parser, resolve, typeck};
 /// The standard library: the name of each module after `std::`, and its source.
 /// It is part of the compiler, so a program needs nothing installed beside it.
 const STD: &[(&str, &str)] = &[
-    ("prelude", include_str!("../std/prelude.hkl")),
+    ("io", include_str!("../std/io.hkl")),
+    ("list", include_str!("../std/list.hkl")),
+    ("string", include_str!("../std/string.hkl")),
     ("text", include_str!("../std/text.hkl")),
     ("fs", include_str!("../std/fs.hkl")),
     ("env", include_str!("../std/env.hkl")),
     ("process", include_str!("../std/process.hkl")),
     ("map", include_str!("../std/map.hkl")),
-    ("io", include_str!("../std/io.hkl")),
     ("math", include_str!("../std/math.hkl")),
     ("time", include_str!("../std/time.hkl")),
 ];
 
-/// Declarations available to every program without an import.
-pub const PRELUDE: &str = include_str!("../std/prelude.hkl");
+/// What belongs to the language itself: the interfaces behind `==` and `<`, the error
+/// type behind `T!`, the methods of `str`. Every file sees it; it is not a module.
+pub const BUILTIN: &str = include_str!("../std/builtin.hkl");
 
 /// C support code that every program is linked with.
 pub const RUNTIME_C: &str = include_str!("runtime.c");
 
+/// How the built-in declarations are told apart from the modules of a program.
+pub const BUILTIN_KEY: &str = "builtin";
+
 /// The name of the file that describes a package.
 pub const MANIFEST: &str = "hkl.toml";
-
-/// The program text for a single source: the user's source followed by the prelude.
-/// Positions inside the user's part are unchanged.
-pub fn with_prelude(source: &str) -> String {
-    format!("{source}\n{PRELUDE}")
-}
 
 pub struct Checked {
     pub module: Module,
@@ -100,14 +99,12 @@ fn check_module(module: Module) -> Result<Checked, Vec<Diag>> {
     Ok(Checked { module, warnings: diags, types, block_modes })
 }
 
-/// Parses and checks a program given as one text. `source` must come from
-/// `with_prelude`. Everything counts as one file: nothing is private and nothing can
-/// be imported.
+/// Checks a program given as one text. It can import the standard library.
 pub fn check(source: &str) -> Result<Checked, Vec<Diag>> {
-    check_module(parser::parse(source).map_err(|d| vec![d])?)
+    check_text("main.hkl", source).1
 }
 
-/// Loads a program from disk: the main file, every module it imports, and the prelude.
+/// Loads a program from disk: the main file, every module it imports, and the built-in declarations.
 pub fn check_files(main: &Path) -> (SourceMap, Result<Checked, Vec<Diag>>) {
     let name = main.display().to_string();
     let dir = main.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -201,14 +198,14 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
     // For every file, its imports, each with the key of the module it names.
     let mut wanted: Vec<Vec<(ImportDecl, String, Span)>> = Vec::new();
 
-    let prelude = Pending {
-        key: "std:prelude".to_string(),
-        name: "std/prelude.hkl".to_string(),
-        source: Source::Text(PRELUDE.to_string()),
+    let builtin = Pending {
+        key: BUILTIN_KEY.to_string(),
+        name: "std/builtin.hkl".to_string(),
+        source: Source::Text(BUILTIN.to_string()),
         package: None,
     };
     let main = Pending { key: "main".to_string(), name: main_name, source: Source::Text(main_text), package: Some(0) };
-    let mut queue = vec![main, prelude];
+    let mut queue = vec![main, builtin];
 
     while !queue.is_empty() {
         let pending = queue.remove(0);
@@ -266,8 +263,8 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
         return (map, Err(errors));
     }
 
-    let prelude_file = indices.get("std:prelude").copied();
-    let link_errors = link::link(&mut files, prelude_file);
+    let builtin_file = indices.get(BUILTIN_KEY).copied();
+    let link_errors = link::link(&mut files, builtin_file);
     if !link_errors.is_empty() {
         return (map, Err(link_errors));
     }
@@ -277,7 +274,7 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
         file_starts: map.files.iter().map(|f| f.start).collect(),
         file_imports: Vec::new(),
         file_names: names,
-        prelude_file,
+        builtin_file,
     };
     for file in files {
         module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());
@@ -305,7 +302,7 @@ fn find_module(segments: &[String], package: Option<usize>, packages: &mut Vec<P
                 package: None,
             }),
             _ => {
-                let known: Vec<String> = STD.iter().filter(|(n, _)| *n != "prelude").map(|(n, _)| format!("`std::{n}`")).collect();
+                let known: Vec<String> = STD.iter().map(|(n, _)| format!("`std::{n}`")).collect();
                 Err(format!("cannot find module `{written}`: the standard library has {}", known.join(", ")))
             }
         };

@@ -5,7 +5,7 @@
 //! fixed here. (`scan.rs` uses the lexer and nothing else.)
 //!
 //! It follows `driver::check_files`: the document is the main file, every file it
-//! imports is loaded after it, and the prelude comes last. The difference is where the
+//! imports is loaded after it, and the built-in declarations comes last. The difference is where the
 //! text comes from: a file that is open in the editor is read from the editor, saved
 //! or not, and only the others from disk.
 
@@ -52,7 +52,7 @@ pub struct Symbol {
     pub children: Vec<Symbol>,
 }
 
-/// A file of the program other than the document and the prelude: a module the
+/// A file of the program other than the document and the built-in declarations: a module the
 /// document imports, directly or through another import.
 #[derive(Debug, Clone)]
 pub struct Imported {
@@ -148,7 +148,7 @@ struct Loaded {
     name: String,
     start: u32,
     text: String,
-    /// The `import` statement of the document that led here; `None` for the prelude.
+    /// The `import` statement of the document that led here; `None` for the built-in declarations.
     via: Option<Span>,
 }
 
@@ -291,12 +291,12 @@ fn find_module(segments: &[String], package: Option<usize>, packages: &mut Vec<P
     let written = segments.join("::");
     if segments[0] == "std" {
         let wanted = segments[1..].join("/");
-        return match STD.iter().find(|(name, _)| *name == wanted) {
+        return match STD.iter().find(|(name, _)| *name == wanted && *name != "builtin") {
             Some((name, text)) => {
                 Ok(Pending { key: format!("std:{name}"), name: format!("std/{name}.hkl"), source: Source::Text(text), package: None })
             }
             None => {
-                let known: Vec<String> = STD.iter().filter(|(n, _)| *n != "prelude").map(|(n, _)| format!("`std::{n}`")).collect();
+                let known: Vec<String> = STD.iter().filter(|(n, _)| *n != "builtin").map(|(n, _)| format!("`std::{n}`")).collect();
                 Err(format!("cannot find module `{written}`: the standard library has {}", known.join(", ")))
             }
         };
@@ -365,8 +365,8 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
     let mut wanted: Vec<Vec<(ImportDecl, String, Span)>> = Vec::new();
     // Modules still to read, each with the `import` asking for it, the document's
     // `import` it descends from, and whether those two are the same.
-    let prelude = Pending { key: "std:prelude".into(), name: "std/prelude.hkl".into(), source: Source::Text(driver::PRELUDE), package: None };
-    let mut queue: Vec<(Pending, Span, Option<Span>, bool)> = vec![(prelude, Span::default(), None, false)];
+    let builtin = Pending { key: driver::BUILTIN_KEY.into(), name: "std/builtin.hkl".into(), source: Source::Text(driver::BUILTIN), package: None };
+    let mut queue: Vec<(Pending, Span, Option<Span>, bool)> = vec![(builtin, Span::default(), None, false)];
 
     let mut items = parsed.items;
     let mut package = Some(0);
@@ -413,7 +413,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
             };
             let start = program.next_start();
             let parsed = parser::parse_at(&text, start as usize);
-            if pending.key != "std:prelude" {
+            if pending.key != driver::BUILTIN_KEY {
                 let via = pending_via.map_or((0, 0), |span| (span.start as usize, span.end as usize));
                 out.imports.push(Imported { path: file_path, name: pending.name.clone(), text: text.clone(), via, direct });
             }
@@ -448,12 +448,12 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
         }
     }
 
-    let prelude_file = indices.get("std:prelude").copied();
+    let builtin_file = indices.get(driver::BUILTIN_KEY).copied();
     let mut diags = errors;
     if diags.is_empty() {
         // Gives every file its own view of the names: what it declares, what the
-        // modules it imports make public, and the prelude.
-        diags = link::link(&mut files, prelude_file);
+        // modules it imports make public, and the built-in declarations.
+        diags = link::link(&mut files, builtin_file);
     }
     let mut crashes: Vec<Problem> = Vec::new();
     if diags.is_empty() {
@@ -462,7 +462,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
             file_starts: program.files.iter().map(|f| f.start).collect(),
             file_imports: Vec::new(),
             file_names: names,
-            prelude_file,
+            builtin_file,
         };
         for file in files {
             module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn a_borrow_error_is_reported() {
         // The value is used after it was moved away.
-        let src = "void take(move String s) {\n}\n\nint main() {\n    String name = new String(\"a\");\n    take(move name);\n    take(move name);\n    return 0;\n}\n";
+        let src = "import std::string;\n\nvoid take(move String s) {\n}\n\nint main() {\n    String name = new String(\"a\");\n    take(move name);\n    take(move name);\n    return 0;\n}\n";
         let analysis = alone(src);
         let errors: Vec<&Problem> = analysis.problems.iter().filter(|p| !p.warning).collect();
         assert_eq!(errors.len(), 1, "{:?}", analysis.problems);
@@ -667,14 +667,14 @@ mod tests {
         let analysis = alone(src);
         assert_eq!(analysis.problems.len(), 1);
         let p = &analysis.problems[0];
-        assert!(!p.message.contains("prelude"), "{p:?}");
+        assert!(!p.message.contains("builtin"), "{p:?}");
         assert!(p.start < p.end && p.end <= src.len(), "{p:?}");
         assert!(analysis.symbols.is_none());
     }
 
     #[test]
-    fn the_helpers_of_the_prelude_are_private() {
-        let analysis = alone("int main() {\n    unsafe { hkl_print_int(1); }\n    return 0;\n}\n");
+    fn the_helpers_of_the_library_are_private() {
+        let analysis = alone("import std::io;\n\nint main() {\n    unsafe { hkl_print_int(1); }\n    return 0;\n}\n");
         assert_eq!(analysis.problems.len(), 1, "{:?}", analysis.problems);
         assert!(analysis.problems[0].message.contains("private"), "{:?}", analysis.problems);
     }
@@ -782,11 +782,11 @@ mod tests {
 
     #[test]
     fn the_standard_library_is_imported_from_the_compiler() {
-        let src = "import std::text;\nimport std::math;\n\nint main() {\n    String shown = int_to_text(max(3, 4));\n    println((ref shown).as_str());\n    return 0;\n}\n";
+        let src = "import std::text;\nimport std::math;\nimport std::string;\nimport std::io;\n\nint main() {\n    String shown = int_to_text(max(3, 4));\n    println((ref shown).as_str());\n    return 0;\n}\n";
         let analysis = alone(src);
         assert_eq!(messages(&analysis), Vec::<&str>::new());
         let found: Vec<(&str, bool)> = analysis.imports.iter().map(|i| (i.name.as_str(), i.path.is_none())).collect();
-        assert_eq!(found, vec![("std/text.hkl", true), ("std/math.hkl", true)]);
+        assert_eq!(found, vec![("std/text.hkl", true), ("std/math.hkl", true), ("std/string.hkl", true), ("std/io.hkl", true), ("std/list.hkl", true)]);
         // Without the import the name is unknown, and a module that does not exist is named.
         assert_eq!(alone(&src.replace("import std::text;\n", "")).problems.len(), 1);
         let missing = alone("import std::nothing;\n");
@@ -796,8 +796,8 @@ mod tests {
     #[test]
     fn the_standard_library_is_the_compilers() {
         // Every module `build.rs` found in `std/` is one the compiler knows too.
-        assert!(STD.iter().any(|(name, text)| *name == "prelude" && *text == driver::PRELUDE));
-        for (name, _) in STD.iter().filter(|(name, _)| *name != "prelude") {
+        assert!(STD.iter().any(|(name, text)| *name == "builtin" && *text == driver::BUILTIN));
+        for (name, _) in STD.iter().filter(|(name, _)| *name != "builtin") {
             let (_, result) = driver::check_text("test.hkl", &format!("import std::{name};\n"));
             let errors = result.err().unwrap_or_default();
             assert!(errors.iter().all(|d| !d.msg.contains("cannot find module")), "the compiler has no `std::{name}`");

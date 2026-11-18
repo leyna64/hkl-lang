@@ -121,6 +121,9 @@ int main() {
     println(\"done\");
     return 0;
 }
+
+import std::io;
+import std::list;
 ";
 
 #[test]
@@ -191,7 +194,7 @@ fn hover_shows_types() {
     let hover = client.at("textDocument/hover", 11, 18);
     let text = hover["contents"]["value"].as_str().unwrap();
     assert!(text.contains("float32 width(ref Vec2 v)"), "{text}");
-    // A library function shows the prelude's declaration.
+    // A library function shows the declaration in its module.
     let hover = client.at("textDocument/hover", 12, 6);
     let text = hover["contents"]["value"].as_str().unwrap();
     assert!(text.contains("void println(ref str text)"), "{text}");
@@ -239,7 +242,7 @@ fn definition_outline_completion_and_colours() {
     // `type` at 0:0 is a keyword; `Vec2` five columns on is a struct being declared.
     assert_eq!(&data[..10], &[0, 0, 4, 0, 0, 0, 5, 4, 2, 1]);
     // Every name, keyword and number of the sample, including those after the broken lines.
-    assert_eq!(data.len() / 5, 32);
+    assert_eq!(data.len() / 5, 38);
     client.stop();
 }
 
@@ -263,7 +266,7 @@ fn unknown_requests_get_an_error_and_closing_clears_problems() {
 #[test]
 fn the_standard_library_is_known() {
     let mut client = Client::start();
-    let text = "import std::text;\n\nint main() {\n    String shown = int_to_text(42);\n    return shapes::area();\n}\n";
+    let text = "import std::text;\n\nint main() {\n    String shown = int_to_text(42);\n    return shapes::area();\n}\nimport std::string;\n";
     // `shapes` is not imported: that is the one problem.
     let found = client.open(text);
     assert_eq!(found.len(), 1, "{found:?}");

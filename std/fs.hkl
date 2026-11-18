@@ -1,5 +1,7 @@
 // `std::fs`: reading and writing files.
 
+import std::string;
+
 extern "C" {
     int hkl_file_size(ref str path);
     int hkl_file_read(ref str path, copy ptr<uint8> buffer, copy int size);

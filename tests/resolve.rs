@@ -29,12 +29,11 @@ fn all_examples_resolve() {
         if !path.is_file() {
             continue;
         }
-        // Programs are always compiled together with the prelude.
-        let src = hklc::driver::with_prelude(&std::fs::read_to_string(&path).unwrap());
-        let module = parse(&src).unwrap();
-        let rendered: Vec<String> =
-            resolve(&module).iter().map(|d| d.render(&path.display().to_string(), &src)).collect();
-        assert!(rendered.is_empty(), "{}", rendered.join("\n\n"));
+        let (map, result) = hklc::driver::check_files(&path);
+        let rendered: Vec<String> = result.err().unwrap_or_default().iter().filter(|d| !d.is_warning).map(|d| map.render(d)).collect();
+        assert!(rendered.is_empty(), "{}", rendered.join("
+
+"));
     }
 }
 

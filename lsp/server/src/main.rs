@@ -73,11 +73,11 @@ impl Doc {
     }
 
     /// Every declaration the document can see: its own first, then those of the files
-    /// it imports, then the prelude's.
+    /// it imports, then the built-in ones.
     fn visible_decls(&self) -> impl Iterator<Item = &Decl> {
         let (_, scan) = self.checked();
         let imported = self.imports.iter().flat_map(|file| &file.scan.decls);
-        scan.decls.iter().chain(imported).chain(&scan::prelude().decls)
+        scan.decls.iter().chain(imported).chain(&scan::builtin().decls)
     }
 }
 
@@ -395,14 +395,14 @@ fn hover(doc: &Doc, params: &Value) -> Value {
         lines.push(note.to_string());
     }
     // A declaration says more than a bare type: the document's own, else an imported
-    // file's, else the prelude's.
+    // file's, else the built-in ones.
     if let Some(name) = scan.name_at(offset) {
         let own = scan.find(&name, Some(offset)).into_iter().map(|d| (d, doc.text.as_str(), None));
         let imported = doc
             .imports
             .iter()
             .flat_map(|file| file.scan.find(&name, None).into_iter().map(|d| (d, file.text.as_str(), Some(file.name.as_str()))));
-        let library = scan::prelude().find(&name, None).into_iter().map(|d| (d, hklc::driver::PRELUDE, None));
+        let library = scan::builtin().find(&name, None).into_iter().map(|d| (d, hklc::driver::BUILTIN, None));
         let mut seen = HashSet::new();
         for (decl, source, module) in own.chain(imported).chain(library) {
             if matches!(decl.kind, Kind::Parameter | Kind::TypeParameter) {

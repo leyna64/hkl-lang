@@ -1,0 +1,93 @@
+// `std::string`: owned text.
+
+import std::list;
+
+extern "C" {
+    str hkl_str_from(copy ptr<uint8> data, copy int len);
+}
+
+// Owned UTF-8 text.
+public type String {
+    List<uint8> bytes;
+}
+
+extend String {
+    public String new(ref str text) {
+        mut String result = String { bytes = new List<uint8>(); };
+        (borrow result).push_str(ref text);
+        return result;
+    }
+
+    // The number of bytes.
+    public int len(ref self) {
+        return (ref self.bytes).len();
+    }
+
+    public bool is_empty(ref self) {
+        return (ref self.bytes).len() == 0;
+    }
+
+    public void push_byte(borrow self, copy uint8 byte) {
+        (borrow self.bytes).push(copy byte);
+    }
+
+    // Adds one character, written as UTF-8.
+    public void push_char(borrow self, copy char value) {
+        uint32 code = value as uint32;
+        if code < 128 {
+            (borrow self.bytes).push(code as uint8);
+        } else if code < 2048 {
+            (borrow self.bytes).push((192 + code / 64) as uint8);
+            (borrow self.bytes).push((128 + code % 64) as uint8);
+        } else if code < 65536 {
+            (borrow self.bytes).push((224 + code / 4096) as uint8);
+            (borrow self.bytes).push((128 + code / 64 % 64) as uint8);
+            (borrow self.bytes).push((128 + code % 64) as uint8);
+        } else {
+            (borrow self.bytes).push((240 + code / 262144) as uint8);
+            (borrow self.bytes).push((128 + code / 4096 % 64) as uint8);
+            (borrow self.bytes).push((128 + code / 64 % 64) as uint8);
+            (borrow self.bytes).push((128 + code % 64) as uint8);
+        }
+    }
+
+    // Makes the text empty.
+    public void clear(borrow self) {
+        (borrow self.bytes).clear();
+    }
+
+    public void push_str(borrow self, ref str text) {
+        for (int i in 0..(ref text).len()) {
+            (borrow self.bytes).push((ref text).byte(copy i));
+        }
+    }
+
+    // A view of the text. It is only valid while the `String` is alive and unchanged.
+    public str as_str(ref self) {
+        ptr<uint8> data = (ref self.bytes).as_ptr();
+        int len = (ref self.bytes).len();
+        return unsafe { hkl_str_from(copy data, copy len); };
+    }
+
+    public bool equals(ref self, ref str other) {
+        return (ref self).as_str() == other;
+    }
+}
+
+extend String with Equal {
+    bool equal(ref self, ref String other) {
+        return self.bytes == other.bytes;
+    }
+}
+
+extend String with Ordered {
+    bool less(ref self, ref String other) {
+        return (ref self).as_str() < (ref other).as_str();
+    }
+}
+
+extend String with Deepcopy {
+    String deepcopy(ref self) {
+        return String { bytes = deep self.bytes; };
+    }
+}

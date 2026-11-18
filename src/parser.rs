@@ -25,7 +25,7 @@ pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
 /// error the parser skips to the end of the statement or declaration and goes on. The
 /// module holds what could be read; it is only complete if there are no errors.
 pub fn parse_all_at(src: &str, base: usize) -> (Module, Vec<Diag>) {
-    let module = |items| Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), prelude_file: None };
+    let module = |items| Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), builtin_file: None };
     let toks = match lex_at(src, base) {
         Ok(toks) => toks,
         Err(diag) => return (module(Vec::new()), vec![diag]),

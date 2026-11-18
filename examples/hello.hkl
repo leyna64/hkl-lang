@@ -1,5 +1,7 @@
 // A program that runs: build it with `hklc run examples/hello.hkl`.
 
+import std::io;
+
 type Vec2 {
     float32 x;
     float32 y;

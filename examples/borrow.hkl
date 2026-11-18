@@ -1,6 +1,10 @@
 // What the borrow checker allows, and what it stops. This file compiles and runs.
 // Each commented-out line is an error; the comment says which one.
 
+import std::io;
+import std::list;
+import std::string;
+
 type Account {
     String owner;
     int balance;

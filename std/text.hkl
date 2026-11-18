@@ -1,5 +1,8 @@
 // `std::text`: working with text and turning numbers into text and back.
 
+import std::list;
+import std::string;
+
 extern "C" {
     ptr<uint8> hkl_mem_alloc(copy int size);
     void hkl_mem_free(copy ptr<uint8> data);

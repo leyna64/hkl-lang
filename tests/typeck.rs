@@ -1,14 +1,13 @@
-use hklc::parser::parse;
-use hklc::resolve::resolve_modes;
-use hklc::typeck::check;
 
-/// The messages of all type errors in `src`. Name resolution must pass first.
+/// The messages of all errors in `src`. The imports nearly every test needs are added
+/// after it.
 fn errors(src: &str) -> Vec<String> {
-    let module = parse(src).unwrap_or_else(|d| panic!("{}", d.render("test", src)));
-    let (diags, block_modes) = resolve_modes(&module);
-    let name_errors: Vec<&str> = diags.iter().filter(|d| !d.is_warning).map(|d| d.msg.as_str()).collect();
-    assert!(name_errors.is_empty(), "name errors in test source: {name_errors:#?}");
-    check(&module, &block_modes).into_iter().map(|d| d.msg).collect()
+    let full = format!("{src}
+import std::io; import std::list; import std::string;");
+    match hklc::driver::check(&full) {
+        Ok(_) => Vec::new(),
+        Err(diags) => diags.into_iter().filter(|d| !d.is_warning).map(|d| d.msg).collect(),
+    }
 }
 
 /// Asserts that `src` has exactly one type error, containing `text`.
@@ -50,13 +49,11 @@ fn all_examples_type_check() {
         if !path.is_file() {
             continue;
         }
-        // Programs are always compiled together with the prelude.
-        let src = hklc::driver::with_prelude(&std::fs::read_to_string(&path).unwrap());
-        let module = parse(&src).unwrap();
-        let (_, block_modes) = resolve_modes(&module);
-        let rendered: Vec<String> =
-            check(&module, &block_modes).iter().map(|d| d.render(&path.display().to_string(), &src)).collect();
-        assert!(rendered.is_empty(), "{}", rendered.join("\n\n"));
+        let (map, result) = hklc::driver::check_files(&path);
+        let rendered: Vec<String> = result.err().unwrap_or_default().iter().filter(|d| !d.is_warning).map(|d| map.render(d)).collect();
+        assert!(rendered.is_empty(), "{}", rendered.join("
+
+"));
     }
 }
 
@@ -219,7 +216,7 @@ fn generics_are_worked_out_from_the_arguments() {
 
 #[test]
 fn interface_methods_on_generic_parameters() {
-    let decls = "interface Ordered { bool less(ref self, ref Self other); } ";
+    let decls = "";
     ok(&format!("{decls} T smaller<T: Ordered>(copy T a, copy T b) {{ return if (ref a).less(ref b) {{ a; }} else {{ b; }}; }}"));
     one_error(&format!("{decls} int f<T: Ordered>(ref T a, ref T b) {{ return (ref a).less(ref b); }}"), "expected `int`, found `bool`");
     one_error(&format!("{decls} bool f<T: Ordered>(ref T a) {{ return (ref a).bigger(ref a); }}"), "`T` has no method `bigger`");
@@ -262,57 +259,57 @@ fn casts() {
 }
 
 const ORDER: &str = "
-interface Equal { bool equal(ref self, ref Self other); }
-interface Ordered: Equal { bool less(ref self, ref Self other); }
-extend int with Equal { bool equal(ref self, ref int other) { return self == other; } }
-extend int with Ordered { bool less(ref self, ref int other) { return self < other; } }
-T max<T: Ordered>(copy T a, copy T b) { return if (ref a).less(ref b) { b; } else { a; }; }
+interface Alike { bool equal(ref self, ref Self other); }
+interface Ranked: Alike { bool less(ref self, ref Self other); }
+extend int with Alike { bool equal(ref self, ref int other) { return self == other; } }
+extend int with Ranked { bool less(ref self, ref int other) { return self < other; } }
+T max<T: Ranked>(copy T a, copy T b) { return if (ref a).less(ref b) { b; } else { a; }; }
 type Vec2 { float32 x; float32 y; }
 ";
 
 #[test]
 fn calls_check_interface_bounds() {
     ok(&format!("{ORDER} void f() {{ int m = max(1, 2); int n = max::<int>(3, 4); }}"));
-    one_error(&format!("{ORDER} void f() {{ bool m = max(true, false); }}"), "needs `T` to implement `Ordered`, but `bool` does not");
+    one_error(&format!("{ORDER} void f() {{ bool m = max(true, false); }}"), "needs `T` to implement `Ranked`, but `bool` does not");
     one_error(
         &format!("{ORDER} void f() {{ Vec2 a = new Vec2(1.0, 2.0); Vec2 m = max(copy a, copy a); }}"),
         "but `Vec2` does not",
     );
     // A generic caller must promise the interface itself.
-    one_error(&format!("{ORDER} U pick<U>(copy U a) {{ return max(copy a, copy a); }}"), "add the bound `U: Ordered`");
-    ok(&format!("{ORDER} U pick<U: Ordered>(copy U a) {{ return max(copy a, copy a); }}"));
-    // A bound on `Ordered` is enough where `Equal` is wanted, because `Ordered` requires it.
-    ok(&format!("{ORDER} bool same<T: Equal>(ref T a, ref T b) {{ return (ref a).equal(ref b); }} bool g<U: Ordered>(ref U a) {{ return same(ref a, ref a); }}"));
+    one_error(&format!("{ORDER} U pick<U>(copy U a) {{ return max(copy a, copy a); }}"), "add the bound `U: Ranked`");
+    ok(&format!("{ORDER} U pick<U: Ranked>(copy U a) {{ return max(copy a, copy a); }}"));
+    // A bound on `Ranked` is enough where `Alike` is wanted, because `Ranked` requires it.
+    ok(&format!("{ORDER} bool same<T: Alike>(ref T a, ref T b) {{ return (ref a).equal(ref b); }} bool g<U: Ranked>(ref U a) {{ return same(ref a, ref a); }}"));
 }
 
 #[test]
 fn generic_types_check_their_bounds() {
-    let decls = format!("{ORDER} type Sorted<T: Ordered> {{ T smallest; }}");
+    let decls = format!("{ORDER} type Sorted<T: Ranked> {{ T smallest; }}");
     ok(&format!("{decls} void f(ref Sorted<int> s) {{ }}"));
-    one_error(&format!("{decls} void f(ref Sorted<bool> s) {{ }}"), "`Sorted` needs `T` to implement `Ordered`, but `bool` does not");
+    one_error(&format!("{decls} void f(ref Sorted<bool> s) {{ }}"), "`Sorted` needs `T` to implement `Ranked`, but `bool` does not");
     one_error(&format!("{decls} void f() {{ Sorted<Vec2>? s = none; }}"), "but `Vec2` does not");
-    ok(&format!("{decls} void f<U: Ordered>(ref Sorted<U> s) {{ }}"));
+    ok(&format!("{decls} void f<U: Ranked>(ref Sorted<U> s) {{ }}"));
 }
 
 #[test]
 fn an_implementation_must_match_the_interface() {
     one_error(
-        &format!("{ORDER} extend Vec2 with Equal {{ bool equal(ref self, copy Vec2 other) {{ return true; }} }}"),
+        &format!("{ORDER} extend Vec2 with Alike {{ bool equal(ref self, copy Vec2 other) {{ return true; }} }}"),
         "it must be declared `bool equal(ref self, ref Vec2)`",
     );
     one_error(
-        &format!("{ORDER} extend Vec2 with Equal {{ int equal(ref self, ref Vec2 other) {{ return 1; }} }}"),
-        "does not match the interface `Equal`",
+        &format!("{ORDER} extend Vec2 with Alike {{ int equal(ref self, ref Vec2 other) {{ return 1; }} }}"),
+        "does not match the interface `Alike`",
     );
     one_error(
-        &format!("{ORDER} extend Vec2 with Equal {{ bool equal(borrow self, ref Vec2 other) {{ return true; }} }}"),
-        "does not match the interface `Equal`",
+        &format!("{ORDER} extend Vec2 with Alike {{ bool equal(borrow self, ref Vec2 other) {{ return true; }} }}"),
+        "does not match the interface `Alike`",
     );
-    ok(&format!("{ORDER} extend Vec2 with Equal {{ bool equal(ref self, ref Self other) {{ return self.x == other.x; }} }}"));
-    // `Ordered` requires `Equal`.
+    ok(&format!("{ORDER} extend Vec2 with Alike {{ bool equal(ref self, ref Self other) {{ return self.x == other.x; }} }}"));
+    // `Ranked` requires `Alike`.
     one_error(
-        &format!("{ORDER} extend Vec2 with Ordered {{ bool less(ref self, ref Vec2 other) {{ return self.x < other.x; }} }}"),
-        "`Ordered` requires `Equal`",
+        &format!("{ORDER} extend Vec2 with Ranked {{ bool less(ref self, ref Vec2 other) {{ return self.x < other.x; }} }}"),
+        "`Ranked` requires `Alike`",
     );
 }
 

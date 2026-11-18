@@ -44,10 +44,10 @@ server from the command palette.
 | Errors and warnings as you type | The compiler's parser, name resolution, type checker and borrow checker, on every change. What the code generator cannot build yet appears as a warning. |
 | Programs of several files | Imports are followed like the compiler does: modules of the package (`import geometry::shapes;`), of its dependencies in `hkl.toml` (`import mathlib::stats;`) and of the standard library (`import std::text;`), with `public` and private names and names written with their module (`shapes::area`). A file that is open in the editor is read from the editor, saved or not, so an edit in one file shows at once in the files that import it. |
 | Syntax highlighting | A TextMate grammar colours the file at once; the server then refines it with semantic tokens: it knows a `type` from an `enum` from an interface, a generic parameter, a parameter from a local, a method from a field, a library function. |
-| Hover | The type of the expression under the cursor, the declaration of the name (also for the prelude: `println`, `List`, ...), and a line about a keyword such as `borrow`. |
+| Hover | The type of the expression under the cursor, the declaration of the name (also for the standard library: `println`, `List`, ...), and a line about a keyword such as `borrow`. |
 | Go to definition | Types, enum variants, functions, methods, fields, parameters and generic parameters of the file and of the modules it imports. On an `import`, the file it names. The standard library has no file to go to: it is inside the compiler; hover shows its declarations. |
 | Outline | Types with fields, enums with variants, interfaces, `extend` blocks with methods, functions, module-level variables. |
-| Completion | Declarations of the file and the prelude, keywords, names used in the file; after `Type::` its variants and methods; after `.` fields and methods. |
+| Completion | Declarations of the file, the modules it imports and the language's built-in ones, keywords, names used in the file; after `Type::` its variants and methods; after `.` fields and methods. |
 
 Limits, so nothing surprises:
 
@@ -58,7 +58,7 @@ Limits, so nothing surprises:
 - Go-to-definition does not resolve local variables, and for a method or field it
   offers every declaration of that name: the receiver's type is not consulted.
 - Completion after `.` offers all fields and methods of the file, its imports and the
-  prelude, for the same reason. It also offers names another file keeps private; the
+  built-in declarations, for the same reason. It also offers names another file keeps private; the
   checker then says so.
 - Every open file is checked as if it were the main file of a program. Its package is
   the nearest directory above it with an `hkl.toml`, as in the compiler. Without any
@@ -78,7 +78,7 @@ Limits, so nothing surprises:
 - `analysis.rs` is the only file that calls the compiler's parser, resolver, type
   checker, borrow checker and code generator. If their API changes, this is the place
   to adapt. It puts a program together the way `load` in the compiler's driver does
-  (the document, the prelude, the modules it imports, then linking), with the one
+  (the document, the built-in declarations, the modules it imports, then linking), with the one
   difference that open files come from the editor. The driver keeps that function and
   its table of standard-library sources private, so the steps are repeated here and
   `build.rs` collects the sources from `std/`. It runs each check on its own thread with a large stack, catches panics and gives up

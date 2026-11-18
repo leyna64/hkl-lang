@@ -1,6 +1,9 @@
 // Generics, interfaces with bounds, lifetimes and automatic implementations.
 
-// `Ordered` comes from the prelude, which also gives the number types their order.
+// `Ordered` is built into the language, which also gives the number types their order.
+
+import std::list;
+import std::string;
 
 public type Pair<A, B> {
     A first;

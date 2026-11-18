@@ -3,9 +3,16 @@
 
 use hklc::driver;
 
+/// The program with the imports nearly every test needs, added after it so that
+/// positions in the program stay the same.
+fn with_std(source: &str) -> String {
+    format!("{source}
+import std::io; import std::list; import std::string;")
+}
+
 /// The messages of all errors in a program.
 fn errors(source: &str) -> Vec<String> {
-    let full = driver::with_prelude(source);
+    let full = with_std(source);
     match driver::check(&full) {
         Ok(_) => Vec::new(),
         Err(diags) => diags.into_iter().filter(|d| !d.is_warning).map(|d| d.msg).collect(),

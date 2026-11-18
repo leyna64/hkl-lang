@@ -39,7 +39,7 @@ pub fn resolve_modes(module: &Module) -> (Vec<Diag>, HashMap<Span, Mode>) {
         file_starts: &module.file_starts,
         imports: &module.file_imports,
         file_names: &module.file_names,
-        prelude_file: module.prelude_file,
+        builtin_file: module.builtin_file,
         current_file: 0,
         homes: HashMap::new(),
     };
@@ -108,11 +108,22 @@ struct Resolver<'a> {
     /// For each file, the files it imports.
     imports: &'a [Vec<FileImport>],
     file_names: &'a [String],
-    prelude_file: Option<usize>,
+    builtin_file: Option<usize>,
     /// The file of the declaration being checked.
     current_file: usize,
     /// For every module-level name: the file it is declared in and whether it is `public`.
     homes: HashMap<&'a str, (usize, bool)>,
+}
+
+/// For a name of the standard library that is used without its import: what to add.
+fn std_hint(name: &str) -> &'static str {
+    match name {
+        "List" => ": add `import std::list;`",
+        "String" => ": add `import std::string;`",
+        "Map" => ": add `import std::map;`",
+        "print" | "println" | "print_int" | "print_float" | "print_char" | "eprint" | "eprintln" | "read_line" => ": add `import std::io;`",
+        _ => "",
+    }
 }
 
 fn is_upper(name: &str) -> bool {
@@ -181,9 +192,7 @@ impl<'a> Resolver<'a> {
                 self.homes.entry(name).or_insert(home);
             }
         }
-        let builtins: [(&str, usize, Option<&'static [&'static str]>); 6] = [
-            ("String", 0, None),
-            ("List", 1, None),
+        let builtins: [(&str, usize, Option<&'static [&'static str]>); 4] = [
             ("Error", 0, None),
             ("Drop", 0, Some(&["drop"])),
             ("Deepcopy", 0, Some(&["deepcopy"])),
@@ -224,7 +233,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn declare_type(&mut self, name: &'a str, def: TypeDef<'a>, span: Span) {
-        // A declaration may replace a built-in stand-in, as the prelude does for `Error`.
+        // A declaration may replace a built-in stand-in, as the built-in file does for `Error`.
         if matches!(self.types.insert(name, def), Some(old) if !matches!(old, TypeDef::Builtin { .. })) {
             self.err(format!("the type name `{name}` is already used"), span);
         }
@@ -251,7 +260,7 @@ impl<'a> Resolver<'a> {
         if !public {
             return Some(format!("`{shown}` is private to its file: declare it `public` to use it here"));
         }
-        if Some(file) == self.prelude_file {
+        if Some(file) == self.builtin_file {
             return None;
         }
         let Some(imports) = self.imports.get(self.current_file) else { return None };
@@ -505,7 +514,7 @@ impl<'a> Resolver<'a> {
             if PrimTy::from_word(&name).is_some() {
                 return Some(Found::Opaque);
             }
-            self.err(format!("cannot find the type `{name}`"), span);
+            self.err(format!("cannot find the type `{name}`{}", std_hint(&name)), span);
             return None;
         };
         if let Some(msg) = self.out_of_reach(&name) {
@@ -1059,7 +1068,7 @@ impl<'a> Resolver<'a> {
                     None
                 }
                 None => {
-                    self.err(format!("cannot find `{first}`"), span);
+                    self.err(format!("cannot find `{first}`{}", std_hint(first)), span);
                     None
                 }
             };
@@ -1087,7 +1096,7 @@ impl<'a> Resolver<'a> {
             return None;
         }
         if def.is_none() && PrimTy::from_word(&type_name).is_none() {
-            self.err(format!("cannot find the type `{type_name}`"), span);
+            self.err(format!("cannot find the type `{type_name}`{}", std_hint(&type_name)), span);
             return None;
         }
         if segments.len() != 2 {

@@ -85,16 +85,16 @@ pub struct Scan {
     pub decls: Vec<Decl>,
 }
 
-/// The declarations of the prelude, which every program sees.
-pub fn prelude() -> &'static Scan {
-    static PRELUDE: OnceLock<Scan> = OnceLock::new();
-    PRELUDE.get_or_init(|| scan_with(driver::PRELUDE, None, &[]))
+/// The declarations of the built-in declarations, which every program sees.
+pub fn builtin() -> &'static Scan {
+    static BUILTIN: OnceLock<Scan> = OnceLock::new();
+    BUILTIN.get_or_init(|| scan_with(driver::BUILTIN, None, &[]))
 }
 
 /// Scans a document. `imported` are the scans of the files it imports: their
 /// declarations are known in the document too.
 pub fn scan(src: &str, imported: &[&Scan]) -> Scan {
-    scan_with(src, Some(prelude()), imported)
+    scan_with(src, Some(builtin()), imported)
 }
 
 /// Tokens of the whole text, skipping what the lexer rejects: after an error, lexing
@@ -367,8 +367,8 @@ impl Scanner<'_> {
         }
     }
 
-    fn classify(&self, prelude: Option<&Scan>, imported: &[&Scan]) -> Vec<Highlight> {
-        // The kind of every type name, the prelude's first so the file can shadow it.
+    fn classify(&self, builtin: Option<&Scan>, imported: &[&Scan]) -> Vec<Highlight> {
+        // The kind of every type name, the built-in ones first so the file can shadow it.
         let mut type_kinds: HashMap<&str, (Kind, u32)> = HashMap::new();
         for name in ["Drop", "Deepcopy", "From"] {
             type_kinds.insert(name, (Kind::Interface, MOD_DEFAULT_LIBRARY));
@@ -378,7 +378,7 @@ impl Scanner<'_> {
         }
         type_kinds.insert("Self", (Kind::Type, MOD_DEFAULT_LIBRARY));
         let mut library_fns: HashSet<&str> = HashSet::new();
-        for decl in prelude.map_or(&[][..], |p| &p.decls) {
+        for decl in builtin.map_or(&[][..], |p| &p.decls) {
             match decl.kind {
                 Kind::Struct | Kind::Enum | Kind::Interface => {
                     type_kinds.insert(&decl.name, (decl.kind, MOD_DEFAULT_LIBRARY));
@@ -507,7 +507,7 @@ impl Scanner<'_> {
     }
 }
 
-fn scan_with(src: &str, prelude: Option<&Scan>, imported: &[&Scan]) -> Scan {
+fn scan_with(src: &str, builtin: Option<&Scan>, imported: &[&Scan]) -> Scan {
     let tokens = lex_resilient(src);
     let mut scanner = Scanner {
         tokens: &tokens,
@@ -517,7 +517,7 @@ fn scan_with(src: &str, prelude: Option<&Scan>, imported: &[&Scan]) -> Scan {
         decl_at: HashMap::new(),
     };
     scanner.collect();
-    let highlights = scanner.classify(prelude, imported);
+    let highlights = scanner.classify(builtin, imported);
     let decls = scanner.decls;
     Scan { tokens, highlights, decls }
 }
@@ -702,7 +702,7 @@ int main() {
         assert_eq!(kind("compute(3)"), (Kind::Function, 0));
         assert_eq!(kind("point ="), (Kind::Variable, MOD_DECLARATION));
         assert_eq!(kind("Vec2(1.0"), (Kind::Struct, 0));
-        assert_eq!(kind("println"), (Kind::Function, MOD_DEFAULT_LIBRARY));
+        assert_eq!(kind("println"), (Kind::Function, 0));
         assert_eq!(kind("helper"), (Kind::Function, 0));
         assert_eq!(kind("x;\n    return 0"), (Kind::Property, 0));
     }
@@ -791,13 +791,13 @@ int main() {
     }
 
     #[test]
-    fn the_prelude_is_scanned() {
-        let prelude = prelude();
-        let has = |name: &str, kind: Kind| prelude.decls.iter().any(|d| d.name == name && d.kind == kind);
-        assert!(has("println", Kind::Function));
-        assert!(has("List", Kind::Struct));
+    fn the_built_in_declarations_are_scanned() {
+        let builtin = builtin();
+        let has = |name: &str, kind: Kind| builtin.decls.iter().any(|d| d.name == name && d.kind == kind);
+        assert!(has("panic", Kind::Function));
+        assert!(has("Ordered", Kind::Interface));
         assert!(has("Error", Kind::Enum));
         assert!(has("NotFound", Kind::EnumMember));
-        assert!(has("push", Kind::Method));
+        assert!(has("len", Kind::Method));
     }
 }

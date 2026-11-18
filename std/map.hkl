@@ -1,5 +1,8 @@
 // `std::map`: a map from keys to values.
 
+import std::list;
+import std::string;
+
 extern "C" {
     uint64 hkl_hash_str(ref str text);
     uint64 hkl_hash_int(copy int value);

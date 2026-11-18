@@ -4,6 +4,9 @@
 //   hklc build examples/std/wordcount.hkl -o wordcount.exe
 //   wordcount.exe some_file.txt
 
+import std::io;
+import std::list;
+import std::string;
 import std::env;
 import std::fs;
 import std::map;

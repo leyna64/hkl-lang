@@ -6,6 +6,13 @@ use std::process::Command;
 
 use hklc::driver;
 
+/// The program with the imports nearly every test needs, added after it so that
+/// positions in the program stay the same.
+fn with_std(source: &str) -> String {
+    format!("{source}
+import std::io; import std::list; import std::string;")
+}
+
 fn clang_available() -> bool {
     Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success())
 }
@@ -16,7 +23,7 @@ fn run(name: &str, source: &str) -> Option<(String, i32)> {
         eprintln!("clang not found: skipping {name}");
         return None;
     }
-    let full = driver::with_prelude(source);
+    let full = with_std(source);
     let checked = driver::check(&full).unwrap_or_else(|diags| {
         let rendered: Vec<String> = diags.iter().map(|d| d.render(name, &full)).collect();
         panic!("{}", rendered.join("\n\n"));
@@ -286,7 +293,7 @@ fn deep_copy_and_pointers() {
 #[test]
 fn unsupported_features_are_reported() {
     let rejects = |source: &str, text: &str| {
-        let full = driver::with_prelude(source);
+        let full = with_std(source);
         let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
         let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
@@ -416,7 +423,7 @@ fn generic_types_with_destructors_and_interface_bodies() {
 #[test]
 fn a_generic_argument_that_cannot_be_worked_out_is_reported() {
     let source = "enum Maybe<T> { T Just, Nothing } void take<T>(ref Maybe<T> m) { } void main() { take(Maybe::Nothing); }";
-    let full = driver::with_prelude(source);
+    let full = with_std(source);
     let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
     let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
     assert!(diags.iter().any(|d| d.msg.contains("write")), "{diags:#?}");
@@ -691,7 +698,7 @@ fn dynamic_parameters_get_one_copy_per_variant() {
     assert_eq!(text, "12\n12\n0\n3\n24\n1\n2\n1212\n12\n");
 
     // One copy per variant, and no general copy.
-    let full = driver::with_prelude(&source);
+    let full = with_std(&source);
     let c = driver::emit_c(&driver::check(&full).unwrap()).unwrap();
     for name in ["hkl_f_area__v_Circle(", "hkl_f_area__v_Rect(", "hkl_f_area__v_Empty(", "hkl_f_both__v_Empty__v_Circle("] {
         assert!(c.contains(name), "missing {name}");
@@ -766,11 +773,11 @@ fn temporaries_are_released_with_their_statement() {
 #[test]
 fn the_leak_check_catches_a_leak() {
     // Raw memory that is never given back. Safe hkl code cannot do this.
-    let leaky = "int main() { unsafe { ptr<uint8> lost = hkl_mem_alloc(8); } println(\"done\"); return 0; }";
+    let leaky = "extern \"C\" { ptr<uint8> hkl_mem_alloc(copy int size); void hkl_mem_free(copy ptr<uint8> data); } int main() { unsafe { ptr<uint8> lost = hkl_mem_alloc(8); } println(\"done\"); return 0; }";
     let Some((text, code)) = run("leak", leaky) else { return };
     assert_eq!(text, "done\n");
     assert_eq!(code, 102);
-    let tidy = "int main() { unsafe { ptr<uint8> kept = hkl_mem_alloc(8); hkl_mem_free(copy kept); } println(\"done\"); return 0; }";
+    let tidy = "extern \"C\" { ptr<uint8> hkl_mem_alloc(copy int size); void hkl_mem_free(copy ptr<uint8> data); } int main() { unsafe { ptr<uint8> kept = hkl_mem_alloc(8); hkl_mem_free(copy kept); } println(\"done\"); return 0; }";
     let Some((_, code)) = run("no_leak", tidy) else { return };
     assert_eq!(code, 0);
 }
@@ -818,7 +825,7 @@ fn a_part_of_a_temporary_with_its_own_destructor_stays() {
     let source = "type Guard { String label; } extend Guard with Drop { void drop(borrow self) { } }
         Guard guard() { return new Guard(new String(\"g\")); }
         int main() { String label = guard().label; return 0; }";
-    let full = driver::with_prelude(source);
+    let full = with_std(source);
     let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
     let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
     assert!(diags.iter().any(|d| d.msg.contains("has its own `drop`")), "{diags:#?}");
@@ -851,7 +858,7 @@ fn module_level_variables() {
     // Released when the program ends, the one declared last first.
     assert_eq!(text, "21\n42\nhello\nglobal\n2\n3\n-2\n-1\n");
 
-    let full = driver::with_prelude(&format!("{SHOW} type Res {{ int id; }} extend Res with Drop {{ void drop(borrow self) {{ }} }} Res kept = new Res(1); void take(move Res r) {{ }} int main() {{ take(move kept); return 0; }}"));
+    let full = with_std(&format!("{SHOW} type Res {{ int id; }} extend Res with Drop {{ void drop(borrow self) {{ }} }} Res kept = new Res(1); void take(move Res r) {{ }} int main() {{ take(move kept); return 0; }}"));
     let diags = driver::check(&full).err().expect("expected an error");
     assert!(diags.iter().any(|d| d.msg.contains("the module-level variable `kept` cannot be moved")), "{diags:#?}");
 }
@@ -922,7 +929,7 @@ fn function_values() {
 #[test]
 fn function_values_are_checked() {
     let fails = |source: &str, text: &str| {
-        let full = driver::with_prelude(source);
+        let full = with_std(source);
         let diags = driver::check(&full).err().expect("expected an error");
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
     };
@@ -1008,7 +1015,7 @@ fn nested_patterns() {
 #[test]
 fn nested_patterns_are_checked() {
     let fails = |source: &str, text: &str| {
-        let full = driver::with_prelude(source);
+        let full = with_std(source);
         let diags = driver::check(&full).err().expect("expected an error");
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
     };
@@ -1020,7 +1027,7 @@ fn nested_patterns_are_checked() {
     );
     // All the parts together can still take the whole case.
     let passes = |source: &str| {
-        let full = driver::with_prelude(source);
+        let full = with_std(source);
         if let Err(diags) = driver::check(&full) {
             panic!("{diags:#?}");
         }
@@ -1140,12 +1147,12 @@ fn closures() {
 #[test]
 fn closures_are_checked() {
     let fails = |source: &str, text: &str| {
-        let full = driver::with_prelude(source);
+        let full = with_std(source);
         let diags = driver::check(&full).err().expect("expected an error");
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
     };
     let passes = |source: &str| {
-        let full = driver::with_prelude(source);
+        let full = with_std(source);
         if let Err(diags) = driver::check(&full) {
             let errors: Vec<_> = diags.into_iter().filter(|d| !d.is_warning).collect();
             assert!(errors.is_empty(), "{errors:#?}");

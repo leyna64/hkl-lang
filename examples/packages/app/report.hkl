@@ -1,5 +1,7 @@
 // A module of the `app` package.
 
+import std::io;
+
 public void show(ref str label, copy int value) {
     print(ref label);
     print(": ");
