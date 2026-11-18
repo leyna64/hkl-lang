@@ -2,7 +2,7 @@
   "name": "hkl-vscode",
   "displayName": "hkl",
   "description": "hkl language support: syntax highlighting, live type checking through the hkl language server, and build, run and debug",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "hkl",
   "private": true,
   "license": "UNLICENSED",
