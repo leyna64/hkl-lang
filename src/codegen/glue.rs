@@ -470,6 +470,13 @@ impl<'a> Gen<'a> {
                 let failed = self.def(format!("xor i1 {ok}, true"));
                 self.when(&failed, |g| part(g, Self::error_index(value)));
             }
+            // Two `heap<T>` are equal when what they hold is.
+            Ty::Heap(inner) if self.object_of(&ty).is_none() && !matches!(**inner, Ty::Function(..)) => {
+                let p = self.p();
+                let (x, y) = (self.load(p, a), self.load(p, b));
+                let same = self.eq_at(&x, &y, inner, span);
+                need(self, &same);
+            }
             other => self.unsupported(&format!("comparing two `{other}` values"), span),
         }
         self.ret("i1 true");

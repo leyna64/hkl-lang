@@ -1881,3 +1881,50 @@ alpha
     let diags = driver::check(&full).err().expect("expected an error");
     assert!(diags.iter().any(|d| d.msg.contains("is gone when the function returns")), "{diags:#?}");
 }
+
+#[test]
+fn heap_values_are_compared_by_what_they_hold() {
+    let source = r#"enum Ty { int Prim, (String, List<Ty>) Named, heap<Ty> Ref, heap<Ty> Failable, (heap<Ty>, uint64) Array, Unknown }
+extend Ty with Deepcopy auto;
+
+ref Ty strip(ref Ty ty) {
+    switch by ty {
+        Ty::Ref inner => { return strip(ref inner); }
+        default => {}
+    }
+    return ty;
+}
+
+bool both(ref Ty a, ref Ty b) {
+    switch by a {
+        Ty::Named (n, xs) => {
+            switch by b {
+                Ty::Named (m, ys) => { return n == m && (ref xs).len() == (ref ys).len(); }
+                default => {}
+            }
+        }
+        default => {}
+    }
+    return false;
+}
+
+int main() {
+    mut List<Ty> args = new List<Ty>();
+    (borrow args).push(Ty::Prim(1));
+    Ty list = Ty::Named(new String("List"), move args);
+    Ty wrapped = Ty::Ref(heap Ty::Ref(heap deep list));
+    Ty again = deep wrapped;
+    bool same = wrapped == again;
+    bool inner_same = strip(ref wrapped) == list;
+    bool differs = list == Ty::Unknown;
+    Ty arr = Ty::Array(heap Ty::Failable(heap Ty::Prim(2)), 3);
+    Ty arr2 = Ty::Array(heap Ty::Failable(heap Ty::Prim(2)), 4);
+    println(ref format "{same} {inner_same} {differs} {arr == arr2} {arr == deep arr} {both(ref list, strip(ref again))}");
+    return 0;
+}
+"#;
+    let Some((text, code)) = run("heap_equal", source) else { return };
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "true true false false true true
+");
+}

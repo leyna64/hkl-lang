@@ -790,7 +790,8 @@ These were not discussed; they are the parser's current behaviour and open to ch
   `bool` with both cases) it needs `default`.
 - `if` and `switch by` branches may have different types when the value is not used.
 - A `type` or `enum` may not contain itself except behind `heap<T>`, `ptr<T>` or a list.
-- `==` and `!=` work on any two values of the same type.
+- `==` and `!=` work on any two values of the same type. Two `heap<T>` are equal when
+  what they hold is.
 
 Not checked yet: methods of `String`, `List`, `str` and slices. Their results have an
 unknown type, which fits everywhere.
