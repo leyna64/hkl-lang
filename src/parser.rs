@@ -30,7 +30,7 @@ pub fn parse_all_at(src: &str, base: usize) -> (Module, Vec<Diag>) {
         Ok(toks) => toks,
         Err(diag) => return (module(Vec::new()), vec![diag]),
     };
-    let mut parser = Parser { toks, pos: 0, no_init: false, diags: Vec::new() };
+    let mut parser = Parser { toks, pos: 0, no_init: false, diags: Vec::new(), in_parts: false };
     let mut items = Vec::new();
     while *parser.peek() != Tok::Eof {
         let before = parser.pos;
@@ -61,6 +61,9 @@ struct Parser {
     no_init: bool,
     /// Errors found so far in statements; parsing went on after each.
     diags: Vec<Diag>,
+    /// True inside what a variant or a case carries. There `some`, `ok` and `error`
+    /// are plain names unless a pattern follows them.
+    in_parts: bool,
 }
 
 impl Parser {
@@ -1241,6 +1244,22 @@ impl Parser {
         Ok(Arm { pattern, body, span: start.to(self.prev_span()) })
     }
 
+    /// Whether a pattern starts at the cursor. Decides whether `Shape::Circle` or `some`
+    /// is followed by a pattern for what it carries.
+    fn at_pattern(&self) -> bool {
+        matches!(
+            self.peek(),
+            Tok::Ident(_)
+                | Tok::TypeIdent(_)
+                | Tok::Int(_)
+                | Tok::Float(_)
+                | Tok::Str(_)
+                | Tok::Char(_)
+                | Tok::Minus
+                | Tok::Kw(Kw::True | Kw::False | Kw::NoneValue)
+        )
+    }
+
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.span();
         let kind = match self.peek() {
@@ -1254,11 +1273,14 @@ impl Parser {
             }
             Tok::Kw(Kw::NoneValue) => {
                 self.bump();
-                PatternKind::Outcome { case: Outcome::None, binding: None }
+                PatternKind::Outcome { case: Outcome::None, inner: None }
             }
-            // `some`, `ok` and `error` are ordinary names everywhere else.
+            // `some`, `ok` and `error` are ordinary names everywhere else, and here too
+            // when nothing follows them that they could carry.
             Tok::Ident(word)
-                if matches!(word.as_str(), "some" | "ok" | "error") && *self.peek_at(1) != Tok::ColonColon =>
+                if matches!(word.as_str(), "some" | "ok" | "error")
+                    && *self.peek_at(1) != Tok::ColonColon
+                    && (self.pos == 0 || !self.in_parts || self.next_is_pattern()) =>
             {
                 let case = match word.as_str() {
                     "some" => Outcome::Some,
@@ -1266,25 +1288,47 @@ impl Parser {
                     _ => Outcome::Error,
                 };
                 self.bump();
-                let binding = match self.peek() {
-                    Tok::Ident(_) => Some(self.ident("a name for the value")?),
-                    _ => None,
-                };
-                PatternKind::Outcome { case, binding }
+                let inner = if self.at_pattern() { Some(Box::new(self.sub_pattern()?)) } else { None };
+                PatternKind::Outcome { case, inner }
             }
+            Tok::Ident(_) if *self.peek_at(1) != Tok::ColonColon => PatternKind::Binding(self.ident("a name for the value")?),
             Tok::TypeIdent(_) | Tok::Ident(_) => {
                 let path = self.type_path()?;
-                let bindings = if self.eat(Tok::LParen) {
-                    self.comma_list(Tok::RParen, |p| p.ident("a name for the value"))?
-                } else if matches!(self.peek(), Tok::Ident(_)) {
-                    vec![self.ident("a name for the value")?]
+                // What the variant carries: several patterns in parentheses, or one without.
+                let parts = if self.eat(Tok::LParen) {
+                    self.comma_list(Tok::RParen, |p| p.sub_pattern())?
+                } else if self.at_pattern() {
+                    vec![self.sub_pattern()?]
                 } else {
                     Vec::new()
                 };
-                PatternKind::Variant { path, bindings }
+                PatternKind::Variant { path, parts }
             }
-            _ => return self.expected("a pattern: an enum variant, a literal or `default`"),
+            _ => return self.expected("a pattern: an enum variant, a literal, a name or `default`"),
         };
         Ok(Pattern { kind, span: start.to(self.prev_span()) })
+    }
+
+    /// A pattern for something a variant or a case carries.
+    fn sub_pattern(&mut self) -> PResult<Pattern> {
+        let outer = std::mem::replace(&mut self.in_parts, true);
+        let pattern = self.pattern();
+        self.in_parts = outer;
+        pattern
+    }
+
+    /// Whether the token after the cursor starts a pattern.
+    fn next_is_pattern(&self) -> bool {
+        matches!(
+            self.peek_at(1),
+            Tok::Ident(_)
+                | Tok::TypeIdent(_)
+                | Tok::Int(_)
+                | Tok::Float(_)
+                | Tok::Str(_)
+                | Tok::Char(_)
+                | Tok::Minus
+                | Tok::Kw(Kw::True | Kw::False | Kw::NoneValue)
+        )
     }
 }

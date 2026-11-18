@@ -166,6 +166,16 @@ struct Checker<'a> {
     discard: bool,
 }
 
+/// The names a pattern gives to parts of the value it matches.
+fn pattern_names<'p>(pattern: &'p Pattern, out: &mut Vec<&'p String>) {
+    match &pattern.kind {
+        PatternKind::Binding(name) if name != "_" => out.push(name),
+        PatternKind::Variant { parts, .. } => parts.iter().for_each(|part| pattern_names(part, out)),
+        PatternKind::Outcome { inner: Some(inner), .. } => pattern_names(inner, out),
+        _ => {}
+    }
+}
+
 fn peel(expr: &Expr) -> &Expr {
     match &expr.kind {
         ExprKind::Mode { expr, .. } => peel(expr),
@@ -1091,11 +1101,8 @@ impl<'a> Checker<'a> {
             self.restore(&before);
             self.diverged = false;
             self.open_scope();
-            let names: Vec<&String> = match &arm.pattern.kind {
-                PatternKind::Variant { bindings, .. } => bindings.iter().collect(),
-                PatternKind::Outcome { binding, .. } => binding.iter().collect(),
-                PatternKind::Literal(_) | PatternKind::Default => Vec::new(),
-            };
+            let mut names = Vec::new();
+            pattern_names(&arm.pattern, &mut names);
             for name in names {
                 let id = self.declare(name, State::Set, Kind::Value, views.clone());
                 self.vars[id].view = true;

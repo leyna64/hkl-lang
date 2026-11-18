@@ -1088,26 +1088,27 @@ impl<'a> Resolver<'a> {
     fn pattern(&mut self, pattern: &'a Pattern) {
         match &pattern.kind {
             PatternKind::Default => {}
-            PatternKind::Outcome { binding, .. } => {
-                if let Some(name) = binding {
-                    self.declare_local(name, pattern.span);
+            PatternKind::Binding(name) => self.declare_local(name, pattern.span),
+            PatternKind::Outcome { inner, .. } => {
+                if let Some(inner) = inner {
+                    self.pattern(inner);
                 }
             }
             PatternKind::Literal(literal) => self.expr(literal),
-            PatternKind::Variant { path, bindings } => {
+            PatternKind::Variant { path, parts } => {
                 self.in_pattern = true;
                 let found = self.lookup(path, pattern.span);
                 self.in_pattern = false;
                 match found {
                     Some(Found::Variant(variant)) => {
-                        // Leaving the names out ignores the payload.
-                        if !bindings.is_empty() && bindings.len() != variant.payload.len() {
+                        // Leaving the parts out ignores what the variant carries.
+                        if !parts.is_empty() && parts.len() != variant.payload.len() {
                             self.err(
                                 format!(
                                     "`{}` carries {}, but {} were named",
                                     path.segments.join("::"),
                                     plural(variant.payload.len(), "value"),
-                                    bindings.len()
+                                    parts.len()
                                 ),
                                 pattern.span,
                             );
@@ -1116,8 +1117,8 @@ impl<'a> Resolver<'a> {
                     Some(Found::Opaque) | None => {}
                     Some(_) => self.err("a pattern must name an enum variant, like `Shape::Circle`", pattern.span),
                 }
-                for name in bindings {
-                    self.declare_local(name, pattern.span);
+                for part in parts {
+                    self.pattern(part);
                 }
             }
         }

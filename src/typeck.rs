@@ -2365,20 +2365,20 @@ impl<'a> Checker<'a> {
 
     // ----- switch -----
 
-    fn switch(&mut self, subject: &'a Expr, arms: &'a [Arm], span: Span) -> Ty {
-        let subject_ty = self.infer(subject);
-        let subject_ty = strip(&subject_ty).clone();
-
-        // The enum being switched over, its generic arguments, and the variants that can occur.
-        let cases: Option<(&'a EnumDecl, Vec<Ty>, Vec<&'a str>)> = match &subject_ty {
-            Ty::Named(name, args) => self.enums.get(name.as_str()).copied().map(|decl| {
-                (decl, args.clone(), decl.variants.iter().map(|v| v.name.as_str()).collect())
-            }),
+    /// The enum that a value of this type is, its generic arguments, and the variants
+    /// the value can hold.
+    fn enum_of(&self, ty: &Ty) -> Option<(&'a EnumDecl, Vec<Ty>, Vec<&'a str>)> {
+        match ty {
+            Ty::Named(name, args) => self
+                .enums
+                .get(name.as_str())
+                .copied()
+                .map(|decl| (decl, args.clone(), decl.variants.iter().map(|v| v.name.as_str()).collect())),
             Ty::Variant(name, variant) => self.enums.get(name.as_str()).copied().map(|decl| {
                 let only = decl.variants.iter().filter(|v| v.name == *variant).map(|v| v.name.as_str()).collect();
                 (decl, Vec::new(), only)
             }),
-            Ty::Dynamic(options) => key_of(&subject_ty).and_then(|key| self.enums.get(key.as_str()).copied()).map(|decl| {
+            Ty::Dynamic(options) => key_of(ty).and_then(|key| self.enums.get(key.as_str()).copied()).map(|decl| {
                 let whole = options.iter().any(|o| matches!(o, Ty::Named(..)));
                 let listed = decl
                     .variants
@@ -2389,166 +2389,311 @@ impl<'a> Checker<'a> {
                 (decl, Vec::new(), listed)
             }),
             _ => None,
+        }
+    }
+
+    /// Checks a pattern against the type of the value it is matched with, and declares
+    /// the names it gives to the parts of that value.
+    fn pattern(&mut self, pattern: &'a Pattern, expected: &Ty) {
+        // A value behind a `heap<T>` is matched as the `T` it holds.
+        let value = match strip(expected) {
+            Ty::Heap(inner) => strip(inner).clone(),
+            other => other.clone(),
         };
+        match &pattern.kind {
+            PatternKind::Default => {}
+            PatternKind::Binding(name) => {
+                if name != "_" {
+                    self.declare(name, strip(expected).clone(), false);
+                }
+            }
+            PatternKind::Literal(literal) => {
+                let literal_ty = self.infer(literal);
+                if self.enum_of(&value).is_some() {
+                    self.err(format!("expected a variant of `{value}`, like `{value}::Name`"), pattern.span);
+                } else {
+                    self.coerce(&value, &literal_ty, pattern.span);
+                }
+            }
+            PatternKind::Variant { path, parts } => {
+                let enum_name = self.type_name(&path.segments[0]);
+                let variant_name = path.segments.get(1).map_or("", |s| s.as_str());
+                let found = self.enum_of(&value);
+                match &found {
+                    Some((decl, ..)) if decl.name != enum_name => self.err(
+                        format!("this is a variant of `{enum_name}`, but the value is a `{}`", decl.name),
+                        pattern.span,
+                    ),
+                    None if value != Ty::Unknown => {
+                        self.err(format!("a `{value}` is not an enum, so it has no variants to match"), pattern.span)
+                    }
+                    _ => {}
+                }
+                // The parts are matched with what the variant carries.
+                let args = found.map(|(_, args, _)| args).unwrap_or_default();
+                let Some(decl) = self.enums.get(enum_name.as_str()).copied() else { return };
+                let Some(variant) = decl.variants.iter().find(|v| v.name == variant_name) else { return };
+                let tparams = type_param_names(&decl.generics);
+                let map: HashMap<String, Ty> = if args.len() == tparams.len() {
+                    tparams.iter().cloned().zip(args).collect()
+                } else {
+                    tparams.iter().map(|t| (t.clone(), Ty::Unknown)).collect()
+                };
+                if parts.len() == variant.payload.len() {
+                    for (part, payload) in parts.iter().zip(&variant.payload) {
+                        let ty = subst(&self.lower(payload, &tparams, None), &map);
+                        self.pattern(part, &ty);
+                    }
+                }
+            }
+            PatternKind::Outcome { case, inner } => {
+                // The type of the value this case carries, if it carries one.
+                let carried = match (&value, case) {
+                    (Ty::Failable(held), Outcome::Some) => Some((**held).clone()),
+                    (Ty::Failable(_), Outcome::None) => None,
+                    (Ty::Errorable(held, _), Outcome::Ok) => Some((**held).clone()),
+                    (Ty::Errorable(_, error), Outcome::Error) => Some((**error).clone()),
+                    (Ty::Unknown, _) => Some(Ty::Unknown),
+                    (Ty::Failable(_), _) => {
+                        self.err(format!("a `{value}` is matched with `some` and `none`"), pattern.span);
+                        Some(Ty::Unknown)
+                    }
+                    (Ty::Errorable(..), _) => {
+                        self.err(format!("a `{value}` is matched with `ok` and `error`"), pattern.span);
+                        Some(Ty::Unknown)
+                    }
+                    _ => {
+                        self.err(
+                            format!("`{}` matches a `T?` or `T!`, but the value is a `{value}`", case.word()),
+                            pattern.span,
+                        );
+                        Some(Ty::Unknown)
+                    }
+                };
+                match (inner, carried) {
+                    (Some(inner), Some(ty)) if ty != void() => self.pattern(inner, &ty),
+                    (Some(_), _) => {
+                        self.err(format!("`{}` carries no value here, so there is nothing to match", case.word()), pattern.span)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn switch(&mut self, subject: &'a Expr, arms: &'a [Arm], span: Span) -> Ty {
+        let subject_ty = self.infer(subject);
+        let subject_ty = strip(&subject_ty).clone();
+        let value = match &subject_ty {
+            Ty::Heap(inner) => strip(inner).clone(),
+            other => other.clone(),
+        };
+        let cases = self.enum_of(&value);
 
         let mut covered: Vec<&str> = Vec::new();
         let mut outcomes: Vec<Outcome> = Vec::new();
         let mut has_default = false;
-        let mut bools = (false, false);
         let mut result = Ty::Never;
 
         for arm in arms {
             self.scopes.push(HashMap::new());
             match &arm.pattern.kind {
-                PatternKind::Default => {
+                PatternKind::Default | PatternKind::Binding(_) => {
                     if has_default {
-                        self.err("there is already a `default` arm", arm.pattern.span);
+                        self.err("there is already an arm that takes everything else", arm.pattern.span);
                     }
                     has_default = true;
                 }
-                PatternKind::Literal(literal) => {
-                    let literal_ty = self.infer(literal);
-                    if cases.is_some() {
-                        self.err(
-                            format!("expected a variant of `{subject_ty}`, like `{subject_ty}::Name`"),
-                            arm.pattern.span,
-                        );
-                    } else {
-                        self.coerce(&subject_ty, &literal_ty, arm.pattern.span);
-                    }
-                    match literal.kind {
-                        ExprKind::Bool(true) => bools.0 = true,
-                        ExprKind::Bool(false) => bools.1 = true,
-                        _ => {}
-                    }
-                }
-                PatternKind::Outcome { case, binding } => {
-                    // The type of the value this case carries, if it carries one.
-                    let carried = match (&subject_ty, case) {
-                        (Ty::Failable(inner), Outcome::Some) => Some((**inner).clone()),
-                        (Ty::Failable(_), Outcome::None) => None,
-                        (Ty::Errorable(value, _), Outcome::Ok) => Some((**value).clone()),
-                        (Ty::Errorable(_, error), Outcome::Error) => Some((**error).clone()),
-                        (Ty::Unknown, _) => Some(Ty::Unknown),
-                        (Ty::Failable(_), _) => {
-                            self.err(format!("a `{subject_ty}` is matched with `some` and `none`"), arm.pattern.span);
-                            Some(Ty::Unknown)
-                        }
-                        (Ty::Errorable(..), _) => {
-                            self.err(format!("a `{subject_ty}` is matched with `ok` and `error`"), arm.pattern.span);
-                            Some(Ty::Unknown)
-                        }
-                        _ => {
-                            self.err(
-                                format!("`{}` matches a `T?` or `T!`, but the value is a `{subject_ty}`", case.word()),
-                                arm.pattern.span,
-                            );
-                            Some(Ty::Unknown)
-                        }
-                    };
-                    if outcomes.contains(case) {
-                        self.err(format!("`{}` is already handled above", case.word()), arm.pattern.span);
-                    }
-                    outcomes.push(*case);
-                    match (binding, carried) {
-                        (Some(name), Some(ty)) if ty != void() => self.declare(name, ty, false),
-                        (Some(name), _) => self.err(
-                            format!("`{}` carries no value here, so `{name}` has nothing to name", case.word()),
-                            arm.pattern.span,
-                        ),
-                        _ => {}
-                    }
-                }
-                PatternKind::Variant { path, bindings } => {
+                PatternKind::Literal(_) => {}
+                PatternKind::Variant { path, parts } => {
                     let enum_name = self.type_name(&path.segments[0]);
                     let variant_name = path.segments.get(1).map_or("", |s| s.as_str());
-                    match &cases {
-                        Some((decl, _, possible)) if decl.name == enum_name => {
+                    if let Some((decl, _, possible)) = &cases {
+                        if decl.name == enum_name {
                             if !possible.contains(&variant_name) {
-                                self.err(
-                                    format!("the value can never be `{enum_name}::{variant_name}` here"),
-                                    arm.pattern.span,
-                                );
+                                self.err(format!("the value can never be `{enum_name}::{variant_name}` here"), arm.pattern.span);
                             } else if covered.contains(&variant_name) {
-                                self.err(
-                                    format!("`{enum_name}::{variant_name}` is already handled above"),
-                                    arm.pattern.span,
-                                );
-                            } else if let Some(v) = decl.variants.iter().find(|v| v.name == variant_name) {
-                                covered.push(&v.name);
+                                self.err(format!("`{enum_name}::{variant_name}` is already handled above"), arm.pattern.span);
+                            } else if parts.iter().all(takes_all) {
+                                if let Some(v) = decl.variants.iter().find(|v| v.name == variant_name) {
+                                    covered.push(&v.name);
+                                }
                             }
                         }
-                        Some((decl, ..)) => self.err(
-                            format!("this is a variant of `{enum_name}`, but the value is a `{}`", decl.name),
-                            arm.pattern.span,
-                        ),
-                        None if subject_ty != Ty::Unknown => self.err(
-                            format!("a `{subject_ty}` is not an enum, so it has no variants to match"),
-                            arm.pattern.span,
-                        ),
-                        None => {}
                     }
-
-                    // The names stand for the values the variant carries.
-                    let args = cases.as_ref().map_or(&[][..], |(_, args, _)| args.as_slice());
-                    if let Some(decl) = self.enums.get(enum_name.as_str()).copied() {
-                        if let Some(variant) = decl.variants.iter().find(|v| v.name == variant_name) {
-                            let tparams = type_param_names(&decl.generics);
-                            let map: HashMap<String, Ty> = if args.len() == tparams.len() {
-                                tparams.iter().cloned().zip(args.iter().cloned()).collect()
-                            } else {
-                                tparams.iter().map(|t| (t.clone(), Ty::Unknown)).collect()
-                            };
-                            for (binding, payload) in bindings.iter().zip(&variant.payload) {
-                                let ty = subst(&self.lower(payload, &tparams, None), &map);
-                                self.declare(binding, ty, false);
-                            }
-                        }
+                }
+                PatternKind::Outcome { case, inner } => {
+                    if outcomes.contains(case) {
+                        self.err(format!("`{}` is already handled above", case.word()), arm.pattern.span);
+                    } else if inner.as_ref().is_none_or(|inner| takes_all(inner)) {
+                        outcomes.push(*case);
                     }
                 }
             }
+            self.pattern(&arm.pattern, &subject_ty);
             let body = self.infer(&arm.body);
             // Arms of different types are fine as long as the value is not used.
             result = unify(&result, &body).unwrap_or_else(void);
             self.scopes.pop();
         }
 
-        let needed: &[Outcome] = match &subject_ty {
-            Ty::Failable(_) => &[Outcome::Some, Outcome::None],
-            Ty::Errorable(..) => &[Outcome::Ok, Outcome::Error],
-            _ => &[],
-        };
-        if !has_default && !needed.is_empty() {
-            let missing: Vec<String> =
-                needed.iter().filter(|case| !outcomes.contains(case)).map(|case| format!("`{}`", case.word())).collect();
-            if !missing.is_empty() {
-                self.err(
-                    format!("not every case is handled: missing {}; add it or a `default` arm", missing.join(", ")),
-                    span,
-                );
-            }
-        } else if !has_default {
-            match &cases {
-                Some((decl, _, possible)) => {
-                    let missing: Vec<String> = possible
-                        .iter()
-                        .filter(|v| !covered.contains(v))
-                        .map(|v| format!("`{}::{v}`", decl.name))
-                        .collect();
-                    if !missing.is_empty() {
-                        self.err(
-                            format!("not every case is handled: missing {}; add them or a `default` arm", missing.join(", ")),
-                            span,
-                        );
+        if has_default {
+            return result;
+        }
+        // Every case the value can be in must be taken by some arm, also where an arm
+        // looks further into what its case carries.
+        let rows: Vec<Vec<Option<&'a Pattern>>> = arms.iter().map(|arm| vec![Some(&arm.pattern)]).collect();
+        match self.cases_of(&value) {
+            Some(cases) => {
+                let mut missing = Vec::new();
+                let mut partly = false;
+                for (case, carried) in &cases {
+                    let narrowed = narrow(&rows, case, carried.len());
+                    if !self.covers(narrowed.clone(), carried.clone()) {
+                        missing.push(format!("`{}`", case.shown()));
+                        partly |= !narrowed.is_empty();
                     }
                 }
-                None if subject_ty == Ty::Unknown || bools == (true, true) => {}
-                None => self.err(
-                    format!("a `switch by` over a `{subject_ty}` cannot list every value: add a `default` arm"),
-                    span,
-                ),
+                if !missing.is_empty() {
+                    let hint = if partly { "; some arms only take part of a case" } else { "" };
+                    let them = if missing.len() == 1 { "it" } else { "them" };
+                    self.err(
+                        format!("not every case is handled: missing {}; add {them} or a `default` arm{hint}", missing.join(", ")),
+                        span,
+                    );
+                }
             }
+            None if value == Ty::Unknown => {}
+            None => self.err(
+                format!("a `switch by` over a `{value}` cannot list every value: add a `default` arm"),
+                span,
+            ),
         }
         result
+    }
+
+    /// The cases a value of this type can be in, each with the types of what it
+    /// carries. `None` for a type without a fixed list of cases, like a number.
+    fn cases_of(&self, ty: &Ty) -> Option<Vec<(Case, Vec<Ty>)>> {
+        let value = match strip(ty) {
+            Ty::Heap(inner) => strip(inner),
+            other => other,
+        };
+        match value {
+            Ty::Prim(PrimTy::Bool) => Some(vec![(Case::Bool(true), Vec::new()), (Case::Bool(false), Vec::new())]),
+            Ty::Failable(held) => Some(vec![(Case::Outcome(Outcome::Some), vec![(**held).clone()]), (Case::Outcome(Outcome::None), Vec::new())]),
+            Ty::Errorable(held, error) => {
+                let carried = if **held == void() { Vec::new() } else { vec![(**held).clone()] };
+                Some(vec![(Case::Outcome(Outcome::Ok), carried), (Case::Outcome(Outcome::Error), vec![(**error).clone()])])
+            }
+            _ => {
+                let (decl, args, possible) = self.enum_of(value)?;
+                let tparams = type_param_names(&decl.generics);
+                let map: HashMap<String, Ty> = if args.len() == tparams.len() {
+                    tparams.iter().cloned().zip(args).collect()
+                } else {
+                    tparams.iter().map(|t| (t.clone(), Ty::Unknown)).collect()
+                };
+                let cases = decl
+                    .variants
+                    .iter()
+                    .filter(|v| possible.contains(&v.name.as_str()))
+                    .map(|v| {
+                        let carried = v.payload.iter().map(|t| subst(&self.lower(t, &tparams, None), &map)).collect();
+                        (Case::Variant(decl.name.clone(), v.name.clone()), carried)
+                    })
+                    .collect();
+                Some(cases)
+            }
+        }
+    }
+
+    /// Whether the rows of patterns, taken together, match every combination of values
+    /// of the given types. Each row has one pattern per type; `None` matches anything.
+    fn covers(&self, rows: Vec<Vec<Option<&'a Pattern>>>, types: Vec<Ty>) -> bool {
+        let Some(first) = types.first() else { return !rows.is_empty() };
+        let rest = types[1..].to_vec();
+        // Only look at the cases of the first type if some row tells them apart.
+        let tells_apart = rows.iter().any(|row| row[0].is_some_and(|p| case_of(p).is_some()));
+        match self.cases_of(first).filter(|_| tells_apart) {
+            Some(cases) => cases.iter().all(|(case, carried)| {
+                let mut types = carried.clone();
+                types.extend(rest.iter().cloned());
+                self.covers(narrow(&rows, case, carried.len()), types)
+            }),
+            // What remains are the rows that take any value here.
+            None => {
+                let rows = rows.into_iter().filter(|row| row[0].is_none_or(takes_all)).map(|row| row[1..].to_vec()).collect();
+                self.covers(rows, rest)
+            }
+        }
+    }
+}
+
+/// One of the cases a value can be in.
+#[derive(PartialEq)]
+enum Case {
+    Variant(String, String),
+    Outcome(Outcome),
+    Bool(bool),
+}
+
+impl Case {
+    fn shown(&self) -> String {
+        match self {
+            Case::Variant(name, variant) => format!("{name}::{variant}"),
+            Case::Outcome(outcome) => outcome.word().to_string(),
+            Case::Bool(value) => value.to_string(),
+        }
+    }
+}
+
+/// Whether a pattern takes whatever is there.
+fn takes_all(pattern: &Pattern) -> bool {
+    matches!(pattern.kind, PatternKind::Binding(_) | PatternKind::Default)
+}
+
+/// The case a pattern asks for, with the patterns for what the case carries. `None` for
+/// a pattern that takes anything, or that asks for one value of an endless type.
+fn case_of(pattern: &Pattern) -> Option<(Case, Vec<&Pattern>)> {
+    match &pattern.kind {
+        PatternKind::Variant { path, parts } => {
+            let variant = path.segments.last().cloned().unwrap_or_default();
+            Some((Case::Variant(String::new(), variant), parts.iter().collect()))
+        }
+        PatternKind::Outcome { case, inner } => Some((Case::Outcome(*case), inner.iter().map(|p| &**p).collect())),
+        PatternKind::Literal(Expr { kind: ExprKind::Bool(value), .. }) => Some((Case::Bool(*value), Vec::new())),
+        _ => None,
+    }
+}
+
+/// The rows that can match a value in `case`, with the first pattern of each replaced
+/// by the patterns for the `arity` things the case carries.
+fn narrow<'p>(rows: &[Vec<Option<&'p Pattern>>], case: &Case, arity: usize) -> Vec<Vec<Option<&'p Pattern>>> {
+    let mut out = Vec::new();
+    for row in rows {
+        let parts: Vec<Option<&'p Pattern>> = match row[0] {
+            None => vec![None; arity],
+            Some(pattern) if takes_all(pattern) => vec![None; arity],
+            Some(pattern) => match case_of(pattern) {
+                Some((asked, parts)) if same_case(&asked, case) => {
+                    // Leaving the parts out ignores what the case carries.
+                    if parts.len() == arity { parts.into_iter().map(Some).collect() } else { vec![None; arity] }
+                }
+                _ => continue,
+            },
+        };
+        let mut narrowed = parts;
+        narrowed.extend(row[1..].iter().copied());
+        out.push(narrowed);
+    }
+    out
+}
+
+/// A pattern names its variant without the enum's internal name, so only the variant counts.
+fn same_case(asked: &Case, case: &Case) -> bool {
+    match (asked, case) {
+        (Case::Variant(_, a), Case::Variant(_, b)) => a == b,
+        _ => asked == case,
     }
 }

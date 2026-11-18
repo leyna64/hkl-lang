@@ -935,3 +935,131 @@ fn function_values_are_checked() {
     fails(&format!("{decls} int main() {{ function<int(copy int)> f = raw; return 0; }}"), "`raw` is `extern`");
     fails(&format!("{decls} int main() {{ function<int(int)> f = double; return 0; }}"), "every parameter needs a passing mode");
 }
+
+#[test]
+fn nested_patterns() {
+    let decls = format!(
+        "{SHOW}
+        type Vec2 {{ int x; int y; }}
+        enum Shape {{ int Circle, Vec2 Rect, Empty }}
+        enum Maybe<T> {{ T Just, Nothing }}
+        enum Tree {{ int Leaf, (heap<Tree>, heap<Tree>) Branch }}
+        enum Token {{ int Number, char Symbol, str Word }}
+        int describe(ref Maybe<Shape> value) {{
+            return switch by value {{
+                Maybe::Just Shape::Circle 0 => 1,
+                Maybe::Just Shape::Circle r => r * 10,
+                Maybe::Just Shape::Rect size => size.x * size.y,
+                Maybe::Just Shape::Empty => 2,
+                Maybe::Nothing => 3,
+            }};
+        }}
+        int depth(ref Tree tree) {{
+            return switch by tree {{
+                Tree::Leaf _ => 0,
+                Tree::Branch (Tree::Leaf a, Tree::Leaf b) => 1,
+                Tree::Branch (left, right) => {{
+                    int l = depth(ref left);
+                    int r = depth(ref right);
+                    if l > r {{ l + 1; }} else {{ r + 1; }};
+                }}
+            }};
+        }}
+        int kind(ref Token token) {{
+            return switch by token {{
+                Token::Number 0 => 10,
+                Token::Number n => n,
+                Token::Symbol '+' => 20,
+                Token::Symbol other => 21,
+                Token::Word \"if\" => 30,
+                Token::Word word => (ref word).len(),
+            }};
+        }}
+        int? half(copy int n) {{ if n % 2 == 1 {{ return none; }} return n / 2; }}
+        Shape! build(copy int n) {{ if n < 0 {{ return Error::InvalidArgument; }} if n == 0 {{ return Shape::Empty; }} return Shape::Circle(copy n); }}
+        int outcome(copy int n) {{
+            return switch by build(copy n) {{
+                ok Shape::Circle r => r,
+                ok Shape::Empty => 0,
+                ok other => -5,
+                error Error::InvalidArgument => -1,
+                error why => -2,
+            }};
+        }}"
+    );
+    let body = "
+        show(describe(Maybe::Just(Shape::Circle(0)))); show(describe(Maybe::Just(Shape::Circle(4))));
+        show(describe(Maybe::Just(Shape::Rect(new Vec2(3, 5))))); show(describe(Maybe::Just(Shape::Empty))); show(describe(Maybe::Nothing));
+        Tree small = Tree::Branch(heap Tree::Leaf(1), heap Tree::Leaf(2));
+        Tree big = Tree::Branch(heap Tree::Branch(heap Tree::Leaf(1), heap Tree::Leaf(2)), heap Tree::Leaf(3));
+        show(depth(Tree::Leaf(9))); show(depth(ref small)); show(depth(ref big));
+        show(kind(Token::Number(0))); show(kind(Token::Number(7))); show(kind(Token::Symbol('+'))); show(kind(Token::Symbol('-')));
+        show(kind(Token::Word(\"if\"))); show(kind(Token::Word(\"while\")));
+        show(switch by half(8) { some 4 => 100, some other => other, none => -1, });
+        show(switch by half(6) { some 4 => 100, some other => other, none => -1, });
+        show(switch by half(7) { some 4 => 100, some other => other, none => -1, });
+        show(outcome(5)); show(outcome(0)); show(outcome(-3));
+        int n = 42;
+        show(switch by n { 0 => 0, 1 => 1, rest => rest * 2, });";
+    let Some(text) = output("nested_patterns", &decls, body) else { return };
+    assert_eq!(text, "1\n40\n15\n2\n3\n0\n1\n2\n10\n7\n20\n21\n30\n5\n100\n3\n-1\n5\n0\n-1\n84\n");
+}
+
+#[test]
+fn nested_patterns_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = driver::with_prelude(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing }";
+    // An arm that looks inside what its case carries takes only part of the case.
+    fails(
+        &format!("{decls} int f(ref Maybe<Shape> m) {{ return switch by m {{ Maybe::Just Shape::Circle r => r, Maybe::Nothing => 0, }}; }}"),
+        "missing `Maybe::Just`; add it or a `default` arm; some arms only take part of a case",
+    );
+    // All the parts together can still take the whole case.
+    let passes = |source: &str| {
+        let full = driver::with_prelude(source);
+        if let Err(diags) = driver::check(&full) {
+            panic!("{diags:#?}");
+        }
+    };
+    passes(&format!("{decls} int f(ref Maybe<Shape> m) {{ return switch by m {{ Maybe::Just Shape::Circle r => r, Maybe::Just Shape::Flag b => 1, Maybe::Just Shape::Empty => 2, Maybe::Nothing => 0, }}; }}"));
+    passes(&format!("{decls} int f(ref Maybe<bool> m) {{ return switch by m {{ Maybe::Just true => 1, Maybe::Just false => 2, Maybe::Nothing => 0, }}; }}"));
+    passes(&format!("{decls} int f(ref Maybe<Maybe<bool>> m) {{ return switch by m {{ Maybe::Just Maybe::Just flag => 1, Maybe::Just Maybe::Nothing => 2, Maybe::Nothing => 0, }}; }}"));
+    passes(&format!("{decls} int f(copy (bool?) m) {{ return switch by m {{ some true => 1, some false => 2, none => 0, }}; }}"));
+    fails(
+        &format!("{decls} int f(ref Maybe<Maybe<bool>> m) {{ return switch by m {{ Maybe::Just Maybe::Just true => 1, Maybe::Just Maybe::Nothing => 2, Maybe::Nothing => 0, }}; }}"),
+        "missing `Maybe::Just`",
+    );
+    fails(
+        &format!("{decls} int f(ref Maybe<int> m) {{ return switch by m {{ Maybe::Just 0 => 1, Maybe::Nothing => 0, }}; }}"),
+        "missing `Maybe::Just`",
+    );
+    fails(
+        &format!("{decls} int f(ref Maybe<Shape> m) {{ return switch by m {{ Maybe::Just Other::Thing => 1, default => 0, }}; }}"),
+        "this is a variant of `Other`, but the value is a `Shape`",
+    );
+    fails(
+        &format!("{decls} int f(ref Maybe<Shape> m) {{ return switch by m {{ Maybe::Just 5 => 1, default => 0, }}; }}"),
+        "expected a variant of `Shape`",
+    );
+    fails(
+        &format!("{decls} int f(ref Maybe<int> m) {{ return switch by m {{ Maybe::Just true => 1, default => 0, }}; }}"),
+        "expected `int`, found `bool`",
+    );
+    fails(
+        &format!("{decls} int f(ref Maybe<int> m) {{ return switch by m {{ Maybe::Just Shape::Empty => 1, default => 0, }}; }}"),
+        "a `int` is not an enum",
+    );
+    fails(
+        &format!("{decls} bool f(ref Maybe<Shape> m) {{ return switch by m {{ Maybe::Just Shape::Circle r => r, default => false, }}; }}"),
+        "expected `bool`",
+    );
+    fails(
+        &format!("{decls} int f(ref Maybe<Shape> m) {{ return switch by m {{ Maybe::Just x => 1, Maybe::Just Shape::Empty => 2, Maybe::Nothing => 0, }}; }}"),
+        "`Maybe::Just` is already handled above",
+    );
+    fails(&format!("{decls} int f(copy int n) {{ return switch by n {{ a => 1, b => 2, }}; }}"), "there is already an arm that takes everything else");
+}

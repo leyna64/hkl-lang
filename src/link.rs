@@ -383,6 +383,25 @@ impl Linker<'_> {
         }
     }
 
+    fn pattern(&mut self, pattern: &mut Pattern) {
+        let span = pattern.span;
+        match &mut pattern.kind {
+            PatternKind::Variant { path, parts } => {
+                self.type_path(path, span);
+                for part in parts {
+                    self.pattern(part);
+                }
+            }
+            PatternKind::Outcome { inner, .. } => {
+                if let Some(inner) = inner {
+                    self.pattern(inner);
+                }
+            }
+            PatternKind::Literal(literal) => self.expr(literal),
+            PatternKind::Default | PatternKind::Binding(_) => {}
+        }
+    }
+
     fn exprs(&mut self, exprs: &mut [Expr]) {
         for expr in exprs {
             self.expr(expr);
@@ -464,12 +483,7 @@ impl Linker<'_> {
             ExprKind::Switch { subject, arms } => {
                 self.expr(subject);
                 for arm in arms {
-                    let pattern_span = arm.pattern.span;
-                    match &mut arm.pattern.kind {
-                        PatternKind::Variant { path, .. } => self.type_path(path, pattern_span),
-                        PatternKind::Literal(literal) => self.expr(literal),
-                        PatternKind::Default | PatternKind::Outcome { .. } => {}
-                    }
+                    self.pattern(&mut arm.pattern);
                     self.expr(&mut arm.body);
                 }
             }

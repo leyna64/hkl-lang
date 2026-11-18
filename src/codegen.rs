@@ -1382,90 +1382,43 @@ impl<'a> Gen<'a> {
     fn switch(&mut self, subject: &'a Expr, arms: &'a [Arm], dest: Option<&Dest>) {
         let subject_val = self.expr(subject, true);
         let subject_ty = strip(&subject_val.ty).clone();
-        let variants = self.variants_of(&subject_ty);
-
-        // A pointer to the enum, `T?` or `T!` value, or the plain value for other types.
-        let through_pointer = variants.is_some() || matches!(subject_ty, Ty::Failable(_) | Ty::Errorable(..));
+        // The value is looked at through a pointer, so matching copies nothing.
         let handle = self.fresh("subject");
         let c_ty = self.ctype(&subject_ty, subject.span);
-        if through_pointer {
-            let pointer = self.coerce(subject_val, &Ty::Ref(Box::new(subject_ty.clone())), subject.span);
-            self.line(format!("{c_ty}* {handle} = {pointer};"));
-        } else {
-            let value = self.deref(subject_val);
-            self.line(format!("{c_ty} {handle} = {};", value.code));
-        }
+        let pointer = self.coerce(subject_val, &Ty::Ref(Box::new(subject_ty.clone())), subject.span);
+        self.line(format!("{c_ty}* {handle} = {pointer};"));
+        let place = format!("(*{handle})");
 
-        // The `default` arm goes last, as the final `else`.
-        let mut ordered: Vec<&'a Arm> = arms.iter().filter(|a| a.pattern.kind != PatternKind::Default).collect();
-        ordered.extend(arms.iter().filter(|a| a.pattern.kind == PatternKind::Default));
+        // Arms are tried in the order they are written; the one that takes everything
+        // else goes last, as the final `else`.
+        let takes_rest = |arm: &&'a Arm| matches!(arm.pattern.kind, PatternKind::Default | PatternKind::Binding(_));
+        let mut ordered: Vec<&'a Arm> = arms.iter().filter(|arm| !takes_rest(arm)).collect();
+        ordered.extend(arms.iter().filter(takes_rest));
 
-        // In a copy of a function made for one variant, the choice is already made:
-        // only the arm for that variant is compiled, without a test.
-        let known = self.known_variant(subject);
-        if let Some(variant) = &known {
-            let chosen = ordered.iter().copied().find(|arm| match &arm.pattern.kind {
-                PatternKind::Variant { path, .. } => path.segments.last() == Some(variant),
+        // In a copy of a function made for one variant, arms for other variants are left out.
+        if let Some(variant) = self.known_variant(subject) {
+            ordered.retain(|arm| match &arm.pattern.kind {
+                PatternKind::Variant { path, .. } => path.segments.last() == Some(&variant),
+                PatternKind::Default | PatternKind::Binding(_) => true,
                 _ => false,
             });
-            let fallback = ordered.iter().copied().find(|arm| arm.pattern.kind == PatternKind::Default);
-            ordered = chosen.or(fallback).into_iter().collect();
         }
 
-        for (i, arm) in ordered.iter().enumerate() {
-            let mut bindings: Vec<(String, Ty, String)> = Vec::new();
-            let cond = match &arm.pattern.kind {
-                PatternKind::Default => None,
-                PatternKind::Literal(literal) => {
-                    let literal = self.value(literal);
-                    Some(if subject_ty == Ty::Prim(PrimTy::Str) {
-                        format!("hkl_str_eq({handle}, {})", literal.code)
-                    } else {
-                        format!("{handle} == {}", literal.code)
-                    })
-                }
-                PatternKind::Outcome { case, binding } => {
-                    let (cond, field, ty) = match (case, &subject_ty) {
-                        (Outcome::Some, Ty::Failable(inner)) => (format!("{handle}->has"), "value", (**inner).clone()),
-                        (Outcome::None, _) => (format!("!{handle}->has"), "", Ty::Unknown),
-                        (Outcome::Ok, Ty::Errorable(value, _)) => (format!("{handle}->ok"), "value", (**value).clone()),
-                        (Outcome::Error, Ty::Errorable(_, error)) => (format!("!{handle}->ok"), "error", (**error).clone()),
-                        _ => {
-                            self.unsupported("this pattern", arm.pattern.span);
-                            continue;
-                        }
-                    };
-                    if let Some(name) = binding {
-                        bindings.push((name.clone(), ty, format!("{handle}->{field}")));
-                    }
-                    Some(cond)
-                }
-                PatternKind::Variant { path, bindings: names } => {
-                    let variant_name = path.segments.last().map_or("", |s| s.as_str());
-                    let found = variants.as_ref().and_then(|vs| vs.iter().enumerate().find(|(_, (name, _))| name == variant_name));
-                    let Some((tag, (_, payload))) = found else {
-                        self.unsupported("this pattern", arm.pattern.span);
-                        continue;
-                    };
-                    for (k, (name, ty)) in names.iter().zip(payload).enumerate() {
-                        bindings.push((name.clone(), ty.clone(), format!("{handle}->as.v_{variant_name}._{k}")));
-                    }
-                    Some(format!("{handle}->tag == {tag}"))
-                }
+        let mut opened = false;
+        for arm in &ordered {
+            let mut conds: Vec<String> = Vec::new();
+            let mut names: Vec<(String, Ty, String)> = Vec::new();
+            self.pattern(&arm.pattern, &place, &subject_ty, &mut conds, &mut names);
+            let head = match (opened, conds.is_empty()) {
+                (false, false) => format!("if ({}) {{", conds.join(" && ")),
+                (false, true) => "if (1) {".to_string(),
+                (true, false) => format!("}} else if ({}) {{", conds.join(" && ")),
+                (true, true) => "} else {".to_string(),
             };
-            let head = match (i, cond) {
-                _ if known.is_some() => "{".to_string(),
-                (0, Some(cond)) => format!("if ({cond}) {{"),
-                (0, None) => "if (1) {".to_string(),
-                (_, Some(cond)) => format!("}} else if ({cond}) {{"),
-                (_, None) => "} else {".to_string(),
-            };
+            opened = true;
             self.line(head);
             self.open_scope();
-            for (name, ty, source) in bindings {
-                if name == "_" {
-                    continue;
-                }
+            for (name, ty, source) in names {
                 let c = self.fresh(&name);
                 let c_ty = self.ctype(&ty, arm.pattern.span);
                 self.line(format!("{c_ty} {c} = {source};"));
@@ -1475,8 +1428,74 @@ impl<'a> Gen<'a> {
             self.into(&arm.body, dest);
             self.close_scope();
         }
-        if !ordered.is_empty() {
+        if opened {
             self.line("}");
+        }
+    }
+
+    /// Works out how a pattern is tested and what it names. `place` is the C code of the
+    /// value being matched and `ty` its type. The tests go to `conds`, in the order they
+    /// must be made; the names go to `names`, each with its type and where it is found.
+    fn pattern(
+        &mut self,
+        pattern: &'a Pattern,
+        place: &str,
+        ty: &Ty,
+        conds: &mut Vec<String>,
+        names: &mut Vec<(String, Ty, String)>,
+    ) {
+        match &pattern.kind {
+            PatternKind::Default => {}
+            PatternKind::Binding(name) => {
+                if name != "_" {
+                    names.push((name.clone(), ty.clone(), place.to_string()));
+                }
+            }
+            PatternKind::Literal(literal) => {
+                let literal = self.value(literal);
+                conds.push(if *ty == Ty::Prim(PrimTy::Str) {
+                    format!("hkl_str_eq({place}, {})", literal.code)
+                } else {
+                    format!("{place} == {}", literal.code)
+                });
+            }
+            PatternKind::Variant { path, parts } => {
+                // A value behind a `heap<T>` is matched as the `T` it holds.
+                let (place, ty) = match ty {
+                    Ty::Heap(inner) => (format!("(*{place})"), (**inner).clone()),
+                    other => (place.to_string(), other.clone()),
+                };
+                let variant_name = path.segments.last().map_or("", |s| s.as_str());
+                let found = self.variants_of(&ty).and_then(|variants| {
+                    variants.into_iter().enumerate().find(|(_, (name, _))| name == variant_name)
+                });
+                let Some((tag, (_, payload))) = found else {
+                    self.unsupported("this pattern", pattern.span);
+                    return;
+                };
+                conds.push(format!("{place}.tag == {tag}"));
+                if parts.len() == payload.len() {
+                    for (k, (part, part_ty)) in parts.iter().zip(&payload).enumerate() {
+                        self.pattern(part, &format!("{place}.as.v_{variant_name}._{k}"), part_ty, conds, names);
+                    }
+                }
+            }
+            PatternKind::Outcome { case, inner } => {
+                let (cond, field, carried) = match (case, ty) {
+                    (Outcome::Some, Ty::Failable(held)) => (format!("{place}.has"), "value", (**held).clone()),
+                    (Outcome::None, _) => (format!("!{place}.has"), "", Ty::Unknown),
+                    (Outcome::Ok, Ty::Errorable(held, _)) => (format!("{place}.ok"), "value", (**held).clone()),
+                    (Outcome::Error, Ty::Errorable(_, error)) => (format!("!{place}.ok"), "error", (**error).clone()),
+                    _ => {
+                        self.unsupported("this pattern", pattern.span);
+                        return;
+                    }
+                };
+                conds.push(cond);
+                if let Some(inner) = inner {
+                    self.pattern(inner, &format!("{place}.{field}"), &carried, conds, names);
+                }
+            }
         }
     }
 

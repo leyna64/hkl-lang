@@ -255,7 +255,7 @@ fn switch_arms() {
     let bindings: Vec<Option<usize>> = arms
         .iter()
         .map(|arm| match &arm.pattern.kind {
-            PatternKind::Variant { bindings, .. } => Some(bindings.len()),
+            PatternKind::Variant { parts, .. } => Some(parts.len()),
             _ => None,
         })
         .collect();

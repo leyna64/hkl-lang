@@ -363,10 +363,14 @@ pub enum PatternKind {
     /// `default => ...` matches everything not listed.
     Default,
     Literal(Expr),
-    /// `Shape::Circle r`, `Shape::Ellipse (rx, ry)`, `Shape::Empty`.
-    Variant { path: TypePath, bindings: Vec<String> },
+    /// A name for whatever is there: `r` in `Shape::Circle r`. `_` names nothing.
+    Binding(String),
+    /// `Shape::Circle r`, `Shape::Ellipse (rx, ry)`, `Shape::Empty`. Each part is a
+    /// pattern itself, so `Maybe::Just Shape::Circle r` and `Token::Number 0` work.
+    /// No parts at all ignores what the variant carries.
+    Variant { path: TypePath, parts: Vec<Pattern> },
     /// `some value`, `none`, `ok value`, `error why`: the cases of a `T?` or `T!`.
-    Outcome { case: Outcome, binding: Option<String> },
+    Outcome { case: Outcome, inner: Option<Box<Pattern>> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
