@@ -2,9 +2,11 @@
 //
 //   hklc2 tokens <file.hkl>    print the tokens of a file
 //   hklc2 tree <file.hkl>      print the syntax tree of a file
+//   hklc2 linked <file.hkl>    print the tree of a program with all its modules
 //
-// What it prints is the same, line for line, as `hklc tokens` and `hklc tree` of the
-// compiler written in Rust, which is how the two are kept in step.
+// What it prints is the same, line for line, as what the same command of the compiler
+// written in Rust prints, which is how the two are kept in step. The standard library
+// is read from the directory that `HKL_STD` names, or from `std`.
 
 import std::fs;
 import std::io;
@@ -13,6 +15,7 @@ import std::string;
 import ast;
 import hex;
 import lexer;
+import load;
 import parser;
 import token;
 import tree;
@@ -97,10 +100,18 @@ void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out
 }
 
 int! main(copy str[] args) {
-    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree") {
+    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked") {
         eprintln("usage: hklc2 tokens <file.hkl>");
         eprintln("       hklc2 tree <file.hkl>");
+        eprintln("       hklc2 linked <file.hkl>");
         return 2;
+    }
+    if args[1] == "linked" {
+        Loaded loaded = load(ref args[2]);
+        mut String text = new String("");
+        linked(ref loaded, borrow text);
+        print(ref text);
+        return 0;
     }
     String source = read_file(ref args[2])?;
     mut String out = new String("");

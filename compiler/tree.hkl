@@ -6,6 +6,7 @@ import std::list;
 import std::string;
 import ast;
 import hex;
+import load;
 import token;
 
 // The tree of a module, then one line per error.
@@ -21,6 +22,61 @@ public void tree(ref Module module, ref List<Diag> diags, borrow String out) {
         put(borrow out, ref diags[i].message);
         put(borrow out, "\n");
     }
+}
+
+// The files of a program, what each imports, and the tree of all of them put
+// together; or the errors that kept them from being put together.
+public void linked(ref Loaded loaded, borrow String out) {
+    for (int i in 0..(ref loaded.files).len()) {
+        put(borrow out, "file ");
+        (borrow out).push_int(copy i);
+        put(borrow out, " ");
+        ref str name = ref loaded.files[i].name;
+        for (int k in 0..(ref name).len()) {
+            uint8 b = (ref name).byte(copy k);
+            if b == '\\' {
+                (borrow out).push_byte('/');
+            } else {
+                (borrow out).push_byte(copy b);
+            }
+        }
+        put(borrow out, " start=");
+        (borrow out).push_int(copy loaded.files[i].start);
+        put(borrow out, "\n");
+    }
+    if (ref loaded.errors).len() > 0 {
+        for (int i in 0..(ref loaded.errors).len()) {
+            put(borrow out, "error ");
+            put_span(borrow out, copy loaded.errors[i].span);
+            put(borrow out, " ");
+            put(borrow out, ref loaded.errors[i].message);
+            put(borrow out, "\n");
+        }
+        return;
+    }
+    ref Module module = ref loaded.module;
+    for (int i in 0..(ref module.file_imports).len()) {
+        for (int k in 0..(ref module.file_imports[i]).len()) {
+            put(borrow out, "import ");
+            (borrow out).push_int(copy i);
+            put(borrow out, " from ");
+            (borrow out).push_int(copy module.file_imports[i][k].file);
+            put(borrow out, " names=");
+            switch by module.file_imports[i][k].names {
+                some names => { put_joined(borrow out, ref names, ","); }
+                none => { put(borrow out, "*"); }
+            }
+            put(borrow out, "\n");
+        }
+    }
+    if module.builtin_file < 0 {
+        put(borrow out, "builtin none\n");
+    } else {
+        put(borrow out, "builtin ");
+        (borrow out).push_int(copy module.builtin_file);
+        put(borrow out, "\n");
+    }
+    tree(ref module, new List<Diag>(), borrow out);
 }
 
 void put(borrow String out, ref str text) {

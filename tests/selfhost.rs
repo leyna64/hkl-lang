@@ -30,7 +30,10 @@ fn hklc2() -> Option<&'static PathBuf> {
 
 /// What a compiler prints for a command on a file.
 fn said(compiler: &Path, command: &str, file: &Path) -> String {
-    let output = Command::new(compiler).arg(command).arg(file).env("HKL_LEAK_CHECK", "1").output().unwrap();
+    let output = Command::new(compiler).arg(command).arg(file).env("HKL_LEAK_CHECK", "1")
+        .env("HKL_STD", Path::new(env!("CARGO_MANIFEST_DIR")).join("std"))
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "{} {command} {} failed:\n{}",
@@ -241,6 +244,127 @@ fn the_parsers_agree_on_damaged_files() {
             let damaged = dir.join(format!("file_{index}_{round}.hkl"));
             std::fs::write(&damaged, &text).unwrap();
             agree("tree", &damaged);
+        }
+    }
+}
+
+/// Writes the files of a program below a directory of its own and gives that directory.
+fn program_files(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("selfhost").join("programs").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_linkers_agree_on_every_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler"] {
+        hkl_files(&root.join(dir), &mut files);
+    }
+    for file in &files {
+        agree("linked", file);
+    }
+}
+
+#[test]
+fn the_linkers_agree_on_hard_cases() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "shared_names",
+            &[
+                ("main.hkl", "import a; import b; import std::io;\ntype Local { int x; }\nint make() { return 1; }\nint main() { Thing t = a::make(); b::Thing u = b::make(); Local l = new Local(make()); a::Thing::Kind k = a::Thing::Kind(1); println(\"x\"); return 0; }"),
+                ("a.hkl", "public type Thing { int x; }\npublic Thing make() { return new Thing(1); }\nint helper() { return make().x; }"),
+                ("b.hkl", "public enum Thing { int Kind, None }\npublic Thing make() { return Thing::None; }\npublic int size(ref Thing t) { return switch by t { Thing::Kind n => n, Thing::None => 0, }; }"),
+            ],
+        ),
+        (
+            "ambiguous",
+            &[
+                ("main.hkl", "import a; import b;\nint main() { Thing t = make(); int n = a::size() + b::size(); return size(); }"),
+                ("a.hkl", "public type Thing { int x; }\npublic Thing make() { return new Thing(1); }\npublic int size() { return 1; }"),
+                ("b.hkl", "public type Thing { int y; }\npublic Thing make() { return new Thing(2); }\npublic int size() { return 2; }"),
+            ],
+        ),
+        (
+            "qualified_errors",
+            &[
+                ("main.hkl", "import a; import geometry::shapes::{area, Rect}; import b::{nothing, hidden, shown};\nint main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }"),
+                ("a.hkl", "int hidden() { return 1; }\ntype Secret { int x; }\npublic int shown() { return 2; }"),
+                ("b.hkl", "int hidden() { return 1; }\npublic int shown() { return 2; }"),
+                ("geometry/shapes.hkl", "public type Rect { int w; }\npublic type Circle { int r; }\npublic int area(copy int x) { return x; }\npublic int perimeter(copy int x) { return x; }"),
+            ],
+        ),
+        (
+            "aliases",
+            &[
+                ("main.hkl", "import geometry::shapes as geo; import geometry::deep::more as m; import std::list as lists;\nint main() { geo::Rect r = geo::make(2); m::Rect q = m::make(); lists::List<int> xs = new lists::List<int>(); return geo::area(ref r) + m::area(); }"),
+                ("geometry/shapes.hkl", "import geometry::deep::more;\npublic type Rect { public int w; }\npublic Rect make(copy int w) { return new Rect(copy w); }\npublic int area(ref Rect r) { return r.w + more::area(); }"),
+                ("geometry/deep/more.hkl", "public type Rect { int h; }\npublic Rect make() { return new Rect(1); }\npublic int area() { return 3; }"),
+            ],
+        ),
+        (
+            "missing_modules",
+            &[
+                ("main.hkl", "import nowhere; import std::nothing; import std; import a::b::c; import helper;\nint main() { return 0; }"),
+                ("helper.hkl", "import also::missing;\npublic int f() { return 1; }"),
+            ],
+        ),
+        (
+            "packages",
+            &[
+                ("app/main.hkl", "import mathlib; import mathlib::stats; import tools::text::{shout}; import local;\nint main() { return double(2) + stats::sum(1, 2) + local::double(1) + shout(3); }"),
+                ("app/hkl.toml", "[package]\nname = \"app\"\n\n[dependencies]\nmathlib = \"../mathlib\" # a comment\ntools = { path = \"../tools\" }\n\n[link]\nlibraries = [\"m\", \"z\"]\nsources = [\"native/glue.c\"]\n"),
+                ("app/local.hkl", "public int double(copy int n) { return n * 2; }"),
+                ("mathlib/hkl.toml", "[package]\nname = \"mathlib\"\n[dependencies]\ntools = \"../tools\"\n"),
+                ("mathlib/lib.hkl", "import tools::text;\npublic int double(copy int n) { return n + n + text::shout(0); }"),
+                ("mathlib/stats.hkl", "public int sum(copy int a, copy int b) { return a + b; }"),
+                ("tools/text.hkl", "public int shout(copy int n) { return n; }\npublic int whisper(copy int n) { return n; }"),
+            ],
+        ),
+        (
+            "syntax_errors_everywhere",
+            &[
+                ("main.hkl", "import a; import b;\nint main() { return a::f( }\nint g() { x = ; }"),
+                ("a.hkl", "public int f() { return 1 }\npublic int h( { }"),
+                ("b.hkl", "import c;\npublic type { }"),
+                ("c.hkl", "int x = \"never closed"),
+            ],
+        ),
+        (
+            "externs_and_builtins",
+            &[
+                ("main.hkl", "import a;\nextern \"C\" { int puts(copy ptr<uint8> text); int other(copy int x) as \"abs\"; }\nint assert(copy int x) { return x; }\ntype Error { int code; }\nint main() { Error e = new Error(assert(1)); a::puts(a::text()); panic(\"x\"); return e.code; }"),
+                ("a.hkl", "extern \"C\" { public int puts(copy ptr<uint8> text); }\npublic ptr<uint8> text() { return str_start(\"x\"); }\npublic int other() { return 1; }"),
+            ],
+        ),
+        (
+            "listed_imports",
+            &[
+                ("main.hkl", "import a::{f, Thing, private_one, missing}; import a::{g};\nint main() { Thing t; Other o; a::Other p; return f() + g() + h() + a::h(); }"),
+                ("a.hkl", "public type Thing { int x; }\npublic type Other { int y; }\npublic int f() { return 1; }\npublic int g() { return 2; }\npublic int h() { return 3; }\nint private_one() { return 4; }"),
+            ],
+        ),
+        (
+            "everything_renamed",
+            &[
+                ("main.hkl", "import a;\ninterface Shape<T: Shape<T>> { T make(ref self); auto T make(ref self) { for field in self { Shape s; } return self; } }\nenum Kind { Shape<Kind> One, (Kind, heap<Kind>?) Two }\ntype Alias = function<Kind(ref Shape<int>, borrow Kind[])>;\nextend<T: Shape<T>> Kind with Shape<T> { T make(ref self) { Kind k = Kind::One(make::<Kind>(1)); dynamic<Kind, Kind::One> d; return switch by k { Kind::One Kind::Two (x, some y) => x, a::Kind::Leaf => y, default => function Kind(copy Kind k) with (ref k) { return format \"{Kind::make(k)}\"; }, }; } }\nKind make<T: Shape<T>>(copy int x) { Kind[2] ks = [Kind::Two(x, none); 2]; return Kind { x = a::make(1) as Kind; }; }\nconst int limit = 3;\nmut Kind global = make(limit);"),
+                ("a.hkl", "public enum Kind { Leaf }\npublic interface Shape { }\npublic int make(copy int x) { return x; }"),
+            ],
+        ),
+    ];
+    for (name, files) in cases {
+        // Every file of the program as the main file, the first one first.
+        let dir = program_files(name, files);
+        for (path, _) in files.iter() {
+            if path.ends_with(".hkl") {
+                agree("linked", &dir.join(path));
+            }
         }
     }
 }

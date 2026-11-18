@@ -19,6 +19,39 @@ pub fn tree(module: &Module, diags: &[Diag]) -> String {
     d.out
 }
 
+/// The files of a program, what each imports, and the tree of all of them put
+/// together; or the errors that kept them from being put together.
+pub fn linked(files: &[(String, u32)], result: &Result<Module, Vec<Diag>>) -> String {
+    let mut out = String::new();
+    for (index, (name, start)) in files.iter().enumerate() {
+        out.push_str(&format!("file {index} {} start={start}\n", name.replace('\\', "/")));
+    }
+    match result {
+        Ok(module) => {
+            for (index, imports) in module.file_imports.iter().enumerate() {
+                for import in imports {
+                    let names = match &import.names {
+                        Some(names) => names.join(","),
+                        None => "*".to_string(),
+                    };
+                    out.push_str(&format!("import {index} from {} names={names}\n", import.file));
+                }
+            }
+            match module.builtin_file {
+                Some(index) => out.push_str(&format!("builtin {index}\n")),
+                None => out.push_str("builtin none\n"),
+            }
+            out.push_str(&tree(module, &[]));
+        }
+        Err(diags) => {
+            for diag in diags {
+                out.push_str(&format!("error {} {}\n", at(diag.span), diag.msg));
+            }
+        }
+    }
+    out
+}
+
 fn at(span: Span) -> String {
     format!("{}..{}", span.start, span.end)
 }

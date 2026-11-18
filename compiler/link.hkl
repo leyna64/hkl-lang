@@ -1,0 +1,765 @@
+// Linking: makes the files of a program fit into one set of names.
+//
+// Each file sees its own declarations, the public declarations of the files it
+// imports, and the built-in declarations. Two files may use the same name for
+// different things. The stages after this one work with a single set of names, so
+// this pass gives every name that is declared in more than one file a distinct
+// internal name, and writes each mention as the declaration it means in its file. It
+// also resolves qualified names such as `shapes::area` to the declaration in that
+// module.
+//
+// Names that are declared only once are left alone; whether a file may use them is
+// checked during name resolution.
+//
+// The tree is not changed in place: every file is written anew with the names put in.
+
+import std::list;
+import std::map;
+import std::string;
+import ast;
+import token;
+
+// One file of the program.
+public type LinkFile {
+    public List<Item> items;
+    public List<LinkImport> imports;
+}
+
+// One `import` of a file.
+public type LinkImport {
+    // How the module is named in front of its names: the path as written, or the name
+    // given with `as`.
+    public List<String> qualifier;
+    // The index of the imported file.
+    public int target;
+    // The names taken from the module, if only some are.
+    public List<String>? names;
+    public Span span;
+}
+
+type Linker {
+    // The module-level names of every file, with whether they are public.
+    List<Map<String, bool>> declared;
+    // The names that more than one file declares.
+    Map<String, bool> shared;
+    // The file that holds the built-in declarations, or -1.
+    int builtin;
+    // The file being written anew.
+    int index;
+    // What a shared name means in this file: its internal name, or an empty text if
+    // several imported modules declare it and the mention has to say which.
+    Map<String, String> scope;
+    List<LinkImport> imports;
+    List<Diag> diags;
+}
+
+// Links the files. `builtin` is the file with the built-in declarations, or -1.
+public void link(borrow List<LinkFile> files, copy int builtin, borrow List<Diag> diags) {
+    mut List<Map<String, bool>> declared = new List<Map<String, bool>>();
+    mut Map<String, int> owners = new Map<String, int>();
+    for (int i in 0..(ref files).len()) {
+        Map<String, bool> names = declarations(ref files[i].items);
+        count_names(ref names, borrow owners);
+        (borrow declared).push(move names);
+    }
+    mut Map<String, bool> shared = new Map<String, bool>();
+    ref List<Entry<String, int>> counted = (ref owners).entries();
+    for (int k in 0..(ref counted).len()) {
+        if counted[k].value > 1 {
+            (borrow shared).insert(new String(ref counted[k].key), true);
+        }
+    }
+
+    mut Linker l = new Linker(move declared, move shared, copy builtin, 0, new Map<String, String>(), new List<LinkImport>(), new List<Diag>());
+    for (int index in 0..(ref files).len()) {
+        // An import that lists names must list names the module really has.
+        mut List<LinkImport> imports = new List<LinkImport>();
+        for (int i in 0..(ref files[index].imports).len()) {
+            ref LinkImport import_decl = ref files[index].imports[i];
+            switch by import_decl.names {
+                some names => {
+                    for (int k in 0..(ref names).len()) {
+                        if !is_public_in(ref l, copy import_decl.target, ref names[k]) {
+                            String name = new String(ref names[k]);
+                            (borrow l.diags).push(problem(ref format "the imported module has no public `{name}`", copy import_decl.span));
+                        }
+                    }
+                }
+                none => {}
+            }
+            (borrow imports).push(copy_import(ref import_decl));
+        }
+
+        Map<String, String> scope = scope_of(ref l, copy index, ref imports);
+
+        l.index = copy index;
+        l.scope = move scope;
+        l.imports = move imports;
+        mut List<Item> written = new List<Item>();
+        for (int i in 0..(ref files[index].items).len()) {
+            (borrow written).push(link_item(borrow l, ref files[index].items[i]));
+        }
+        files[index].items = move written;
+    }
+    while (ref l.diags).len() > 0 {
+        (borrow diags).push((borrow l.diags).remove(0));
+    }
+}
+
+// How often each name is declared, over all files.
+void count_names(ref Map<String, bool> names, borrow Map<String, int> owners) {
+    ref List<Entry<String, bool>> entries = (ref names).entries();
+    for (int k in 0..(ref entries).len()) {
+        mut int count = 1;
+        if (ref owners).contains(ref entries[k].key) {
+            count = (ref owners).at(ref entries[k].key) + 1;
+        }
+        (borrow owners).insert(new String(ref entries[k].key), copy count);
+    }
+}
+
+// What every shared name means in the file `index`, which has these imports.
+Map<String, String> scope_of(ref Linker l, copy int index, ref List<LinkImport> imports) {
+    mut Map<String, String> scope = new Map<String, String>();
+    ref List<Entry<String, bool>> all_shared = (ref l.shared).entries();
+    for (int k in 0..(ref all_shared).len()) {
+        ref String name = ref all_shared[k].key;
+        if (ref l.declared[index]).contains(ref name) {
+            (borrow scope).insert(new String(ref name), internal(ref name, copy index, copy l.builtin));
+            continue;
+        }
+        // The files whose public `name` this file sees without qualifying it.
+        mut List<int> sources = new List<int>();
+        for (int i in 0..(ref imports).len()) {
+            if lists_name(ref imports[i], ref name) {
+                add_source(ref l, borrow sources, copy imports[i].target, ref name);
+            }
+        }
+        if l.builtin >= 0 && l.builtin != index {
+            add_source(ref l, borrow sources, copy l.builtin, ref name);
+        }
+        if (ref sources).len() == 1 {
+            (borrow scope).insert(new String(ref name), internal(ref name, copy sources[0], copy l.builtin));
+        } else if (ref sources).len() > 1 {
+            (borrow scope).insert(new String(ref name), new String(""));
+        }
+    }
+    return scope;
+}
+
+// Adds a file to the files a name comes from, if it has the name, is public there
+// and is not in the list yet.
+void add_source(ref Linker l, borrow List<int> sources, copy int file, ref String name) {
+    if !is_public_in(ref l, copy file, ref name) {
+        return;
+    }
+    for (int i in 0..(ref sources).len()) {
+        if sources[i] == file {
+            return;
+        }
+    }
+    (borrow sources).push(copy file);
+}
+
+// Whether an import takes a name: it takes all, or lists this one.
+bool lists_name(ref LinkImport import_decl, ref String name) {
+    switch by import_decl.names {
+        some names => {
+            for (int i in 0..(ref names).len()) {
+                if names[i] == name {
+                    return true;
+                }
+            }
+            return false;
+        }
+        none => {}
+    }
+    return true;
+}
+
+bool is_public_in(ref Linker l, copy int file, ref String name) {
+    if !(ref l.declared[file]).contains(ref name) {
+        return false;
+    }
+    bool is_public = (ref l.declared[file]).at(ref name);
+    return is_public;
+}
+
+// The internal name of a declaration whose name is used by more than one file. The
+// built-in file keeps its names as they are: the compiler itself refers to some of
+// them, such as `Error`, `Equal` and `Ordered`.
+String internal(ref str name, copy int file, copy int builtin) {
+    if file == builtin {
+        return new String(ref name);
+    }
+    return format "{name}__m{file}";
+}
+
+// The names a file declares at module level that other declarations may share a
+// name with: types, enums, interfaces and functions. Module-level variables are
+// left out; they keep one name across the whole program.
+Map<String, bool> declarations(ref List<Item> items) {
+    mut Map<String, bool> names = new Map<String, bool>();
+    for (int i in 0..(ref items).len()) {
+        bool is_public = copy items[i].is_public;
+        switch by items[i].kind {
+            ItemKind::Type decl => { (borrow names).insert(new String(ref decl.name), copy is_public); }
+            ItemKind::Enum decl => { (borrow names).insert(new String(ref decl.name), copy is_public); }
+            ItemKind::Interface decl => { (borrow names).insert(new String(ref decl.name), copy is_public); }
+            ItemKind::Alias decl => { (borrow names).insert(new String(ref decl.name), copy is_public); }
+            ItemKind::Fn decl => { (borrow names).insert(new String(ref decl.name), copy is_public); }
+            ItemKind::Extern block => {
+                for (int k in 0..(ref block.fns).len()) {
+                    (borrow names).insert(new String(ref block.fns[k].name), copy is_public);
+                }
+            }
+            default => {}
+        }
+    }
+    return names;
+}
+
+bool is_lower(ref str name) {
+    if (ref name).len() == 0 {
+        return true;
+    }
+    uint8 first = (ref name).byte(0);
+    return !(first >= 'A' && first <= 'Z');
+}
+
+// ----- copies of what is not changed -----
+
+String copy_text(ref str text) {
+    return new String(ref text);
+}
+
+String? copy_optional(ref String? text) {
+    mut String? out = none;
+    switch by text {
+        some found => { out = new String(ref found); }
+        none => {}
+    }
+    return out;
+}
+
+List<String> copy_names(ref List<String> names) {
+    mut List<String> out = new List<String>();
+    for (int i in 0..(ref names).len()) {
+        (borrow out).push(new String(ref names[i]));
+    }
+    return out;
+}
+
+List<String>? copy_optional_names(ref List<String>? names) {
+    mut List<String>? out = none;
+    switch by names {
+        some found => { out = copy_names(ref found); }
+        none => {}
+    }
+    return out;
+}
+
+LinkImport copy_import(ref LinkImport import_decl) {
+    return new LinkImport(copy_names(ref import_decl.qualifier), copy import_decl.target, copy_optional_names(ref import_decl.names), copy import_decl.span);
+}
+
+// ----- names -----
+
+// The name under which the rest of the compiler knows `name` of file `file`.
+String name_in(ref Linker l, ref String name, copy int file) {
+    if (ref l.shared).contains(ref name) {
+        return internal(ref name, copy file, copy l.builtin);
+    }
+    return new String(ref name);
+}
+
+// The internal name of one of this file's own declarations.
+String own(ref Linker l, ref String name) {
+    return name_in(ref l, ref name, copy l.index);
+}
+
+// An unqualified name: what it means in this file.
+String plain(borrow Linker l, ref String name, copy Span span) {
+    if !(ref l.scope).contains(ref name) {
+        return new String(ref name);
+    }
+    String meaning = new String((ref l.scope).at(ref name));
+    if (ref meaning).len() == 0 {
+        (borrow l.diags).push(problem(ref format "`{name}` is declared by more than one imported module: say which one, as in `module::{name}`", copy span));
+        return new String(ref name);
+    }
+    return meaning;
+}
+
+// Whether the names an import is written with end with `qualifier`.
+bool ends_with_names(ref List<String> all, ref List<String> qualifier) {
+    int skip = (ref all).len() - (ref qualifier).len();
+    if skip < 0 {
+        return false;
+    }
+    for (int i in 0..(ref qualifier).len()) {
+        if all[skip + i] != qualifier[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+void push_joined(borrow String out, ref List<String> names, ref str between) {
+    for (int i in 0..(ref names).len()) {
+        if i > 0 {
+            (borrow out).push_str(ref between);
+        }
+        (borrow out).push_str(ref names[i]);
+    }
+}
+
+// `module::name`: the internal name of `name` in that module. Gives an empty text
+// if the qualifier is not an imported module; the path is then left as it is.
+String qualified(borrow Linker l, ref List<String> qualifier, ref String name, copy Span span) {
+    // The imported module that a qualifier such as `shapes` or `geometry::shapes` names.
+    mut int found = -1;
+    for (int i in 0..(ref l.imports).len()) {
+        if ends_with_names(ref l.imports[i].qualifier, ref qualifier) {
+            found = copy i;
+            break;
+        }
+    }
+    if found < 0 {
+        return new String("");
+    }
+    int target = copy l.imports[found].target;
+    mut String module = new String("");
+    push_joined(borrow module, ref qualifier, "::");
+    if !is_public_in(ref l, copy target, ref name) {
+        (borrow l.diags).push(problem(ref format "the module `{module}` has no public `{name}`", copy span));
+    } else if !lists_name(ref l.imports[found], ref name) {
+        (borrow l.diags).push(problem(ref format "`{name}` is not among the names this file imports from `{module}`", copy span));
+    }
+    return name_in(ref l, ref name, copy target);
+}
+
+// ----- declarations -----
+
+Item link_item(borrow Linker l, ref Item item) {
+    ItemKind kind = switch by item.kind {
+        ItemKind::Import decl => ItemKind::Import(new ImportDecl(copy_names(ref decl.path), copy_optional(ref decl.alias), copy_optional_names(ref decl.names))),
+        ItemKind::Alias decl => ItemKind::Alias(link_alias(borrow l, ref decl)),
+        ItemKind::Type decl => ItemKind::Type(link_type_decl(borrow l, ref decl)),
+        ItemKind::Enum decl => ItemKind::Enum(link_enum_decl(borrow l, ref decl)),
+        ItemKind::Interface decl => ItemKind::Interface(link_interface(borrow l, ref decl)),
+        ItemKind::Extend decl => ItemKind::Extend(link_extend(borrow l, ref decl)),
+        ItemKind::Fn decl => ItemKind::Fn(link_function(borrow l, ref decl, own(ref l, ref decl.name), copy_optional(ref decl.c_name))),
+        ItemKind::Global decl => ItemKind::Global(link_var(borrow l, ref decl)),
+        ItemKind::Extern block => ItemKind::Extern(link_extern(borrow l, ref block)),
+    };
+    return new Item(copy item.is_public, move kind, copy item.span);
+}
+
+AliasDecl link_alias(borrow Linker l, ref AliasDecl decl) {
+    String name = own(ref l, ref decl.name);
+    List<GenericParam> generics = link_generics(borrow l, ref decl.generics);
+    Type target = link_type(borrow l, ref decl.target);
+    return new AliasDecl(move name, move generics, move target);
+}
+
+TypeDecl link_type_decl(borrow Linker l, ref TypeDecl decl) {
+    String name = own(ref l, ref decl.name);
+    List<GenericParam> generics = link_generics(borrow l, ref decl.generics);
+    mut List<Field> fields = new List<Field>();
+    for (int i in 0..(ref decl.fields).len()) {
+        ref Field field = ref decl.fields[i];
+        (borrow fields).push(new Field(copy field.is_public, link_type(borrow l, ref field.ty), new String(ref field.name), copy field.span));
+    }
+    return new TypeDecl(move name, move generics, move fields);
+}
+
+EnumDecl link_enum_decl(borrow Linker l, ref EnumDecl decl) {
+    String name = own(ref l, ref decl.name);
+    List<GenericParam> generics = link_generics(borrow l, ref decl.generics);
+    mut List<Variant> variants = new List<Variant>();
+    for (int i in 0..(ref decl.variants).len()) {
+        ref Variant variant = ref decl.variants[i];
+        (borrow variants).push(new Variant(new String(ref variant.name), link_types(borrow l, ref variant.payload), copy variant.span));
+    }
+    return new EnumDecl(move name, move generics, move variants);
+}
+
+InterfaceDecl link_interface(borrow Linker l, ref InterfaceDecl decl) {
+    String name = own(ref l, ref decl.name);
+    List<GenericParam> generics = link_generics(borrow l, ref decl.generics);
+    List<Type> supers = link_types(borrow l, ref decl.supers);
+    List<FnDecl> methods = link_methods(borrow l, ref decl.methods);
+    List<FnDecl> autos = link_methods(borrow l, ref decl.autos);
+    return new InterfaceDecl(move name, move generics, move supers, move methods, move autos);
+}
+
+ExtendDecl link_extend(borrow Linker l, ref ExtendDecl decl) {
+    List<GenericParam> generics = link_generics(borrow l, ref decl.generics);
+    Type target = link_type(borrow l, ref decl.target);
+    mut Type? implements = none;
+    switch by decl.implements {
+        some found => { implements = link_type(borrow l, ref found); }
+        none => {}
+    }
+    List<FnDecl> methods = link_methods(borrow l, ref decl.methods);
+    return new ExtendDecl(move generics, move target, move implements, copy decl.is_auto, move methods);
+}
+
+ExternBlock link_extern(borrow Linker l, ref ExternBlock block) {
+    mut List<FnDecl> fns = new List<FnDecl>();
+    for (int i in 0..(ref block.fns).len()) {
+        ref FnDecl decl = ref block.fns[i];
+        // The C function keeps its real name, whatever this file's declaration of it
+        // is called inside the compiler.
+        mut String? c_name = copy_optional(ref decl.c_name);
+        bool has_c_name = switch by decl.c_name {
+            some => true,
+            none => false,
+        };
+        if (ref l.shared).contains(ref decl.name) && !has_c_name {
+            c_name = new String(ref decl.name);
+        }
+        (borrow fns).push(link_function(borrow l, ref decl, own(ref l, ref decl.name), move c_name));
+    }
+    return new ExternBlock(new String(ref block.abi), move fns);
+}
+
+List<FnDecl> link_methods(borrow Linker l, ref List<FnDecl> methods) {
+    mut List<FnDecl> out = new List<FnDecl>();
+    for (int i in 0..(ref methods).len()) {
+        (borrow out).push(link_function(borrow l, ref methods[i], new String(ref methods[i].name), copy_optional(ref methods[i].c_name)));
+    }
+    return out;
+}
+
+List<GenericParam> link_generics(borrow Linker l, ref List<GenericParam> generics) {
+    mut List<GenericParam> out = new List<GenericParam>();
+    for (int i in 0..(ref generics).len()) {
+        ref GenericParam generic = ref generics[i];
+        (borrow out).push(new GenericParam(new String(ref generic.name), copy generic.is_lifetime, link_types(borrow l, ref generic.bounds), copy generic.span));
+    }
+    return out;
+}
+
+RetSpec link_ret(borrow Linker l, ref RetSpec ret) {
+    return new RetSpec(copy ret.passing, copy_optional(ref ret.lifetime), link_type(borrow l, ref ret.ty), copy ret.explicit);
+}
+
+List<Param> link_params(borrow Linker l, ref List<Param> params) {
+    mut List<Param> out = new List<Param>();
+    for (int i in 0..(ref params).len()) {
+        ref Param param = ref params[i];
+        ParamKind kind = switch by param.kind {
+            ParamKind::SelfParam => ParamKind::SelfParam,
+            ParamKind::Named (ty, name) => ParamKind::Named(link_type(borrow l, ref ty), new String(ref name)),
+        };
+        (borrow out).push(new Param(copy param.passing, copy_optional(ref param.lifetime), move kind, copy param.span));
+    }
+    return out;
+}
+
+// A function under the name it has from here on.
+FnDecl link_function(borrow Linker l, ref FnDecl decl, move String name, move String? c_name) {
+    List<GenericParam> generics = link_generics(borrow l, ref decl.generics);
+    RetSpec ret = link_ret(borrow l, ref decl.ret);
+    List<Param> params = link_params(borrow l, ref decl.params);
+    mut Block? body = none;
+    switch by decl.body {
+        some found => { body = link_block(borrow l, ref found); }
+        none => {}
+    }
+    return new FnDecl(copy decl.is_public, move ret, move name, move generics, move params, move body, move c_name, copy decl.span, copy decl.variadic);
+}
+
+// ----- types -----
+
+List<Type> link_types(borrow Linker l, ref List<Type> types) {
+    mut List<Type> out = new List<Type>();
+    for (int i in 0..(ref types).len()) {
+        (borrow out).push(link_type(borrow l, ref types[i]));
+    }
+    return out;
+}
+
+heap<Type>? link_optional_type(borrow Linker l, ref heap<Type>? ty) {
+    mut heap<Type>? out = none;
+    switch by ty {
+        some found => { out = heap link_type(borrow l, ref found); }
+        none => {}
+    }
+    return out;
+}
+
+FunctionType link_function_type(borrow Linker l, ref FunctionType function_type) {
+    mut List<Taken> params = new List<Taken>();
+    for (int i in 0..(ref function_type.params).len()) {
+        (borrow params).push(new Taken(copy function_type.params[i].passing, link_type(borrow l, ref function_type.params[i].ty)));
+    }
+    return new FunctionType(move params, copy function_type.ret_passing, heap link_type(borrow l, ref function_type.ret));
+}
+
+Type link_type(borrow Linker l, ref Type ty) {
+    Span span = copy ty.span;
+    TypeKind kind = switch by ty.kind {
+        TypeKind::Primitive prim => TypeKind::Primitive(copy prim),
+        TypeKind::Path path => TypeKind::Path(link_type_path(borrow l, ref path, copy span)),
+        TypeKind::Failable held => TypeKind::Failable(heap link_type(borrow l, ref held)),
+        TypeKind::Errorable (value, wrong) => TypeKind::Errorable(heap link_type(borrow l, ref value), link_optional_type(borrow l, ref wrong)),
+        TypeKind::Heap held => TypeKind::Heap(heap link_type(borrow l, ref held)),
+        TypeKind::Ptr held => TypeKind::Ptr(heap link_type(borrow l, ref held)),
+        TypeKind::Dynamic types => TypeKind::Dynamic(link_types(borrow l, ref types)),
+        TypeKind::Tuple types => TypeKind::Tuple(link_types(borrow l, ref types)),
+        TypeKind::Array (held, length) => TypeKind::Array(heap link_type(borrow l, ref held), copy length),
+        TypeKind::ArrayNamed (held, length) => TypeKind::ArrayNamed(heap link_type(borrow l, ref held), new String(ref length)),
+        TypeKind::Slice held => TypeKind::Slice(heap link_type(borrow l, ref held)),
+        TypeKind::Ref (lifetime, held) => TypeKind::Ref(copy_optional(ref lifetime), heap link_type(borrow l, ref held)),
+        TypeKind::Borrow (lifetime, held) => TypeKind::Borrow(copy_optional(ref lifetime), heap link_type(borrow l, ref held)),
+        TypeKind::Function function_type => TypeKind::Function(link_function_type(borrow l, ref function_type)),
+        TypeKind::Lifetime name => TypeKind::Lifetime(new String(ref name)),
+    };
+    return new Type(move kind, copy span);
+}
+
+TypePath link_type_path(borrow Linker l, ref TypePath path, copy Span span) {
+    List<Type> generics = link_types(borrow l, ref path.generics);
+    int count = (ref path.segments).len();
+    // `shapes::Rect`: the lowercase names in front say which module.
+    mut int qualifier = 0;
+    while qualifier < count && is_lower(ref path.segments[qualifier]) {
+        qualifier += 1;
+    }
+    // From which segment on the names are kept, and what stands in front of them.
+    mut int keep = 0;
+    mut String first = new String("");
+    if qualifier > 0 && qualifier < count {
+        mut List<String> names = new List<String>();
+        for (int i in 0..qualifier) {
+            (borrow names).push(new String(ref path.segments[i]));
+        }
+        String found = qualified(borrow l, ref names, ref path.segments[qualifier], copy span);
+        if (ref found).len() > 0 {
+            keep = qualifier + 1;
+            first = move found;
+        }
+    } else if !(ref path.segments[0]).equals("Self") {
+        keep = 1;
+        first = plain(borrow l, ref path.segments[0], copy span);
+    }
+    mut List<String> segments = new List<String>();
+    if keep > 0 {
+        (borrow segments).push(move first);
+    }
+    for (int i in keep..count) {
+        (borrow segments).push(new String(ref path.segments[i]));
+    }
+    return new TypePath(move segments, move generics);
+}
+
+// ----- statements and expressions -----
+
+Block link_block(borrow Linker l, ref Block block) {
+    mut List<Stmt> stmts = new List<Stmt>();
+    for (int i in 0..(ref block.stmts).len()) {
+        Stmt stmt = switch by block.stmts[i] {
+            Stmt::Let decl => Stmt::Let(link_var(borrow l, ref decl)),
+            Stmt::Run value => Stmt::Run(link_expr(borrow l, ref value)),
+        };
+        (borrow stmts).push(move stmt);
+    }
+    return new Block(move stmts, copy block.span);
+}
+
+VarDecl link_var(borrow Linker l, ref VarDecl decl) {
+    Type ty = link_type(borrow l, ref decl.ty);
+    mut Expr? init = none;
+    switch by decl.init {
+        some found => { init = link_expr(borrow l, ref found); }
+        none => {}
+    }
+    return new VarDecl(copy decl.constant, copy decl.mutable, copy decl.storage, move ty, new String(ref decl.name), move init, copy decl.span);
+}
+
+// A path in an expression. `called` says whether it is the function of a call:
+// only then can a lone lowercase name be a function rather than a variable.
+List<PathSegment> link_path(borrow Linker l, ref List<PathSegment> segments, copy Span span, copy bool called) {
+    mut List<PathSegment> out = new List<PathSegment>();
+    int count = (ref segments).len();
+    for (int i in 0..count) {
+        (borrow out).push(new PathSegment(new String(ref segments[i].name), link_types(borrow l, ref segments[i].generics)));
+    }
+    mut int lower = 0;
+    while lower < count && is_lower(ref segments[lower].name) {
+        lower += 1;
+    }
+    // `shapes::area` is all lowercase: the last name is the function.
+    int qualifier = if lower == count { lower - 1; } else { copy lower; };
+    if qualifier > 0 {
+        mut List<String> names = new List<String>();
+        for (int i in 0..qualifier) {
+            (borrow names).push(new String(ref segments[i].name));
+        }
+        String found = qualified(borrow l, ref names, ref segments[qualifier].name, copy span);
+        if (ref found).len() > 0 {
+            for (int i in 0..qualifier) {
+                (borrow out).remove(0);
+            }
+            out[0].name = move found;
+        }
+    } else if !is_lower(ref segments[0].name) {
+        if !(ref segments[0].name).equals("Self") {
+            out[0].name = plain(borrow l, ref segments[0].name, copy span);
+        }
+    } else if called {
+        out[0].name = plain(borrow l, ref segments[0].name, copy span);
+    }
+    return out;
+}
+
+Pattern link_pattern(borrow Linker l, ref Pattern pattern) {
+    Span span = copy pattern.span;
+    PatternKind kind = switch by pattern.kind {
+        PatternKind::Default => PatternKind::Default,
+        PatternKind::Literal literal => PatternKind::Literal(link_expr(borrow l, ref literal)),
+        PatternKind::Binding name => PatternKind::Binding(new String(ref name)),
+        PatternKind::Variant (path, parts) => PatternKind::Variant(link_type_path(borrow l, ref path, copy span), link_patterns(borrow l, ref parts)),
+        PatternKind::Case (outcome, held) => PatternKind::Case(copy outcome, link_optional_pattern(borrow l, ref held)),
+    };
+    return new Pattern(move kind, copy span);
+}
+
+List<Pattern> link_patterns(borrow Linker l, ref List<Pattern> patterns) {
+    mut List<Pattern> out = new List<Pattern>();
+    for (int i in 0..(ref patterns).len()) {
+        (borrow out).push(link_pattern(borrow l, ref patterns[i]));
+    }
+    return out;
+}
+
+heap<Pattern>? link_optional_pattern(borrow Linker l, ref heap<Pattern>? pattern) {
+    mut heap<Pattern>? out = none;
+    switch by pattern {
+        some found => { out = heap link_pattern(borrow l, ref found); }
+        none => {}
+    }
+    return out;
+}
+
+List<Expr> link_exprs(borrow Linker l, ref List<Expr> exprs) {
+    mut List<Expr> out = new List<Expr>();
+    for (int i in 0..(ref exprs).len()) {
+        (borrow out).push(link_expr(borrow l, ref exprs[i]));
+    }
+    return out;
+}
+
+heap<Expr>? link_optional_expr(borrow Linker l, ref heap<Expr>? value) {
+    mut heap<Expr>? out = none;
+    switch by value {
+        some found => { out = heap link_expr(borrow l, ref found); }
+        none => {}
+    }
+    return out;
+}
+
+// What is called: a lone name there may be a function.
+Expr link_callee(borrow Linker l, ref Expr callee) {
+    switch by callee.kind {
+        ExprKind::Path segments => {
+            return new Expr(ExprKind::Path(link_path(borrow l, ref segments, copy callee.span, true)), copy callee.span);
+        }
+        default => {}
+    }
+    return link_expr(borrow l, ref callee);
+}
+
+List<FieldInit> link_field_inits(borrow Linker l, ref List<FieldInit> fields) {
+    mut List<FieldInit> out = new List<FieldInit>();
+    for (int i in 0..(ref fields).len()) {
+        (borrow out).push(new FieldInit(new String(ref fields[i].name), link_expr(borrow l, ref fields[i].value), copy fields[i].span));
+    }
+    return out;
+}
+
+List<Arm> link_arms(borrow Linker l, ref List<Arm> arms) {
+    mut List<Arm> out = new List<Arm>();
+    for (int i in 0..(ref arms).len()) {
+        Pattern pattern = link_pattern(borrow l, ref arms[i].pattern);
+        Expr body = link_expr(borrow l, ref arms[i].body);
+        (borrow out).push(new Arm(move pattern, move body, copy arms[i].span));
+    }
+    return out;
+}
+
+List<FormatPart> link_format_parts(borrow Linker l, ref List<FormatPart> parts) {
+    mut List<FormatPart> out = new List<FormatPart>();
+    for (int i in 0..(ref parts).len()) {
+        FormatPart part = switch by parts[i] {
+            FormatPart::Text text => FormatPart::Text(new String(ref text)),
+            FormatPart::Value value => FormatPart::Value(link_expr(borrow l, ref value)),
+        };
+        (borrow out).push(move part);
+    }
+    return out;
+}
+
+Closure link_closure(borrow Linker l, ref Closure closure) {
+    RetSpec ret = link_ret(borrow l, ref closure.ret);
+    List<Param> params = link_params(borrow l, ref closure.params);
+    List<Expr> captures = link_exprs(borrow l, ref closure.captures);
+    Block body = link_block(borrow l, ref closure.body);
+    return new Closure(move ret, move params, move captures, move body);
+}
+
+ForLoop link_for(borrow Linker l, ref ForLoop loop) {
+    Type ty = link_type(borrow l, ref loop.ty);
+    Expr iter = link_expr(borrow l, ref loop.iter);
+    Block body = link_block(borrow l, ref loop.body);
+    return new ForLoop(copy loop.mutable, move ty, new String(ref loop.name), heap move iter, move body);
+}
+
+Expr link_expr(borrow Linker l, ref Expr expr) {
+    Span span = copy expr.span;
+    ExprKind kind = switch by expr.kind {
+        ExprKind::Int value => ExprKind::Int(copy value),
+        ExprKind::Float value => ExprKind::Float(copy value),
+        ExprKind::Str value => ExprKind::Str(new String(ref value)),
+        ExprKind::Char value => ExprKind::Char(copy value),
+        ExprKind::Bool value => ExprKind::Bool(copy value),
+        ExprKind::None => ExprKind::None,
+        ExprKind::Path segments => ExprKind::Path(link_path(borrow l, ref segments, copy span, false)),
+        ExprKind::SelfValue => ExprKind::SelfValue,
+        ExprKind::New (ty, args) => ExprKind::New(link_type(borrow l, ref ty), link_exprs(borrow l, ref args)),
+        ExprKind::Init (ty, fields) => ExprKind::Init(link_type(borrow l, ref ty), link_field_inits(borrow l, ref fields)),
+        ExprKind::Call (callee, args) => ExprKind::Call(heap link_callee(borrow l, ref callee), link_exprs(borrow l, ref args)),
+        ExprKind::MethodCall (receiver, name, args) => ExprKind::MethodCall(heap link_expr(borrow l, ref receiver), new String(ref name), link_exprs(borrow l, ref args)),
+        ExprKind::Field (receiver, name) => ExprKind::Field(heap link_expr(borrow l, ref receiver), new String(ref name)),
+        ExprKind::TupleField (receiver, index) => ExprKind::TupleField(heap link_expr(borrow l, ref receiver), copy index),
+        ExprKind::Index (receiver, index) => ExprKind::Index(heap link_expr(borrow l, ref receiver), heap link_expr(borrow l, ref index)),
+        ExprKind::Try value => ExprKind::Try(heap link_expr(borrow l, ref value)),
+        ExprKind::Cast (value, ty) => ExprKind::Cast(heap link_expr(borrow l, ref value), link_type(borrow l, ref ty)),
+        ExprKind::Passed (passing, value) => ExprKind::Passed(copy passing, heap link_expr(borrow l, ref value)),
+        ExprKind::Heap value => ExprKind::Heap(heap link_expr(borrow l, ref value)),
+        ExprKind::Unary (op, value) => ExprKind::Unary(copy op, heap link_expr(borrow l, ref value)),
+        ExprKind::Binary (op, left, right) => ExprKind::Binary(copy op, heap link_expr(borrow l, ref left), heap link_expr(borrow l, ref right)),
+        ExprKind::Assign (op, target, value) => ExprKind::Assign(copy op, heap link_expr(borrow l, ref target), heap link_expr(borrow l, ref value)),
+        ExprKind::Range (lo, hi) => ExprKind::Range(heap link_expr(borrow l, ref lo), heap link_expr(borrow l, ref hi)),
+        ExprKind::Tuple items => ExprKind::Tuple(link_exprs(borrow l, ref items)),
+        ExprKind::Array items => ExprKind::Array(link_exprs(borrow l, ref items)),
+        ExprKind::Repeat (value, count) => ExprKind::Repeat(heap link_expr(borrow l, ref value), heap link_expr(borrow l, ref count)),
+        ExprKind::Nested block => ExprKind::Nested(link_block(borrow l, ref block)),
+        ExprKind::Unsafe block => ExprKind::Unsafe(link_block(borrow l, ref block)),
+        ExprKind::ModeBlock (passing, vars, body) => ExprKind::ModeBlock(copy passing, copy_optional_names(ref vars), link_block(borrow l, ref body)),
+        ExprKind::If (cond, then, otherwise) => ExprKind::If(heap link_expr(borrow l, ref cond), link_block(borrow l, ref then), link_optional_expr(borrow l, ref otherwise)),
+        ExprKind::While (cond, body) => ExprKind::While(heap link_expr(borrow l, ref cond), link_block(borrow l, ref body)),
+        ExprKind::For loop => ExprKind::For(link_for(borrow l, ref loop)),
+        ExprKind::Switch (subject, arms) => ExprKind::Switch(heap link_expr(borrow l, ref subject), link_arms(borrow l, ref arms)),
+        ExprKind::Return value => ExprKind::Return(link_optional_expr(borrow l, ref value)),
+        ExprKind::Break => ExprKind::Break,
+        ExprKind::Continue => ExprKind::Continue,
+        ExprKind::Closure closure => ExprKind::Closure(heap link_closure(borrow l, ref closure)),
+        ExprKind::FieldLoop (name, body) => ExprKind::FieldLoop(new String(ref name), link_block(borrow l, ref body)),
+        ExprKind::Format parts => ExprKind::Format(link_format_parts(borrow l, ref parts)),
+    };
+    return new Expr(move kind, copy span);
+}

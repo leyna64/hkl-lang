@@ -218,6 +218,26 @@ struct Pending {
 }
 
 fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Result<Checked, Vec<Diag>>) {
+    let (map, module) = load_module(main_name, main_text, root);
+    (map, module.and_then(check_module))
+}
+
+/// Reads a program from disk and puts its files together into one module, without
+/// checking it.
+pub fn link_files(main: &Path) -> (SourceMap, Result<Module, Vec<Diag>>) {
+    let name = main.display().to_string();
+    let dir = main.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match std::fs::read_to_string(main) {
+        Ok(text) => load_module(name, text, package_root(dir)),
+        Err(e) => {
+            let diag = Diag::new(format!("cannot read `{name}`: {e}"), Span::default());
+            (SourceMap::default(), Err(vec![diag]))
+        }
+    }
+}
+
+/// Reads the main file's modules, parses them all and links them into one module.
+fn load_module(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Result<Module, Vec<Diag>>) {
     let mut map = SourceMap::default();
     let mut errors = Vec::new();
     let mut packages = vec![Package::open(root.clone())];
@@ -320,8 +340,7 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
         module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());
         module.items.extend(file.items);
     }
-    let result = check_module(module);
-    (map, result)
+    (map, Ok(module))
 }
 
 /// Finds the module that `import a::b::c;` names, for a file of `package`.

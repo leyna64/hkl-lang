@@ -38,14 +38,21 @@ public Parsed parse(ref str src) {
 // error the parser skips to the end of the statement or declaration and goes on.
 // `base` is the position at which this file starts.
 public Parsed parse_all_at(ref str src, copy int base) {
-    mut List<Token> toks = new List<Token>();
     mut List<Item> items = new List<Item>();
+    mut List<Diag> diags = new List<Diag>();
+    parse_into(ref src, copy base, borrow items, borrow diags);
+    return new Parsed(module_of(move items), move diags);
+}
+
+// Parses one file: what could be read of it is added to `items`, and every syntax
+// error in it to `diags`.
+public void parse_into(ref str src, copy int base, borrow List<Item> items, borrow List<Diag> diags) {
+    mut List<Token> toks = new List<Token>();
     switch by lex_into(ref src, copy base, borrow toks) {
         ok => {}
         error wrong => {
-            mut List<Diag> diags = new List<Diag>();
             (borrow diags).push(problem(ref wrong.message, new Span(copy wrong.start, copy wrong.end)));
-            return new Parsed(new Module(move items), move diags);
+            return;
         }
     }
     mut Parser p = new Parser(move toks, 0, false, new List<Diag>(), false);
@@ -59,11 +66,9 @@ public Parsed parse_all_at(ref str src, copy int base) {
             }
         }
     }
-    mut List<Diag> diags = new List<Diag>();
     while (ref p.diags).len() > 0 {
         (borrow diags).push((borrow p.diags).remove(0));
     }
-    return new Parsed(new Module(move items), move diags);
 }
 
 void!Diag item_into(borrow Parser p, borrow List<Item> items) {

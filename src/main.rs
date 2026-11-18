@@ -12,6 +12,7 @@ const USAGE: &str = "usage:
   hklc lex <file.hkl>               print the tokens
   hklc tokens <file.hkl>            print the tokens, one per line, in a fixed form
   hklc tree <file.hkl>              print the syntax tree of one file in a fixed form
+  hklc linked <file.hkl>            print the tree of a program with all its modules put together
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -257,6 +258,12 @@ fn main() -> ExitCode {
                 Err(diag) => out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg)),
             }
             print!("{out}");
+            true
+        }
+        ("linked", []) => {
+            let (map, result) = driver::link_files(Path::new(file));
+            let files: Vec<(String, u32)> = map.files.iter().map(|f| (f.name.clone(), f.start)).collect();
+            print!("{}", hklc::dump::linked(&files, &result));
             true
         }
         ("tree", []) => {

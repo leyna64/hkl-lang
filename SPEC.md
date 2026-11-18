@@ -656,7 +656,7 @@ The standard library:
 | `std::string` | `String` with `push_str`, `push_byte`, `push_char`, `push_int`, `push_uint`, `push_float`; the interface `Show` behind `format` |
 | `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
 | `std::fs` | `read_file`, `write_file`, `file_exists` |
-| `std::env` | `args` |
+| `std::env` | `args`, `env_var` |
 | `std::process` | `exit`, `run` |
 | `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round` |
 | `std::time` | `now_ms`, `cpu_ms` |
@@ -706,7 +706,7 @@ The standard library:
   `str_from(start, len)` to get at the bytes of a text and to make a text from bytes;
   `hkl_mem_alloc`, `hkl_mem_realloc` and `hkl_mem_free` for raw memory that the leak
   check counts; `wrapping_add`, `wrapping_sub` and `wrapping_mul` on `uint64`, which
-  wrap around instead of stopping the program; `on_windows()`; and `program_args()`.
+  wrap around instead of stopping the program; `on_windows()` and `on_macos()`; and `program_args()`.
 
 ## Provisional syntax chosen while writing the parser
 
@@ -998,11 +998,15 @@ The built-in declarations and the standard library are described under "Modules 
 3. Rewrite the compiler in hkl. Started: the compiler written in hkl is the package in
    `compiler/`. It is ported stage by stage from the Rust source. Every stage that
    exists in both prints its result in a fixed form (`hklc tokens file.hkl` for the
-   lexer, `hklc tree file.hkl` for the parser), and a test runs both compilers on
+   lexer, `hklc tree file.hkl` for the parser, `hklc linked file.hkl` for a whole
+   program), and a test runs both compilers on
    every hkl file in the repository, on a list of hard cases, and on broken and
    damaged programs, and compares what they print line for line. Done so far: the
-   lexer, the syntax tree and the parser. Next: putting the files of a program
-   together, and name resolution.
+   lexer, the syntax tree and the parser, and reading the files of a program and
+   linking them into one module (`hklc linked file.hkl`). Next: name resolution.
+   The compiler written in hkl reads the standard library from the directory that
+   `HKL_STD` names, or from `std`. It does not change a tree in place: a stage that
+   changes names writes the tree anew.
 
 ## Open questions
 
