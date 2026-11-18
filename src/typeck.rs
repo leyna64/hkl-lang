@@ -96,6 +96,8 @@ pub enum Ty {
     Ref(Box<Ty>),
     Borrow(Box<Ty>),
     Range(Box<Ty>),
+    /// A function value: the types of its parameters, and of its result.
+    Function(Vec<Ty>, Box<Ty>),
     /// A whole-number literal that has not been given a type yet.
     IntLit,
     /// A decimal literal that has not been given a type yet.
@@ -140,6 +142,7 @@ impl fmt::Display for Ty {
             Ty::Ref(inner) => write!(f, "ref {inner}"),
             Ty::Borrow(inner) => write!(f, "borrow {inner}"),
             Ty::Range(inner) => write!(f, "range of {inner}"),
+            Ty::Function(params, ret) => write!(f, "function<{ret}({})>", list(params)),
             Ty::IntLit => write!(f, "whole number"),
             Ty::FloatLit => write!(f, "decimal number"),
             Ty::NoneLit => write!(f, "none"),
@@ -315,6 +318,7 @@ pub fn subst(ty: &Ty, map: &HashMap<String, Ty>) -> Ty {
         Ty::Ref(t) => Ty::Ref(go(t)),
         Ty::Borrow(t) => Ty::Borrow(go(t)),
         Ty::Range(t) => Ty::Range(go(t)),
+        Ty::Function(params, ret) => Ty::Function(each(params), go(ret)),
         other => other.clone(),
     }
 }
@@ -358,6 +362,12 @@ pub fn bind(pattern: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) {
         | (Ty::Slice(p), Ty::Array(a, _))
         | (Ty::Array(p, _), Ty::Array(a, _))
         | (Ty::Range(p), Ty::Range(a)) => bind(p, a, map),
+        (Ty::Function(ps, pr), Ty::Function(args, ar)) => {
+            for (p, a) in ps.iter().zip(args) {
+                bind(p, a, map);
+            }
+            bind(pr, ar, map);
+        }
         _ => {}
     }
 }
@@ -514,6 +524,7 @@ fn params_in(ty: &Ty, out: &mut Vec<String>) {
             params_in(value, out);
             params_in(error, out);
         }
+        // A function value holds no value of the types in its signature.
         _ => {}
     }
 }
@@ -632,6 +643,10 @@ impl<'a> Checker<'a> {
             TypeKind::Slice(inner) => Ty::Slice(go(inner)),
             TypeKind::Ref { inner, .. } => Ty::Ref(go(inner)),
             TypeKind::Borrow { inner, .. } => Ty::Borrow(go(inner)),
+            TypeKind::Function { params, ret_mode, ret } => {
+                let params = params.iter().map(|(mode, ty)| with_mode(*mode, self.lower(ty, tparams, self_ty))).collect();
+                Ty::Function(params, Box::new(with_mode(*ret_mode, self.lower(ret, tparams, self_ty))))
+            }
             TypeKind::Lifetime(_) => Ty::Unknown,
         }
     }
@@ -1116,17 +1131,14 @@ impl<'a> Checker<'a> {
             ExprKind::Bool(_) => bool_ty(),
             ExprKind::None => Ty::NoneLit,
             ExprKind::SelfValue => self.local("self").map_or(Ty::Unknown, |l| l.ty.clone()),
-            ExprKind::Path(segments) => self.path_value(segments),
+            ExprKind::Path(segments) => self.path_value(segments, expr.span),
             ExprKind::New { ty, args } => self.new_value(ty, args, expr.span),
             ExprKind::Init { ty, fields } => self.init(ty, fields),
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Path(segments) => self.call_path(segments, args, expr.span),
                 _ => {
-                    self.infer(callee);
-                    for arg in args {
-                        self.infer(arg);
-                    }
-                    Ty::Unknown
+                    let callee_ty = self.infer(callee);
+                    self.call_value(&callee_ty, args, expr.span)
                 }
             },
             ExprKind::MethodCall { recv, name, args } => self.method_call(recv, name, args, expr.span),
@@ -1295,10 +1307,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn path_value(&mut self, segments: &'a [PathSegment]) -> Ty {
+    fn path_value(&mut self, segments: &'a [PathSegment], span: Span) -> Ty {
         let first = segments[0].name.as_str();
         if segments.len() == 1 {
-            return self.local(first).map_or(Ty::Unknown, |l| l.ty.clone());
+            if let Some(local) = self.local(first) {
+                return local.ty.clone();
+            }
+            // The name of a function, without a call, is that function as a value.
+            let Some(info) = self.fns.get(first).cloned() else { return Ty::Unknown };
+            let sig = self.sig(&info, None);
+            if !sig.tparams.is_empty() {
+                self.err(format!("`{first}` is generic, so it cannot be used as a value: wrap it in a function for one type"), span);
+                return Ty::Unknown;
+            }
+            if sig.is_extern {
+                self.err(format!("`{first}` is `extern`, so it cannot be used as a value: wrap it in a function"), span);
+                return Ty::Unknown;
+            }
+            return Ty::Function(sig.params, Box::new(sig.ret));
         }
         // `Enum::Variant` without a payload.
         let name = self.type_name(first);
@@ -1332,6 +1358,34 @@ impl<'a> Checker<'a> {
             .map(|g| self.lower_here(g))
             .collect();
         if given.len() == wanted { given } else { vec![Ty::Unknown; wanted] }
+    }
+
+    /// Calls a function value: checks the arguments against its type.
+    fn call_value(&mut self, callee: &Ty, args: &'a [Expr], span: Span) -> Ty {
+        let (params, ret) = match strip(callee) {
+            Ty::Function(params, ret) => (params.clone(), (**ret).clone()),
+            other => {
+                if *other != Ty::Unknown {
+                    let msg = format!("a `{other}` is not a function, so it cannot be called");
+                    self.err(msg, span);
+                }
+                for arg in args {
+                    self.infer(arg);
+                }
+                return Ty::Unknown;
+            }
+        };
+        if args.len() != params.len() {
+            let plural = if params.len() == 1 { "" } else { "s" };
+            self.err(format!("this function takes {} argument{plural}, but {} were given", params.len(), args.len()), span);
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let actual = self.infer(arg);
+            if let Some(param) = params.get(i) {
+                self.coerce(param, &actual, arg.span);
+            }
+        }
+        ret
     }
 
     /// Checks the arguments of a call against a signature and returns the result type.
@@ -1388,6 +1442,11 @@ impl<'a> Checker<'a> {
     fn call_path(&mut self, segments: &'a [PathSegment], args: &'a [Expr], span: Span) -> Ty {
         let first = segments[0].name.as_str();
         if segments.len() == 1 {
+            // A variable that holds a function.
+            if let Some(local) = self.local(first) {
+                let ty = local.ty.clone();
+                return self.call_value(&ty, args, span);
+            }
             let Some(info) = self.fns.get(first).cloned() else {
                 for arg in args {
                     self.infer(arg);

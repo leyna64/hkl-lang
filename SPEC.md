@@ -164,6 +164,10 @@ Values:
 - A move inside a loop is missed in the next round, so it is an error unless the
   variable gets a new value in the same round or the loop is left right after.
 - An explicit `move` always moves, also for a plain number.
+- A variable used as the value of a block, of a `switch by` arm, or of a `return` is
+  handed on: it is moved, unless its value can simply be copied. After
+  `Res picked = if flag { a; } else { b; };` neither `a` nor `b` may be used. This only
+  applies where the value is used; a statement like `if flag { a; }` takes nothing.
 - Only a whole variable can be moved. A part of one (`move p.first`), a loop variable and
   a name in a `switch by` arm cannot, unless the value can be copied. Use `deep` or `ref`.
 
@@ -243,6 +247,34 @@ run time.
 - As a local: `dynamic<Shape::Circle, Shape::Rect> x = s;` branches once at that line and
   compiles the rest of the function once per variant.
 - `dynamic<Shape>` is shorthand for all variants of `Shape`.
+
+## Function values
+
+A function can be used as a value: stored, passed to another function, and called.
+
+```
+int double(copy int n) { return n * 2; }
+
+int apply(copy function<int(copy int)> f, copy int value) {
+    return f(copy value);
+}
+
+function<int(copy int)> chosen = double;
+show(apply(double, 21));
+show(chosen(4));
+(borrow numbers).sort_by(descending);
+```
+
+- The type is `function<Result(mode Type, ...)>`: the result first, then the passing mode
+  and type of each parameter, as in a declaration without the names.
+- The name of a function without a call is that function as a value. Two function types
+  fit only if results, modes and types are the same.
+- A function value is called like a function. One held in a field is called as
+  `(button.on_press)(50)`.
+- Function values can be compared with `==`, and copied freely.
+- A generic function and an `extern` function cannot be used as values; wrap them in an
+  ordinary function. A function value cannot carry variables from where it was made
+  (there are no closures).
 
 ## Optional values and errors
 
@@ -367,13 +399,21 @@ The standard library:
 
 | Module | What it has |
 |---|---|
-| prelude | `print`, `println`, `print_int`, `print_float`, `print_char`, `panic`, `size_of`, `Error`, `Equal`, `List<T>`, `String`, methods on `str` |
-| `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
+| prelude | `print`, `println`, `print_int`, `print_float`, `print_char`, `panic`, `assert`, `size_of`, `Error`, `Equal`, `Ordered`, `List<T>`, `String`, methods on `str` |
+| `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
 | `std::fs` | `read_file`, `write_file`, `file_exists` |
+| `std::io` | `read_line`, `eprint`, `eprintln` |
 | `std::env` | `args` |
 | `std::process` | `exit`, `run` |
-| `std::map` | `Map<K, V>` with `insert`, `contains`, `map[key]`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for `int`, `str` and `String` |
+| `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round` |
+| `std::time` | `now_ms`, `cpu_ms` |
+| `std::map` | `Map<K, V>` with `insert`, `remove`, `contains`, `map[key]`, `clear`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
 
+- `List<T>` has `push`, `pop`, `insert`, `remove`, `swap`, `reverse`, `contains`, `clear`,
+  `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `sort` (for an ordered `T`) and
+  `sort_by` (with a function that says which element comes first).
+- `String` has `push_str`, `push_byte`, `push_char`, `clear`, `len`, `is_empty`, `as_str`,
+  `==` and `<`. Text is UTF-8; `len` and positions count bytes, `chars` gives characters.
 - A `Map` keeps its entries in the order they were added; `key_at(i)` and `value_at(i)`
   walk through them. `map[key]` stops the program if the key is missing.
 - Indexing a type calls its `at` method with whatever `at` takes: a whole number for a
@@ -505,8 +545,7 @@ Also supported: tuples (`(int, bool) pair = (5, true);`, `pair.0`), ranges that 
 part of an array, slice or text (`xs[1..4]`, `text[0..5]`), a single byte of a text
 (`text[4]`), `heap<T>` values, and `==` / `!=` on every type.
 
-Not supported yet, and reported as such: `float16`, `float128`, `float256`, and
-module-level variables with non-literal values.
+Not supported yet, and reported as such: `float16`, `float128` and `float256`.
 
 Rules that came with these:
 
@@ -520,6 +559,13 @@ Rules that came with these:
   tuple, array, `T?` and `T!` is compared part by part. `String` and `List` implement
   `Equal` and compare by content.
 - `xs[a..b]` and `text[a..b]` are views; out-of-range bounds stop the program.
+- `<`, `>`, `<=` and `>=` work on numbers and characters, and on every type that implements
+  the prelude interface `Ordered` (`bool less(ref self, ref Self other)`). Text has it,
+  ordered byte by byte. In generic code the operators need the bound `T: Ordered`.
+- A module-level variable can have any starting value: `int limit = 10 * 2;`,
+  `String name = new String("x");`. They get their values when the program starts, in the
+  order they are declared, before `main` runs, and are released when `main` returns, the
+  last one first. A module-level variable cannot be moved.
 
 Rules that came with collections:
 
@@ -580,6 +626,10 @@ How it works:
   It is refused for a type with its own `drop`, which needs the whole value, and through
   a `heap<T>` or an array; store the value in a variable first in those cases.
 - `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
+- When `main` fails with one of the built-in errors, the message names it, as in
+  "main returned the error NotFound".
+- Unary `-` is checked like the other arithmetic: negating the smallest number of a type
+  stops the program.
 - `+`, `-`, `*`, `/` and `%` on whole numbers stop the program (exit code 101) when the
   result does not fit the type or the divisor is zero. `hklc build --release` and
   `hklc run --release` leave these checks out.

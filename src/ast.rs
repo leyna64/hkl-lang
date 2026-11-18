@@ -184,6 +184,9 @@ pub enum TypeKind {
     Slice(Box<Type>),
     Ref { lifetime: Option<String>, inner: Box<Type> },
     Borrow { lifetime: Option<String>, inner: Box<Type> },
+    /// A function value: `function<bool(ref int, ref int)>`. The result comes first,
+    /// then the passing mode and type of each parameter.
+    Function { params: Vec<(Mode, Type)>, ret_mode: Mode, ret: Box<Type> },
     /// A lifetime used as a generic argument: `a` in `Parser<a>`.
     Lifetime(String),
 }

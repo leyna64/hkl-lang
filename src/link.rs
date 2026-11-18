@@ -281,6 +281,12 @@ impl Linker<'_> {
                     self.ty(item);
                 }
             }
+            TypeKind::Function { params, ret, .. } => {
+                for (_, param) in params {
+                    self.ty(param);
+                }
+                self.ty(ret);
+            }
             TypeKind::Prim(_) | TypeKind::Lifetime(_) => {}
         }
     }

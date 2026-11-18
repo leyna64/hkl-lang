@@ -368,6 +368,41 @@ extend<T: Ordered> List<T> {
     }
 }
 
+extend<T> List<T> {
+    void sift_by(borrow self, copy int start, copy int end, copy function<bool(ref T, ref T)> less) {
+        mut int root = copy start;
+        while root * 2 + 1 < end {
+            mut int child = root * 2 + 1;
+            unsafe {
+                if child + 1 < end && less(ref self.data[child], ref self.data[child + 1]) {
+                    child += 1;
+                }
+                if !less(ref self.data[root], ref self.data[child]) {
+                    return;
+                }
+            }
+            (borrow self).swap(copy root, copy child);
+            root = copy child;
+        }
+    }
+
+    // Puts the elements in the order that `less` describes: `less(a, b)` says whether
+    // `a` belongs before `b`.
+    public void sort_by(borrow self, copy function<bool(ref T, ref T)> less) {
+        mut int start = self.len / 2;
+        while start > 0 {
+            start -= 1;
+            (borrow self).sift_by(copy start, copy self.len, copy less);
+        }
+        mut int end = copy self.len;
+        while end > 1 {
+            end -= 1;
+            (borrow self).swap(0, copy end);
+            (borrow self).sift_by(0, copy end, copy less);
+        }
+    }
+}
+
 extend<T: Deepcopy> List<T> with Deepcopy {
     List<T> deepcopy(ref self) {
         mut List<T> result = new List<T>();

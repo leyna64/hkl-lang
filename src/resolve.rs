@@ -590,6 +590,12 @@ impl<'a> Resolver<'a> {
                 }
                 self.ty(inner);
             }
+            TypeKind::Function { params, ret, .. } => {
+                for (_, param) in params {
+                    self.ty(param);
+                }
+                self.ty(ret);
+            }
             TypeKind::Lifetime(name) => self.lifetime(name, ty.span),
         }
     }
@@ -968,9 +974,6 @@ impl<'a> Resolver<'a> {
                 return None;
             }
             if self.is_local(first) {
-                if call.is_some() {
-                    self.err(format!("`{first}` is a variable, not a function"), span);
-                }
                 return None;
             }
             if let Some(msg) = self.out_of_reach(first) {
@@ -981,14 +984,12 @@ impl<'a> Resolver<'a> {
                 Some(ValueDef::Fn(f)) => {
                     match call {
                         Some(given) => self.arg_count(&format!("`{first}`"), f.params.len(), given, span),
-                        None => self.err(format!("`{first}` is a function: call it with `{first}(...)`"), span),
+                        // Named without a call, a function is a value that can be passed on.
+                        None => {}
                     }
                     Some(f.params.as_slice())
                 }
                 Some(ValueDef::Global) => {
-                    if call.is_some() {
-                        self.err(format!("`{first}` is a variable, not a function"), span);
-                    }
                     None
                 }
                 None => {

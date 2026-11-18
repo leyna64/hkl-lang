@@ -451,7 +451,7 @@ impl Parser {
     fn can_start_type(&self) -> bool {
         match self.peek() {
             Tok::Prim(_) | Tok::TypeIdent(_) | Tok::LParen => true,
-            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic) => true,
+            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function) => true,
             Tok::Ident(_) => *self.peek_at(1) == Tok::ColonColon,
             _ => false,
         }
@@ -542,6 +542,24 @@ impl Parser {
                     return Err(Diag::new("`dynamic` needs at least one enum or variant", start.to(self.prev_span())));
                 }
                 TypeKind::Dynamic(types)
+            }
+            Tok::Kw(Kw::Function) => {
+                self.bump();
+                self.expect(Tok::Lt)?;
+                let ret = self.ret_spec()?;
+                if !self.at(Tok::LParen) {
+                    return self.expected("`(` with the parameters, as in `function<bool(ref int, ref int)>`");
+                }
+                self.bump();
+                let params = self.comma_list(Tok::RParen, |p| {
+                    let Some(mode) = p.mode() else {
+                        return p.err("every parameter needs a passing mode: `copy`, `deep`, `ref`, `borrow` or `move`");
+                    };
+                    p.bump();
+                    Ok((mode, p.ty()?))
+                })?;
+                self.expect(Tok::Gt)?;
+                TypeKind::Function { params, ret_mode: ret.mode, ret: Box::new(ret.ty) }
             }
             Tok::LParen => {
                 self.bump();
@@ -646,7 +664,7 @@ impl Parser {
                     // These tokens can only start a type, so report the declaration error.
                     let only_type = matches!(
                         self.toks[saved].tok,
-                        Tok::Prim(_) | Tok::Kw(Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic)
+                        Tok::Prim(_) | Tok::Kw(Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function)
                     );
                     if only_type {
                         result?;

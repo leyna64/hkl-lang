@@ -372,6 +372,10 @@ impl<'a> Gen<'a> {
             TypeKind::Slice(inner) => Ty::Slice(go(inner)),
             TypeKind::Ref { inner, .. } => Ty::Ref(go(inner)),
             TypeKind::Borrow { inner, .. } => Ty::Borrow(go(inner)),
+            TypeKind::Function { params, ret_mode, ret } => {
+                let params = params.iter().map(|(mode, ty)| with_mode(*mode, self.lower(ty, self_ty, map))).collect();
+                Ty::Function(params, Box::new(with_mode(*ret_mode, self.lower(ret, self_ty, map))))
+            }
             TypeKind::Lifetime(_) => Ty::Unknown,
         }
     }
@@ -574,6 +578,13 @@ impl<'a> Gen<'a> {
             Ty::Errorable(value, error) => format!("res_{}_{}", self.mangle(value), self.mangle(error)),
             Ty::Array(inner, len) => format!("arr_{}_{len}", self.mangle(inner)),
             Ty::Heap(inner) => format!("heap_{}", self.mangle(inner)),
+            Ty::Function(params, ret) => {
+                let mut out = format!("fn_{}", self.mangle(ret));
+                for param in params {
+                    out.push_str(&format!("_{}", self.mangle(param)));
+                }
+                out
+            }
             Ty::Tuple(parts) => {
                 let mut out = String::from("tup");
                 for part in parts {
@@ -667,6 +678,20 @@ impl<'a> Gen<'a> {
                 if self.emitted.insert(name.clone()) {
                     let inner = self.ctype(inner, span);
                     self.decls.push_str(&format!("typedef struct {{ {inner}* ptr; int64_t len; }} {name};\n"));
+                }
+                name
+            }
+            Ty::Function(params, ret) => {
+                // A pointer to a C function.
+                let name = format!("hkl_{}", self.mangle(ty));
+                if self.emitted.insert(name.clone()) {
+                    let ret_c = self.ctype(ret, span);
+                    let mut params_c = Vec::new();
+                    for param in params {
+                        params_c.push(self.ctype(param, span));
+                    }
+                    let list = if params_c.is_empty() { "void".to_string() } else { params_c.join(", ") };
+                    self.decls.push_str(&format!("typedef {ret_c} (*{name})({list});\n"));
                 }
                 name
             }
@@ -1681,8 +1706,8 @@ impl<'a> Gen<'a> {
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Path(segments) => self.call_path(segments, args, expr, want),
                 _ => {
-                    self.unsupported("calling something that is not a named function", span);
-                    nothing()
+                    let callee = self.expr(callee, true);
+                    self.call_value(callee, args, want, span)
                 }
             },
             ExprKind::MethodCall { recv, name, args } => {
@@ -2021,7 +2046,9 @@ impl<'a> Gen<'a> {
     fn eq_code(&mut self, a: &str, b: &str, ty: &Ty, span: Span) -> String {
         match ty {
             Ty::Prim(PrimTy::Str) => format!("hkl_str_eq({a}, {b})"),
-            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) => format!("({a} == {b})"),
+            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) | Ty::Function(..) => {
+                format!("({a} == {b})")
+            }
             other => {
                 let f = self.eq_fn(other, span);
                 format!("{f}(&{a}, &{b})")
@@ -2305,6 +2332,16 @@ impl<'a> Gen<'a> {
             if let Some(ty) = self.globals.get(first).cloned() {
                 return Val { code: format!("hkl_g_{first}"), ty, lvalue: true };
             }
+            // The name of a function, without a call: the function as a value.
+            if let Some((decl, false)) = self.fns.get(first).copied() {
+                if type_param_names(&decl.generics).is_empty() && !Self::has_dynamic(decl) {
+                    let c = format!("hkl_f_{first}");
+                    self.request(Instance { decl, c: c.clone(), self_ty: None, map: HashMap::new(), narrow: Vec::new() });
+                    return Val { code: c, ty: self.ty_of(expr), lvalue: false };
+                }
+                self.unsupported("a function with `dynamic` parameters used as a value", expr.span);
+                return nothing();
+            }
         } else if let Some((ty, variants)) = self.enum_instance(expr, first) {
             if let Some(tag) = variants.iter().position(|(name, _)| *name == segments[1].name) {
                 let c_ty = self.ctype(&ty, expr.span);
@@ -2328,6 +2365,17 @@ impl<'a> Gen<'a> {
         }
         self.call_consumes.extend(taken);
         codes
+    }
+
+    /// Calls a function value.
+    fn call_value(&mut self, callee: Val, args: &'a [Expr], want: bool, span: Span) -> Val {
+        let callee = self.deref(callee);
+        let Ty::Function(params, ret) = callee.ty.clone() else {
+            self.unsupported("this call", span);
+            return nothing();
+        };
+        let codes = self.args(args, &params);
+        self.emit_call(format!("{}({})", callee.code, codes.join(", ")), *ret, want, span)
     }
 
     /// Writes a call as its own statement and returns its result.
@@ -2357,6 +2405,11 @@ impl<'a> Gen<'a> {
         let span = expr.span;
         let first = segments[0].name.as_str();
         if segments.len() == 1 {
+            // A variable that holds a function.
+            if let Some(local) = self.local(first) {
+                let code = if local.heap { format!("(*{})", local.c) } else { local.c.clone() };
+                return self.call_value(Val { code, ty: local.ty, lvalue: true }, args, want, span);
+            }
             let Some((decl, is_extern)) = self.fns.get(first).copied() else {
                 self.unsupported("this call", span);
                 return nothing();
@@ -2499,7 +2552,7 @@ impl<'a> Gen<'a> {
             }
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_));
+            let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Function(..));
             if left.ty == Ty::Prim(PrimTy::Str) || right.ty == Ty::Prim(PrimTy::Str) {
                 let not = if op == BinOp::Ne { "!" } else { "" };
                 return Val { code: format!("({not}hkl_str_eq({}, {}))", left.code, right.code), ty, lvalue: false };

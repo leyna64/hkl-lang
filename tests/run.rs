@@ -870,3 +870,68 @@ fn negating_the_smallest_number_stops_the_program() {
     let Some(text) = output("neg_ok", "", "int a = 5; print_int(-a); int8 b = -127; print_int((-b) as int);") else { return };
     assert_eq!(text, "-5127");
 }
+
+#[test]
+fn function_values() {
+    let decls = format!(
+        "{SHOW}
+        int double(copy int n) {{ return n * 2; }}
+        int square(copy int n) {{ return n * n; }}
+        int apply(copy function<int(copy int)> f, copy int value) {{ return f(copy value); }}
+        int twice(copy function<int(copy int)> f, copy int value) {{ return f(f(copy value)); }}
+        function<int(copy int)> pick(copy bool first) {{ if first {{ return double; }} return square; }}
+        bool descending(ref int a, ref int b) {{ return b < a; }}
+        bool shorter(ref String a, ref String b) {{ return (ref a).len() < (ref b).len(); }}
+        void each(ref List<int> values, copy function<void(copy int)> action) {{ for (int v in ref values) {{ action(copy v); }} }}
+        List<U> transform<T, U>(ref List<T> values, copy function<U(ref T)> change) {{
+            mut List<U> out = new List<U>();
+            for (int i in 0..(ref values).len()) {{ (borrow out).push(change(ref values[i])); }}
+            return out;
+        }}
+        int length_of(ref String text) {{ return (ref text).len(); }}
+        type Button {{ str label; function<int(copy int)> on_press; }}
+        mut int total = 0;
+        void add(copy int n) {{ total += n; }}"
+    );
+    let body = "
+        show(apply(double, 21)); show(apply(square, 7)); show(twice(double, 5));
+        function<int(copy int)> chosen = pick(true);
+        show(chosen(4)); show(pick(false)(4));
+        mut function<int(copy int)> current = double;
+        current = square; show(current(9));
+        Button button = new Button(\"ok\", double);
+        show((button.on_press)(50));
+        show((chosen == double) as int); show((chosen == square) as int);
+
+        mut List<int> numbers = new List<int>();
+        for (int i in 0..6) { (borrow numbers).push((i * 5 + 2) % 7); }
+        (borrow numbers).sort_by(descending);
+        each(ref numbers, show);
+        each(ref numbers, add); show(copy total);
+
+        mut List<String> words = new List<String>();
+        (borrow words).push(new String(\"pear\")); (borrow words).push(new String(\"fig\")); (borrow words).push(new String(\"banana\"));
+        (borrow words).sort_by(shorter);
+        for (String word in ref words) { println((ref word).as_str()); }
+        List<int> lengths = transform(ref words, length_of);
+        each(ref lengths, show);";
+    let Some(text) = output("function_values", &decls, body) else { return };
+    assert_eq!(text, "42\n49\n20\n8\n16\n81\n100\n1\n0\n6\n5\n3\n2\n1\n0\n17\nfig\npear\nbanana\n3\n4\n6\n");
+}
+
+#[test]
+fn function_values_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = driver::with_prelude(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "int double(copy int n) { return n * 2; } bool flag(copy int n) { return true; } int apply(copy function<int(copy int)> f) { return f(1); } T same<T>(copy T v) { return v; } extern \"C\" { int raw(copy int n); }";
+    fails(&format!("{decls} int main() {{ return apply(flag); }}"), "expected `function<int(int)>`, found `function<bool(int)>`");
+    fails(&format!("{decls} int main() {{ function<int(copy int)> f = double; return f(1, 2); }}"), "this function takes 1 argument, but 2 were given");
+    fails(&format!("{decls} int main() {{ function<int(copy int)> f = double; return f(true); }}"), "expected `int`, found `bool`");
+    fails(&format!("{decls} int main() {{ int n = 3; return n(1); }}"), "a `int` is not a function");
+    fails(&format!("{decls} int main() {{ function<int(copy int)> f = same; return 0; }}"), "`same` is generic, so it cannot be used as a value");
+    fails(&format!("{decls} int main() {{ function<int(copy int)> f = raw; return 0; }}"), "`raw` is `extern`");
+    fails(&format!("{decls} int main() {{ function<int(int)> f = double; return 0; }}"), "every parameter needs a passing mode");
+}
