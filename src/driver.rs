@@ -57,6 +57,19 @@ pub struct SourceFile {
 #[derive(Default)]
 pub struct SourceMap {
     pub files: Vec<SourceFile>,
+    /// What the packages of the program ask to be linked with it.
+    pub link: Link,
+}
+
+/// What `[link]` in `hkl.toml` asks for: C code that becomes part of the program.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Link {
+    /// Libraries to link with: `libraries = ["sqlite3"]`.
+    pub libraries: Vec<String>,
+    /// C files that are compiled together with the program: `sources = ["native/glue.c"]`.
+    pub sources: Vec<PathBuf>,
+    /// Directories in which libraries are looked for: `search = ["libs"]`.
+    pub search: Vec<PathBuf>,
 }
 
 impl SourceMap {
@@ -145,21 +158,34 @@ struct Package {
     root: PathBuf,
     /// The packages named under `[dependencies]` in `hkl.toml`, by name.
     dependencies: HashMap<String, PathBuf>,
+    link: Link,
 }
 
 impl Package {
     fn open(root: PathBuf) -> Package {
         let mut dependencies = HashMap::new();
+        let mut link = Link::default();
         if let Ok(text) = std::fs::read_to_string(root.join(MANIFEST)) {
-            let mut in_dependencies = false;
+            let mut section = String::new();
             for line in text.lines() {
                 let line = line.split('#').next().unwrap_or("").trim();
-                if line.starts_with('[') {
-                    in_dependencies = line == "[dependencies]";
+                if line.starts_with('[') && !line.contains('=') {
+                    section = line.to_string();
                     continue;
                 }
                 let Some((name, value)) = line.split_once('=') else { continue };
-                if !in_dependencies {
+                if section == "[link]" {
+                    // `key = ["a", "b"]`: every text between quotes is one entry.
+                    let entries: Vec<&str> = value.split('"').skip(1).step_by(2).collect();
+                    match name.trim() {
+                        "libraries" => link.libraries.extend(entries.iter().map(|e| e.to_string())),
+                        "sources" => link.sources.extend(entries.iter().map(|e| root.join(e))),
+                        "search" => link.search.extend(entries.iter().map(|e| root.join(e))),
+                        _ => {}
+                    }
+                    continue;
+                }
+                if section != "[dependencies]" {
                     continue;
                 }
                 // `name = "path"` or `name = { path = "path" }`: the path is the text
@@ -170,7 +196,7 @@ impl Package {
                 }
             }
         }
-        Package { root, dependencies }
+        Package { root, dependencies, link }
     }
 }
 
@@ -267,6 +293,16 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
         return (map, Err(errors));
     }
 
+    // Everything the packages of the program want linked, the main package first.
+    for package in &packages {
+        for library in &package.link.libraries {
+            if !map.link.libraries.contains(library) {
+                map.link.libraries.push(library.clone());
+            }
+        }
+        map.link.sources.extend(package.link.sources.iter().cloned());
+        map.link.search.extend(package.link.search.iter().cloned());
+    }
     let builtin_file = indices.get(BUILTIN_KEY).copied();
     let link_errors = link::link(&mut files, builtin_file);
     if !link_errors.is_empty() {

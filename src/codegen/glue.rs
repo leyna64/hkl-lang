@@ -431,6 +431,8 @@ impl<'a> Gen<'a> {
                 let wide = Self::widening(param);
                 list.push(if wide.is_empty() { ll } else { format!("{ll} {wide}") });
             } else {
+                // A function goes to C as a plain function pointer; everything else as
+                // a pointer to a copy.
                 list.push(p.to_string());
             }
         }

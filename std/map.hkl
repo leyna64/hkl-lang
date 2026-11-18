@@ -85,9 +85,10 @@ extend String with Hash {
     }
 }
 
-type Entry<K, V> {
-    K key;
-    V value;
+// One key of a map with its value.
+public type Entry<K, V> {
+    public K key;
+    public V value;
 }
 
 // Keys are compared with `==`. The entries keep the order in which they were added.
@@ -206,5 +207,11 @@ extend<K: Hash, V> Map<K, V> {
 
     public ref V value_at(ref self, copy int index) {
         return self.entries[index].value;
+    }
+
+    // All entries, in the order they were added. This is what a `for` loop walks:
+    // `for (Entry<K, V> entry in (ref map).entries()) { ... entry.key ... entry.value ... }`
+    public ref List<Entry<K, V>> entries(ref self) {
+        return self.entries;
     }
 }

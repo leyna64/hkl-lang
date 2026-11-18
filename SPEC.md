@@ -483,6 +483,17 @@ tools = { path = "../tools" }
 
 - `import mathlib::stats;` then reads `stats.hkl` in the `mathlib` package, and
   `import mathlib;` reads its `lib.hkl`.
+- `hkl.toml` also says what C code belongs to the package:
+
+  ```
+  [link]
+  sources = ["native/glue.c"]     # C files compiled together with the program
+  libraries = ["sqlite3"]         # libraries to link with
+  search = ["libs"]               # directories where libraries are looked for
+  ```
+
+  Paths are relative to the package. What the packages a program imports from ask for
+  is linked too.
 - A package only sees its own dependencies, not those of the packages it depends on.
 - There are no versions and no download of packages yet: a dependency is a directory.
 
@@ -518,11 +529,13 @@ The standard library:
   `sort_by` (with a function that says which element comes first).
 - `String` has `push_str`, `push_byte`, `push_char`, `clear`, `len`, `is_empty`, `as_str`,
   `==` and `<`. Text is UTF-8; `len` and positions count bytes, `chars` gives characters.
-- A `Map` keeps its entries in the order they were added; `key_at(i)` and `value_at(i)`
-  walk through them. `map[key]` stops the program if the key is missing.
+- A `Map` keeps its entries in the order they were added. A loop walks them through
+  `entries()`: `for (Entry<K, V> entry in (ref map).entries()) { ... entry.key ...
+  entry.value ... }`. `key_at(i)` and `value_at(i)` give single ones. `map[key]` stops
+  the program if the key is missing.
 - Indexing a type calls its `at` method with whatever `at` takes: a whole number for a
   list, a key by reference for a map. A `for` loop needs an `at` that takes a whole
-  number, so a map is walked with `len`, `key_at` and `value_at`.
+  number, so a map is walked through its `entries()`, which is a list.
 - All of it is written in hkl. Where it needs the operating system it calls a small set
   of C functions in the runtime through `extern "C"`.
 
@@ -760,6 +773,11 @@ How values are represented:
   or pointer is written through a pointer passed in front of the other arguments: the
   hkl declaration `str name_of(copy int id)` is the C function
   `void name_of(hkl_str* out, int64_t id)`. A `ref T` parameter is a `T*` in C, as before.
+- A parameter of an `extern "C"` function may be a function:
+  `void walk(copy function<int(copy int, copy ptr<int>)> visit)`. It is a plain C
+  function pointer. The argument has to be a function named right there, whose
+  parameters and result are numbers and pointers; a closure or a variable that holds a
+  function cannot go to C, because C would not get what it captured.
 - Arithmetic on whole numbers uses LLVM's overflow-checking operations; `--release`
   generates the plain ones.
 - `hklc build --debug` adds debug information to the IR: every function, the line of

@@ -914,6 +914,38 @@ impl<'a> Gen<'a> {
         place(slot, ret)
     }
 
+    /// A function as C wants it: a pointer to its code. That works for a function that
+    /// is named right here and whose parameters and result are numbers and pointers,
+    /// because those are passed the same way in hkl and in C.
+    fn c_callback(&mut self, arg: &'a Expr, params: &[Ty], ret: &Ty) -> String {
+        let span = arg.span;
+        let named = match &arg.kind {
+            ExprKind::Path(segments) if segments.len() == 1 && self.local(&segments[0].name).is_none() => {
+                self.fns.get(segments[0].name.as_str()).copied().map(|(decl, _)| (segments[0].name.as_str(), decl))
+            }
+            _ => None,
+        };
+        let Some((name, decl)) = named else {
+            self.unsupported(
+                "handing this to a C function: only a function named right here can be handed to C, not a closure or a variable that holds a function",
+                span,
+            );
+            return "null".to_string();
+        };
+        if !params.iter().all(Self::is_scalar) || !(is_void(ret) || Self::is_scalar(ret)) {
+            self.unsupported(
+                &format!("handing `{name}` to a C function: its parameters and its result have to be numbers and pointers"),
+                span,
+            );
+            return "null".to_string();
+        }
+        let c = format!("hkl_f_{name}");
+        self.request(Instance { decl, c: c.clone(), self_ty: None, map: HashMap::new(), narrow: Vec::new() });
+        let ret_ll = self.ll(ret, span);
+        let types: Vec<String> = params.iter().map(|param| self.ll(param, span)).collect();
+        self.fn_pointer(&c, &ret_ll, &types)
+    }
+
     /// Calls a C function. Numbers and pointers go as they are; anything else is
     /// handed over through a pointer, and comes back through one passed first.
     fn extern_call(&mut self, name: &str, params: &[Ty], ret: Ty, ops: Vec<String>, want: bool, span: Span) -> Val {
@@ -923,7 +955,7 @@ impl<'a> Gen<'a> {
         let mut typed = Vec::new();
         let written = if through { &list[1..] } else { &list[..] };
         for ((param, op), ll) in params.iter().zip(ops).zip(written) {
-            if Self::is_scalar(param) {
+            if Self::is_scalar(param) || matches!(param, Ty::Function(..)) {
                 typed.push((ll.clone(), op));
             } else {
                 typed.push((p.to_string(), self.temp(&op, param, span)));
@@ -975,8 +1007,14 @@ impl<'a> Gen<'a> {
                 }
             }
             let (expected, ret) = self.signature(decl, None, &map);
-            let ops = self.args(args, &expected);
+            let mut ops = self.args(args, &expected);
             if is_extern {
+                // A function handed to C goes as a plain function pointer.
+                for (i, (arg, param)) in args.iter().zip(&expected).enumerate() {
+                    if let Ty::Function(params, result) = param {
+                        ops[i] = self.c_callback(arg, params, result);
+                    }
+                }
                 let name = decl.c_name.clone().unwrap_or_else(|| first.to_string());
                 return self.extern_call(&name, &expected, ret, ops, want, span);
             }

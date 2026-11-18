@@ -43,7 +43,7 @@ fn check(file: &str) -> Option<driver::Checked> {
 }
 
 /// Checks the program and generates LLVM IR. Prints every message.
-fn compile(file: &str, kind: Kind) -> Option<String> {
+fn compile(file: &str, kind: Kind) -> Option<(String, driver::Link)> {
     let (map, result) = driver::check_files(Path::new(file));
     let checked = match result {
         Ok(checked) => checked,
@@ -59,7 +59,7 @@ fn compile(file: &str, kind: Kind) -> Option<String> {
         debug: if kind == Kind::Debug { driver::debug_files(&map) } else { Vec::new() },
     };
     match driver::emit_llvm(&checked, options) {
-        Ok(c) => Some(c),
+        Ok(c) => Some((c, map.link.clone())),
         Err(diags) => {
             report(&diags, &map);
             None
@@ -70,7 +70,7 @@ fn compile(file: &str, kind: Kind) -> Option<String> {
 /// Writes the generated code and the runtime next to the program and compiles them
 /// with clang.
 fn build(file: &str, exe: &Path, kind: Kind) -> bool {
-    let Some(ir) = compile(file, kind) else { return false };
+    let Some((ir, link)) = compile(file, kind) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
     let ir_path = dir.join(format!("{stem}.ll"));
@@ -94,6 +94,10 @@ fn build(file: &str, exe: &Path, kind: Kind) -> bool {
         .args(mode)
         .arg(&ir_path)
         .arg(&runtime_path)
+        // What `[link]` in `hkl.toml` asks for.
+        .args(&link.sources)
+        .args(link.search.iter().map(|dir| format!("-L{}", dir.display())))
+        .args(link.libraries.iter().map(|library| format!("-l{library}")))
         .arg("-o")
         .arg(exe)
         // The math functions are a separate library everywhere but on Windows.
@@ -125,7 +129,7 @@ fn read(file: &str) -> Option<(String, SourceMap)> {
     match std::fs::read_to_string(file) {
         Ok(text) => {
             let files = vec![driver::SourceFile { name: file.to_string(), start: 0, text: text.clone() }];
-            Some((text, SourceMap { files }))
+            Some((text, SourceMap { files, ..Default::default() }))
         }
         Err(e) => {
             eprintln!("cannot read {file}: {e}");
@@ -193,7 +197,7 @@ fn main() -> ExitCode {
             None => false,
         },
         ("emit-llvm", []) => match compile(file, kind) {
-            Some(ir) => {
+            Some((ir, _)) => {
                 println!("{ir}");
                 true
             }

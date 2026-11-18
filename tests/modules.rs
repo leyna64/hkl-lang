@@ -361,3 +361,96 @@ fn the_code_is_written_for_both_kinds_of_llvm() {
     let release = driver::emit_llvm(&checked, hklc::codegen::Options { release: true, ..Default::default() }).unwrap();
     assert!(new.contains("with.overflow") && !release.contains("with.overflow"));
 }
+
+/// Runs the compiler itself on a program, the way a user does. Returns what the program
+/// printed and what the compiler said.
+fn hklc_run(main: &std::path::Path) -> Option<(String, String, i32)> {
+    if !driver::compiler().arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("no C compiler found: skipping");
+        return None;
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hklc")).arg("run").arg(main).env("HKL_LEAK_CHECK", "1").output().unwrap();
+    Some((
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+        output.status.code().unwrap_or(-1),
+    ))
+}
+
+const C_HELPER: &str = "#include <stdint.h>
+#include <stdlib.h>
+int64_t each_number(int64_t count, int64_t (*visit)(int64_t, void*), void* data) {
+    int64_t sum = 0;
+    for (int64_t i = 1; i <= count; i++) { sum += visit(i, data); }
+    return sum;
+}
+void sort_numbers(int64_t* numbers, int64_t count, int (*order)(const void*, const void*)) {
+    qsort(numbers, (size_t)count, sizeof(int64_t), order);
+}
+";
+
+#[test]
+fn c_code_is_linked_and_calls_back() {
+    let main = "import std::io; import std::list; import std::string;
+extern \"C\" {
+    int each_number(copy int count, copy function<int(copy int, copy ptr<int>)> visit, copy ptr<int> data);
+    void sort_numbers(copy ptr<int> numbers, copy int count, copy function<int32(copy ptr<int>, copy ptr<int>)> order);
+}
+int square_and_count(copy int n, copy ptr<int> calls) { unsafe { calls[0] = calls[0] + 1; } return n * n; }
+int32 descending(copy ptr<int> a, copy ptr<int> b) {
+    int x = unsafe { a[0]; };
+    int y = unsafe { b[0]; };
+    if x < y { return 1; }
+    if x > y { return -1; }
+    return 0;
+}
+int main() {
+    mut List<int> calls = new List<int>();
+    (borrow calls).push(0);
+    mut List<int> numbers = new List<int>();
+    (borrow numbers).push(3); (borrow numbers).push(9); (borrow numbers).push(1);
+    int sum = unsafe { each_number(4, square_and_count, (ref calls).as_ptr()); };
+    println(ref format \"sum {sum}, calls {calls[0]}\");
+    unsafe { sort_numbers((ref numbers).as_ptr(), 3, descending); }
+    println(ref format \"{numbers[0]} {numbers[1]} {numbers[2]}\");
+    return 0;
+}
+";
+    let path = program("c_link", &[
+        ("main.hkl", main),
+        ("hkl.toml", "[package]\nname = \"c_link\"\n\n[link]\nsources = [\"native/helper.c\"]  # compiled with the program\n"),
+        ("native/helper.c", C_HELPER),
+    ]);
+    // The manifest is read: the C file is named with its full path.
+    let (map, result) = driver::check_files(&path);
+    assert!(result.is_ok(), "{:?}", result.err().map(|d| d.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
+    assert_eq!(map.link.sources.len(), 1);
+    assert!(map.link.sources[0].ends_with("native/helper.c") && map.link.sources[0].is_file(), "{:?}", map.link.sources);
+
+    let Some((out, err, code)) = hklc_run(&path) else { return };
+    assert_eq!((out.as_str(), code), ("sum 30, calls 4\n9 3 1\n", 0), "{err}");
+}
+
+#[test]
+fn only_a_named_function_goes_to_c() {
+    let decls = "extern \"C\" { int each_number(copy int count, copy function<int(copy int, copy ptr<int>)> visit, copy ptr<int> data); }
+int plain(copy int n, copy ptr<int> data) { return n; }
+";
+    let refused = |name: &str, body: &str, text: &str| {
+        let path = program(name, &[("main.hkl", &format!("import std::list;\n{decls}int main() {{ mut List<int> data = new List<int>(); {body} return 0; }}\n"))]);
+        let (map, result) = driver::check_files(&path);
+        let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
+        let diags = driver::emit(&checked).expect_err("expected the code generator to refuse this");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    refused(
+        "c_closure",
+        "int k = 2; int r = unsafe { each_number(3, function int(copy int n, copy ptr<int> d) with (copy k) { return n * k; }, (ref data).as_ptr()); };",
+        "only a function named right here can be handed to C",
+    );
+    refused(
+        "c_variable",
+        "function<int(copy int, copy ptr<int>)> f = plain; int r = unsafe { each_number(3, copy f, (ref data).as_ptr()); };",
+        "only a function named right here can be handed to C",
+    );
+}

@@ -453,3 +453,25 @@ fn formatting_is_checked() {
     // A `str` is still not a `String`.
     fails("import std::string; void f(ref String s) { } int main() { f(\"x\"); return 0; }", "expected `ref String`");
 }
+
+#[test]
+fn a_map_is_walked_through_its_entries() {
+    let source = "import std::io; import std::map; import std::string;
+        int main() {
+            mut Map<int, String> names = new Map<int, String>();
+            (borrow names).insert(3, new String(\"three\"));
+            (borrow names).insert(1, new String(\"one\"));
+            (borrow names).insert(2, new String(\"two\"));
+            (borrow names).remove(1);
+            mut int sum = 0;
+            for (Entry<int, String> entry in (ref names).entries()) {
+                println(ref format \"{entry.key} is {entry.value}\");
+                sum += entry.key;
+            }
+            print_int(copy sum); println(\"\");
+            return 0;
+        }";
+    let Some((text, code)) = run_with("map_entries", source, &[]) else { return };
+    assert_eq!(code, 0);
+    assert_eq!(text, "3 is three\n2 is two\n5\n");
+}
