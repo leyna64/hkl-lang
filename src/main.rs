@@ -15,7 +15,11 @@ const USAGE: &str = "usage:
   hklc run <file.hkl>               compile and run
 
 `build` and `run` take `--release` to leave out the overflow checks, or `--debug`
-to build for a debugger: it then steps through the hkl source.";
+to build for a debugger: it then steps through the hkl source.
+
+`--shared-libc` (Windows) uses the C library that is installed on the machine instead
+of putting a copy of it into the program: about 10 KB instead of 110 KB, but the
+program then needs the Visual C++ runtime to be installed where it runs.";
 
 fn report(diags: &[Diag], map: &SourceMap) {
     for diag in diags {
@@ -69,7 +73,7 @@ fn compile(file: &str, kind: Kind) -> Option<(String, driver::Link)> {
 
 /// Writes the generated code next to the program and compiles it with clang. The
 /// program is linked with the C library and nothing else.
-fn build(file: &str, exe: &Path, kind: Kind) -> bool {
+fn build(file: &str, exe: &Path, kind: Kind, shared_libc: bool) -> bool {
     let Some((ir, link)) = compile(file, kind) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
@@ -93,6 +97,7 @@ fn build(file: &str, exe: &Path, kind: Kind) -> bool {
         .args(&link.sources)
         .args(link.search.iter().map(|dir| format!("-L{}", dir.display())))
         .args(link.libraries.iter().map(|library| format!("-l{library}")))
+        .args(if shared_libc { SHARED_LIBC } else { &[] })
         .arg("-o")
         .arg(exe)
         // The math functions are a separate library everywhere but on Windows.
@@ -110,6 +115,27 @@ fn build(file: &str, exe: &Path, kind: Kind) -> bool {
         }
     }
 }
+
+/// What tells Microsoft's linker to use the C library of the machine instead of
+/// putting a copy into the program. Elsewhere the C library is shared already.
+const SHARED_LIBC: &[&str] = if cfg!(windows) {
+    &[
+        "-Xlinker",
+        "/NODEFAULTLIB:libcmt",
+        "-Xlinker",
+        "/NODEFAULTLIB:libucrt",
+        "-Xlinker",
+        "/NODEFAULTLIB:libvcruntime",
+        "-Xlinker",
+        "/DEFAULTLIB:msvcrt",
+        "-Xlinker",
+        "/DEFAULTLIB:ucrt",
+        "-Xlinker",
+        "/DEFAULTLIB:vcruntime",
+    ]
+} else {
+    &[]
+};
 
 /// How a program is built.
 #[derive(Clone, Copy, PartialEq)]
@@ -143,7 +169,9 @@ fn main() -> ExitCode {
     } else {
         Kind::Plain
     };
-    let args: Vec<String> = args.into_iter().filter(|a| a != "--release" && a != "--debug").collect();
+    // Only clang's own linker setup on Windows knows these libraries by these names.
+    let shared_libc = flag("--shared-libc") && std::env::var("HKL_CC").is_err();
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--release" && a != "--debug" && a != "--shared-libc").collect();
     let (command, file, rest) = match args.as_slice() {
         [command, file, rest @ ..] => (command.as_str(), file.as_str(), rest),
         _ => {
@@ -198,8 +226,8 @@ fn main() -> ExitCode {
             }
             None => false,
         },
-        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.')), kind),
-        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe), kind),
+        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.')), kind, shared_libc),
+        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe), kind, shared_libc),
         ("run", []) => {
             let dir = std::env::temp_dir().join(format!("hklc-run-{}", std::process::id()));
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -207,7 +235,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             let exe = dir.join(format!("program{exe_suffix}"));
-            let code = if build(file, &exe, kind) {
+            let code = if build(file, &exe, kind, shared_libc) {
                 match Command::new(&exe).status() {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(e) => {

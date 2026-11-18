@@ -808,6 +808,12 @@ program is linked with is the C library. `hklc run file.hkl` builds and runs.
 - `HKL_CC` names another compiler that reads LLVM IR and C, for example
   `HKL_CC="zig cc"`.
 - Targets are 64-bit. No target is written into the IR; clang builds for its own.
+- On Windows a program carries its own copy of the C library, so it runs on any
+  machine; that copy is about 108 KB, also for a program that does nothing. What the
+  hkl code itself adds is small: about 1 KB for a program that prints one line, since
+  everything that is not used is left out. `--shared-libc` uses the C library that is
+  installed on the machine instead: about 10 KB, but the program then needs the
+  Visual C++ runtime where it runs. On other systems the C library is always shared.
 
 Supported: all number types except `float16`/`float128`/`float256`, `bool`, `char`, `str`,
 `type`, `enum`, `ptr<T>`, `ref`/`borrow`, `T?`, `T!`, `?`, `none`, `From` (written or `auto`),
