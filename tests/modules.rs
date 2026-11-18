@@ -510,3 +510,25 @@ int main() {
     fails("c_name_system", "extern \"C\" { int32 f() as \"f\" amiga \"g\"; } int main() { return 0; }", "`amiga` is not a system this knows");
     fails("c_dots_elsewhere", "int f(copy int a, ...) { return a; } int main() { return 0; }", "only a C function, declared in `extern`, takes more arguments");
 }
+
+#[test]
+#[cfg(windows)]
+fn the_c_library_can_be_shared() {
+    // Only clang's own setup knows Microsoft's libraries by name.
+    if std::env::var("HKL_CC").is_ok() || !driver::compiler().arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let main = program("shared_libc", &[("main.hkl", "import std::io; import std::string; int main() { float half = 0.5; println(ref format \"half is {half}\"); return 0; }")]);
+    let dir = main.parent().unwrap().to_path_buf();
+    let build = |name: &str, extra: &[&str]| {
+        let exe = dir.join(name);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_hklc")).arg("build").arg(&main).arg("-o").arg(&exe).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let said = std::process::Command::new(&exe).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout).replace("\r\n", "\n"), "half is 0.5\n");
+        std::fs::metadata(&exe).unwrap().len()
+    };
+    let own_copy = build("own.exe", &[]);
+    let shared = build("shared.exe", &["--shared-libc"]);
+    assert!(shared * 3 < own_copy, "shared {shared} bytes, with its own copy {own_copy} bytes");
+}

@@ -132,6 +132,9 @@ const SHARED_LIBC: &[&str] = if cfg!(windows) {
         "/DEFAULTLIB:ucrt",
         "-Xlinker",
         "/DEFAULTLIB:vcruntime",
+        // `snprintf` and its relatives are only in here when the library is shared.
+        "-Xlinker",
+        "/DEFAULTLIB:legacy_stdio_definitions",
     ]
 } else {
     &[]
