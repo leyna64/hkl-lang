@@ -1,0 +1,140 @@
+// The words and signs a program is made of.
+
+import std::list;
+import std::string;
+
+// A stretch of the program text: from the byte `start` up to the byte `end`.
+public type Span {
+    public int start;
+    public int end;
+}
+
+// Reserved words that are not type names.
+public enum Kw {
+    Type, Enum, Interface, Extend, With, Auto, Mut, Const, Format, Mode, New, Return,
+    Switch, By, Default, If, Else, While, For, In, Break, Continue, Copy, Deep, Ref,
+    Borrow, Move, Dynamic, Function, Failable, Errorable, Heap, Stack, Ptr, Import,
+    Public, Unsafe, Extern, As, True, False, NoneValue, SelfValue,
+}
+
+// Built-in primitive types. They are keywords, so they may start lowercase.
+public enum Prim {
+    Int, Int8, Int16, Int32, Int64, Uint8, Uint16, Uint32, Uint64, Float, Float16,
+    Float32, Float64, Float128, Float256, Bool, Char, Void, Str,
+}
+
+// Everything that is neither a word nor a literal.
+public enum Punct {
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semi, Dot, DotDot, Colon,
+    ColonColon, FatArrow, Eq, EqEq, Ne, Lt,
+    // `>` is always a single token so that `List<List<int>>` closes cleanly. The
+    // parser reads two adjacent `>` as a right shift.
+    Gt,
+    Le, Ge, Plus, Minus, Star, Slash, Percent, Bang, Question, AndAnd, OrOr, Amp, Pipe,
+    Caret, Tilde, Shl, PlusEq, MinusEq, StarEq, SlashEq, PercentEq,
+}
+
+// A piece of the text after `format`.
+public enum FormatPiece {
+    String Text,
+    // The tokens between `{` and `}`, ending with `Eof`.
+    List<Token> Code,
+}
+
+public enum Tok {
+    // Starts lowercase or with `_`: values, functions, modules, lifetimes.
+    String Ident,
+    // Starts uppercase: user-defined types and enum variants.
+    String TypeIdent,
+    Kw Keyword,
+    Prim Primitive,
+    uint64 Int,
+    float Float,
+    String Str,
+    // The text after `format`: plain text, and the code between `{` and `}`.
+    List<FormatPiece> FormatStr,
+    char Char,
+    Punct Sign,
+    Eof,
+}
+
+public type Token {
+    public Tok tok;
+    public Span span;
+}
+
+public Kw? kw_from_word(ref str word) {
+    switch by word {
+        "type" => { return Kw::Type; }
+        "enum" => { return Kw::Enum; }
+        "interface" => { return Kw::Interface; }
+        "extend" => { return Kw::Extend; }
+        "with" => { return Kw::With; }
+        "auto" => { return Kw::Auto; }
+        "mut" => { return Kw::Mut; }
+        "const" => { return Kw::Const; }
+        "format" => { return Kw::Format; }
+        "mode" => { return Kw::Mode; }
+        "new" => { return Kw::New; }
+        "return" => { return Kw::Return; }
+        "switch" => { return Kw::Switch; }
+        "by" => { return Kw::By; }
+        "default" => { return Kw::Default; }
+        "if" => { return Kw::If; }
+        "else" => { return Kw::Else; }
+        "while" => { return Kw::While; }
+        "for" => { return Kw::For; }
+        "in" => { return Kw::In; }
+        "break" => { return Kw::Break; }
+        "continue" => { return Kw::Continue; }
+        "copy" => { return Kw::Copy; }
+        "deep" => { return Kw::Deep; }
+        "ref" => { return Kw::Ref; }
+        "borrow" => { return Kw::Borrow; }
+        "move" => { return Kw::Move; }
+        "dynamic" => { return Kw::Dynamic; }
+        "function" => { return Kw::Function; }
+        "failable" => { return Kw::Failable; }
+        "errorable" => { return Kw::Errorable; }
+        "heap" => { return Kw::Heap; }
+        "stack" => { return Kw::Stack; }
+        "ptr" => { return Kw::Ptr; }
+        "import" => { return Kw::Import; }
+        "public" => { return Kw::Public; }
+        "unsafe" => { return Kw::Unsafe; }
+        "extern" => { return Kw::Extern; }
+        "as" => { return Kw::As; }
+        "true" => { return Kw::True; }
+        "false" => { return Kw::False; }
+        "none" => { return Kw::NoneValue; }
+        "self" => { return Kw::SelfValue; }
+        default => { return none; }
+    }
+    return none;
+}
+
+public Prim? prim_from_word(ref str word) {
+    switch by word {
+        "int" => { return Prim::Int; }
+        "int8" => { return Prim::Int8; }
+        "int16" => { return Prim::Int16; }
+        "int32" => { return Prim::Int32; }
+        "int64" => { return Prim::Int64; }
+        "uint8" => { return Prim::Uint8; }
+        "uint16" => { return Prim::Uint16; }
+        "uint32" => { return Prim::Uint32; }
+        "uint64" => { return Prim::Uint64; }
+        "float" => { return Prim::Float; }
+        "float16" => { return Prim::Float16; }
+        "float32" => { return Prim::Float32; }
+        "float64" => { return Prim::Float64; }
+        "float128" => { return Prim::Float128; }
+        "float256" => { return Prim::Float256; }
+        "bool" => { return Prim::Bool; }
+        "char" => { return Prim::Char; }
+        "void" => { return Prim::Void; }
+        "str" => { return Prim::Str; }
+        default => { return none; }
+    }
+    return none;
+}

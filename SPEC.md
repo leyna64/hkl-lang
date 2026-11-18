@@ -986,7 +986,12 @@ The built-in declarations and the standard library are described under "Modules 
 4. Done: the compiler generates LLVM IR instead of C.
 5. Done: the runtime is written in hkl. Nothing in the project is C any more; a
    program relies on the C library and on clang to build it.
-3. Rewrite the compiler in hkl.
+3. Rewrite the compiler in hkl. Started: the compiler written in hkl is the package in
+   `compiler/`. It is ported stage by stage from the Rust source. Every stage that
+   exists in both prints its result in a fixed form (`hklc tokens file.hkl` for the
+   lexer), and a test runs both compilers on every hkl file in the repository and on
+   a list of hard cases, and compares what they print line for line. Done so far: the
+   lexer. Next: the syntax tree and the parser.
 
 ## Open questions
 

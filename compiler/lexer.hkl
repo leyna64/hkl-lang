@@ -1,0 +1,658 @@
+// Turns the text of a program into tokens.
+
+import std::list;
+import std::string;
+import token;
+
+extern "C" {
+    float strtod(copy ptr<uint8> text, copy ptr<ptr<uint8>> end);
+}
+
+// What is wrong with the text, and where.
+public type LexError {
+    public String message;
+    public int start;
+    public int end;
+}
+
+// Where the lexer is in the text.
+type Cursor {
+    int pos;
+    // Added to every position the lexer reports.
+    int base;
+    // Whether the previous token was a `.`: then digits are a tuple part, as in `pair.0.1`.
+    bool after_dot;
+    // Whether the previous token was `format`: then a text is read with its `{...}` parts.
+    bool after_format;
+}
+
+// The bytes the lexer looks for.
+const uint8 tab = 9;
+const uint8 newline = 10;
+const uint8 carriage_return = 13;
+const uint8 space = 32;
+const uint8 quote = 34;
+const uint8 apostrophe = 39;
+const uint8 star = 42;
+const uint8 dot = 46;
+const uint8 slash = 47;
+const uint8 backslash = 92;
+const uint8 underscore = 95;
+const uint8 open_brace = 123;
+const uint8 close_brace = 125;
+
+bool is_digit(copy uint8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool is_letter(copy uint8 b) {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+bool is_ident_start(copy uint8 b) {
+    return is_letter(copy b) || b == underscore;
+}
+
+bool is_ident_continue(copy uint8 b) {
+    return is_letter(copy b) || is_digit(copy b) || b == underscore;
+}
+
+// The byte `ahead` positions further on, or 0 at the end of the text.
+uint8 peek_at(ref str src, ref Cursor c, copy int ahead) {
+    int at = c.pos + ahead;
+    if at >= (ref src).len() {
+        return 0;
+    }
+    return (ref src).byte(copy at);
+}
+
+uint8 peek(ref str src, ref Cursor c) {
+    return peek_at(ref src, ref c, 0);
+}
+
+// An error about the text from `start` up to where the lexer is now.
+LexError fail(ref Cursor c, ref str message, copy int start) {
+    int end = if c.pos > start + 1 { c.pos; } else { start + 1; };
+    return new LexError(new String(ref message), c.base + start, c.base + end);
+}
+
+void!LexError skip_trivia(ref str src, borrow Cursor c) {
+    while true {
+        uint8 b = peek(ref src, ref c);
+        uint8 next = peek_at(ref src, ref c, 1);
+        if b == space || b == tab || b == carriage_return || b == newline {
+            c.pos += 1;
+        } else if b == slash && next == slash {
+            while c.pos < (ref src).len() && peek(ref src, ref c) != newline {
+                c.pos += 1;
+            }
+        } else if b == slash && next == star {
+            int start = copy c.pos;
+            c.pos += 2;
+            while true {
+                if c.pos >= (ref src).len() {
+                    c.pos = start + 2;
+                    return fail(ref c, "this block comment is never closed", copy start);
+                }
+                if peek(ref src, ref c) == star && peek_at(ref src, ref c, 1) == slash {
+                    c.pos += 2;
+                    break;
+                }
+                c.pos += 1;
+            }
+        } else {
+            return;
+        }
+    }
+    return;
+}
+
+Tok word(ref str src, borrow Cursor c) {
+    int start = copy c.pos;
+    while is_ident_continue(peek(ref src, ref c)) {
+        c.pos += 1;
+    }
+    str text = src[start..c.pos];
+    uint8 first = (ref text).byte(0);
+    if first >= 65 && first <= 90 {
+        return Tok::TypeIdent(new String(ref text));
+    }
+    switch by kw_from_word(ref text) {
+        some kw => { return Tok::Keyword(copy kw); }
+        none => {}
+    }
+    switch by prim_from_word(ref text) {
+        some prim => { return Tok::Primitive(copy prim); }
+        none => {}
+    }
+    return Tok::Ident(new String(ref text));
+}
+
+// The digits at the cursor, without the `_` that may stand between them. With
+// `any_letter`, letters count too: which of them are digits depends on the base.
+String digits(ref str src, borrow Cursor c, copy bool any_letter) {
+    mut String out = new String("");
+    while true {
+        uint8 b = peek(ref src, ref c);
+        bool valid = if any_letter { is_letter(copy b) || is_digit(copy b); } else { is_digit(copy b); };
+        if !valid && b != underscore {
+            break;
+        }
+        if b != underscore {
+            (borrow out).push_byte(copy b);
+        }
+        c.pos += 1;
+    }
+    return out;
+}
+
+// The whole number written in `text` in the base `radix`, or `none` if `text` is not
+// one or it does not fit in 64 bits.
+public uint64? parse_uint(ref str text, copy uint64 radix) {
+    if (ref text).len() == 0 {
+        return none;
+    }
+    mut uint64 value = 0;
+    for (int i in 0..(ref text).len()) {
+        uint8 b = (ref text).byte(copy i);
+        mut uint64 digit = 99;
+        if is_digit(copy b) {
+            digit = (b - 48) as uint64;
+        } else if b >= 97 && b <= 122 {
+            digit = (b - 97) as uint64 + 10;
+        } else if b >= 65 && b <= 90 {
+            digit = (b - 65) as uint64 + 10;
+        }
+        if digit >= radix {
+            return none;
+        }
+        if value > (0xFFFFFFFFFFFFFFFF - digit) / radix {
+            return none;
+        }
+        value = value * radix + digit;
+    }
+    return value;
+}
+
+float parse_float(ref str text) {
+    ptr<uint8> c_text = hkl_c_string(ref text);
+    float value = unsafe { strtod(copy c_text, 0 as ptr<ptr<uint8>>); };
+    hkl_c_string_free(copy c_text);
+    return value;
+}
+
+Tok!LexError number(ref str src, borrow Cursor c) {
+    int start = copy c.pos;
+    uint8 second = peek_at(ref src, ref c, 1);
+    mut uint64 radix = 10;
+    if peek(ref src, ref c) == 48 {
+        if second == 120 || second == 88 {
+            radix = 16;
+        }
+        if second == 98 || second == 66 {
+            radix = 2;
+        }
+    }
+
+    mut Tok tok = Tok::Eof;
+    if radix != 10 {
+        c.pos += 2;
+        String text = digits(ref src, borrow c, true);
+        switch by parse_uint(ref text, copy radix) {
+            some value => { tok = Tok::Int(copy value); }
+            none => {
+                if (ref text).len() == 0 {
+                    return fail(ref c, "this number has no digits", copy start);
+                }
+                return fail(ref c, "this is not a valid number for its base, or it does not fit in 64 bits", copy start);
+            }
+        }
+    } else {
+        mut String text = digits(ref src, borrow c, false);
+        mut bool is_float = false;
+        // `1.5` is a float, but `1..5` is a range and `1.foo` is a member access.
+        if !c.after_dot && peek(ref src, ref c) == dot && is_digit(peek_at(ref src, ref c, 1)) {
+            is_float = true;
+            c.pos += 1;
+            (borrow text).push_byte(copy dot);
+            String fraction = digits(ref src, borrow c, false);
+            (borrow text).push_str(ref fraction);
+        }
+        uint8 e = peek(ref src, ref c);
+        if e == 101 || e == 69 {
+            uint8 sign_byte = peek_at(ref src, ref c, 1);
+            int sign = if sign_byte == 43 || sign_byte == 45 { 1; } else { 0; };
+            if is_digit(peek_at(ref src, ref c, 1 + sign)) {
+                is_float = true;
+                (borrow text).push_byte(101);
+                if sign == 1 {
+                    (borrow text).push_byte(copy sign_byte);
+                }
+                c.pos += 1 + sign;
+                String exponent = digits(ref src, borrow c, false);
+                (borrow text).push_str(ref exponent);
+            }
+        }
+        if is_float {
+            tok = Tok::Float(parse_float(ref text));
+        } else {
+            switch by parse_uint(ref text, 10) {
+                some value => { tok = Tok::Int(copy value); }
+                none => { return fail(ref c, "this number does not fit in 64 bits", copy start); }
+            }
+        }
+    }
+
+    if is_ident_continue(peek(ref src, ref c)) {
+        while is_ident_continue(peek(ref src, ref c)) {
+            c.pos += 1;
+        }
+        return fail(ref c, "a number cannot be followed directly by letters", copy start);
+    }
+    return tok;
+}
+
+// How many bytes the character that starts with `first` takes in UTF-8.
+int char_size(copy uint8 first) {
+    if first >= 240 {
+        return 4;
+    }
+    if first >= 224 {
+        return 3;
+    }
+    if first >= 192 {
+        return 2;
+    }
+    return 1;
+}
+
+// Reads one character of a string or character literal, resolving escapes.
+char!LexError literal_char(ref str src, borrow Cursor c, copy int literal_start) {
+    if c.pos >= (ref src).len() {
+        return fail(ref c, "this literal is never closed", copy literal_start);
+    }
+    uint8 first = (ref src).byte(copy c.pos);
+    if first != backslash {
+        int size = char_size(copy first);
+        mut int code = first as int;
+        if size == 4 {
+            code = (first & 7) as int;
+        } else if size == 3 {
+            code = (first & 15) as int;
+        } else if size == 2 {
+            code = (first & 31) as int;
+        }
+        c.pos += 1;
+        for (int i in 1..size) {
+            code = code * 64 + ((peek(ref src, ref c) & 63) as int);
+            c.pos += 1;
+        }
+        return code as char;
+    }
+
+    int escape_start = copy c.pos;
+    c.pos += 1;
+    uint8 e = peek(ref src, ref c);
+    c.pos += 1;
+    if e == 110 {
+        return '\n';
+    }
+    if e == 116 {
+        return '\t';
+    }
+    if e == 114 {
+        return '\r';
+    }
+    if e == 48 {
+        return '\0';
+    }
+    if e == backslash {
+        return '\\';
+    }
+    if e == quote {
+        return '"';
+    }
+    if e == apostrophe {
+        return '\'';
+    }
+    if e == 120 {
+        if c.pos + 2 <= (ref src).len() {
+            switch by parse_uint(src[c.pos..c.pos + 2], 16) {
+                some value => {
+                    if value < 128 {
+                        c.pos += 2;
+                        return (value as int) as char;
+                    }
+                }
+                none => {}
+            }
+        }
+        return fail(ref c, "`\\x` needs two hex digits with a value below 80", copy escape_start);
+    }
+    if e == 117 {
+        if peek(ref src, ref c) == open_brace {
+            mut int close = c.pos + 1;
+            while close < (ref src).len() && (ref src).byte(copy close) != close_brace {
+                close += 1;
+            }
+            if close < (ref src).len() {
+                switch by parse_uint(src[c.pos + 1..close], 16) {
+                    some value => {
+                        // Every code point but the halves of a surrogate pair is a character.
+                        if value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF) {
+                            c.pos = close + 1;
+                            return (value as int) as char;
+                        }
+                    }
+                    none => {}
+                }
+            }
+        }
+        return fail(ref c, "`\\u` needs a Unicode code point like `\\u{1F600}`", copy escape_start);
+    }
+    return fail(ref c, "unknown escape sequence", copy escape_start);
+}
+
+Tok!LexError string(ref str src, borrow Cursor c) {
+    int start = copy c.pos;
+    c.pos += 1;
+    mut String out = new String("");
+    while true {
+        uint8 b = peek(ref src, ref c);
+        if b == quote {
+            c.pos += 1;
+            return Tok::Str(move out);
+        }
+        if c.pos >= (ref src).len() || b == newline {
+            c.pos = start + 1;
+            return fail(ref c, "this string is never closed", copy start);
+        }
+        char one = literal_char(ref src, borrow c, copy start)?;
+        (borrow out).push_char(copy one);
+    }
+    return Tok::Eof;
+}
+
+// Whether a text is nothing but spaces and line breaks.
+bool is_blank(ref str text) {
+    for (int i in 0..(ref text).len()) {
+        if (ref text).byte(copy i) > space {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The text after `format`. What is between `{` and `}` is code, read as tokens right
+// here so that they keep their places in the file. `{{` and `}}` are braces.
+Tok!LexError format_string(ref str src, borrow Cursor c) {
+    int start = copy c.pos;
+    c.pos += 1;
+    mut List<FormatPiece> pieces = new List<FormatPiece>();
+    mut String text = new String("");
+    while true {
+        uint8 b = peek(ref src, ref c);
+        uint8 next = peek_at(ref src, ref c, 1);
+        if b == quote {
+            c.pos += 1;
+            if (ref text).len() > 0 {
+                (borrow pieces).push(FormatPiece::Text(move text));
+            }
+            return Tok::FormatStr(move pieces);
+        }
+        if c.pos >= (ref src).len() || b == newline {
+            c.pos = start + 1;
+            return fail(ref c, "this string is never closed", copy start);
+        }
+        if b == open_brace && next == open_brace {
+            (borrow text).push_byte(copy open_brace);
+            c.pos += 2;
+            continue;
+        }
+        if b == close_brace && next == close_brace {
+            (borrow text).push_byte(copy close_brace);
+            c.pos += 2;
+            continue;
+        }
+        if b == close_brace {
+            int at = copy c.pos;
+            c.pos += 1;
+            return fail(ref c, "a `}` in a `format` text is written `}}`", copy at);
+        }
+        if b == open_brace {
+            int open = copy c.pos;
+            c.pos += 1;
+            int code_start = copy c.pos;
+            mut int depth = 0;
+            while true {
+                uint8 inner = peek(ref src, ref c);
+                if inner == 0 || inner == newline {
+                    c.pos = open + 1;
+                    return fail(ref c, "this `{` is never closed: a `{` in a `format` text is written `{{`", copy open);
+                }
+                // A text inside the code may hold braces of its own.
+                if inner == quote {
+                    c.pos += 1;
+                    while true {
+                        uint8 q = peek(ref src, ref c);
+                        if q == quote || q == 0 || q == newline {
+                            break;
+                        }
+                        if q == backslash {
+                            c.pos += 2;
+                        } else {
+                            c.pos += 1;
+                        }
+                    }
+                    c.pos += 1;
+                    continue;
+                }
+                if inner == open_brace {
+                    depth += 1;
+                    c.pos += 1;
+                    continue;
+                }
+                if inner == close_brace {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                c.pos += 1;
+            }
+            str code = src[code_start..c.pos];
+            c.pos += 1;
+            if is_blank(ref code) {
+                return fail(ref c, "there is nothing between `{` and `}`", copy open);
+            }
+            if (ref text).len() > 0 {
+                (borrow pieces).push(FormatPiece::Text(move text));
+                text = new String("");
+            }
+            List<Token> inside = lex_at(ref code, c.base + code_start)?;
+            (borrow pieces).push(FormatPiece::Code(move inside));
+            continue;
+        }
+        char one = literal_char(ref src, borrow c, copy start)?;
+        (borrow text).push_char(copy one);
+    }
+    return Tok::Eof;
+}
+
+Tok!LexError char_literal(ref str src, borrow Cursor c) {
+    int start = copy c.pos;
+    c.pos += 1;
+    uint8 b = peek(ref src, ref c);
+    if b == apostrophe || b == newline || b == 0 {
+        return fail(ref c, "a character literal needs exactly one character", copy start);
+    }
+    char one = literal_char(ref src, borrow c, copy start)?;
+    if peek(ref src, ref c) != apostrophe {
+        return fail(ref c, "a character literal needs exactly one character and a closing `'`", copy start);
+    }
+    c.pos += 1;
+    return Tok::Char(copy one);
+}
+
+Tok!LexError punct(ref str src, borrow Cursor c) {
+    int start = copy c.pos;
+    uint8 a = peek(ref src, ref c);
+    uint8 b = peek_at(ref src, ref c, 1);
+    mut int size = 2;
+    mut bool known = true;
+    mut Punct found = Punct::Dot;
+    if a == 58 && b == 58 {
+        found = Punct::ColonColon;
+    } else if a == 61 && b == 62 {
+        found = Punct::FatArrow;
+    } else if a == 61 && b == 61 {
+        found = Punct::EqEq;
+    } else if a == 33 && b == 61 {
+        found = Punct::Ne;
+    } else if a == 60 && b == 61 {
+        found = Punct::Le;
+    } else if a == 62 && b == 61 {
+        found = Punct::Ge;
+    } else if a == 60 && b == 60 {
+        found = Punct::Shl;
+    } else if a == 38 && b == 38 {
+        found = Punct::AndAnd;
+    } else if a == 124 && b == 124 {
+        found = Punct::OrOr;
+    } else if a == 43 && b == 61 {
+        found = Punct::PlusEq;
+    } else if a == 45 && b == 61 {
+        found = Punct::MinusEq;
+    } else if a == 42 && b == 61 {
+        found = Punct::StarEq;
+    } else if a == 47 && b == 61 {
+        found = Punct::SlashEq;
+    } else if a == 37 && b == 61 {
+        found = Punct::PercentEq;
+    } else if a == 46 && b == 46 {
+        found = Punct::DotDot;
+    } else {
+        size = 1;
+        if a == 40 {
+            found = Punct::LParen;
+        } else if a == 41 {
+            found = Punct::RParen;
+        } else if a == 123 {
+            found = Punct::LBrace;
+        } else if a == 125 {
+            found = Punct::RBrace;
+        } else if a == 91 {
+            found = Punct::LBracket;
+        } else if a == 93 {
+            found = Punct::RBracket;
+        } else if a == 44 {
+            found = Punct::Comma;
+        } else if a == 59 {
+            found = Punct::Semi;
+        } else if a == 46 {
+            found = Punct::Dot;
+        } else if a == 58 {
+            found = Punct::Colon;
+        } else if a == 61 {
+            found = Punct::Eq;
+        } else if a == 60 {
+            found = Punct::Lt;
+        } else if a == 62 {
+            found = Punct::Gt;
+        } else if a == 43 {
+            found = Punct::Plus;
+        } else if a == 45 {
+            found = Punct::Minus;
+        } else if a == 42 {
+            found = Punct::Star;
+        } else if a == 47 {
+            found = Punct::Slash;
+        } else if a == 37 {
+            found = Punct::Percent;
+        } else if a == 33 {
+            found = Punct::Bang;
+        } else if a == 63 {
+            found = Punct::Question;
+        } else if a == 38 {
+            found = Punct::Amp;
+        } else if a == 124 {
+            found = Punct::Pipe;
+        } else if a == 94 {
+            found = Punct::Caret;
+        } else if a == 126 {
+            found = Punct::Tilde;
+        } else {
+            known = false;
+        }
+    }
+    if !known {
+        // A character that starts nothing: the whole character, which may be several bytes.
+        mut int width = char_size(copy a);
+        if start + width > (ref src).len() {
+            width = (ref src).len() - start;
+        }
+        mut String message = new String("unexpected character `");
+        (borrow message).push_str(src[start..start + width]);
+        (borrow message).push_str("`");
+        c.pos += width;
+        return fail(ref c, ref message, copy start);
+    }
+    c.pos += size;
+    return Tok::Sign(copy found);
+}
+
+Token!LexError next_token(ref str src, borrow Cursor c) {
+    skip_trivia(ref src, borrow c)?;
+    int start = copy c.pos;
+    if start >= (ref src).len() {
+        return new Token(Tok::Eof, new Span(c.base + start, c.base + start));
+    }
+
+    uint8 b = peek(ref src, ref c);
+    mut Tok tok = Tok::Eof;
+    if is_ident_start(copy b) {
+        tok = word(ref src, borrow c);
+    } else if is_digit(copy b) {
+        tok = number(ref src, borrow c)?;
+    } else if b == quote && c.after_format {
+        tok = format_string(ref src, borrow c)?;
+    } else if b == quote {
+        tok = string(ref src, borrow c)?;
+    } else if b == apostrophe {
+        tok = char_literal(ref src, borrow c)?;
+    } else {
+        tok = punct(ref src, borrow c)?;
+    }
+    c.after_dot = switch by tok {
+        Tok::Sign Punct::Dot => true,
+        default => false,
+    };
+    c.after_format = switch by tok {
+        Tok::Keyword Kw::Format => true,
+        default => false,
+    };
+    return new Token(move tok, new Span(c.base + start, c.base + c.pos));
+}
+
+// The tokens of `src`, ending with `Eof`. `base` is where `src` starts in the whole
+// program: every position in the result has it added.
+public List<Token>!LexError lex_at(ref str src, copy int base) {
+    mut Cursor c = new Cursor(0, copy base, false, false);
+    mut List<Token> tokens = new List<Token>();
+    while true {
+        Token token = next_token(ref src, borrow c)?;
+        bool done = switch by token.tok {
+            Tok::Eof => true,
+            default => false,
+        };
+        (borrow tokens).push(move token);
+        if done {
+            return tokens;
+        }
+    }
+    return tokens;
+}
+
+public List<Token>!LexError lex(ref str src) {
+    return lex_at(ref src, 0);
+}

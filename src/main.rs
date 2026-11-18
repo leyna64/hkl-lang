@@ -4,10 +4,12 @@ use std::process::{Command, ExitCode};
 use hklc::diag::Diag;
 use hklc::codegen::Options;
 use hklc::driver::{self, SourceMap};
+use hklc::token::{FormatPiece, Tok, Token};
 use hklc::{lexer, parser};
 
 const USAGE: &str = "usage:
   hklc lex <file.hkl>               print the tokens
+  hklc tokens <file.hkl>            print the tokens, one per line, in a fixed form
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -149,6 +151,49 @@ const SHARED_LIBC: &[&str] = if cfg!(windows) {
     &[]
 };
 
+/// The bytes of a text as hex digits, or `-` for an empty text.
+fn hex_bytes(text: &str) -> String {
+    if text.is_empty() {
+        return "-".to_string();
+    }
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes one line per token: where it is, what kind it is, and its text or value. The
+/// compiler written in hkl prints the same, which is how the two are kept in step.
+fn dump_tokens(tokens: &[Token], src: &str, indent: &str, out: &mut String) {
+    for token in tokens {
+        let text = src.get(token.span.start as usize..token.span.end as usize).unwrap_or("");
+        out.push_str(&format!("{indent}{}..{} ", token.span.start, token.span.end));
+        match &token.tok {
+            Tok::Ident(_) => out.push_str(&format!("ident {text}")),
+            Tok::TypeIdent(_) => out.push_str(&format!("type {text}")),
+            Tok::Kw(_) => out.push_str(&format!("kw {text}")),
+            Tok::Prim(_) => out.push_str(&format!("prim {text}")),
+            Tok::Int(value) => out.push_str(&format!("int {value}")),
+            Tok::Float(value) => out.push_str(&format!("float {:016x}", value.to_bits())),
+            Tok::Str(value) => out.push_str(&format!("str {}", hex_bytes(value))),
+            Tok::FormatStr(pieces) => {
+                out.push_str(&format!("format {}\n", pieces.len()));
+                for piece in pieces {
+                    match piece {
+                        FormatPiece::Text(value) => out.push_str(&format!("{indent}  text {}\n", hex_bytes(value))),
+                        FormatPiece::Code(inside) => {
+                            out.push_str(&format!("{indent}  code {}\n", inside.len()));
+                            dump_tokens(inside, src, &format!("{indent}    "), out);
+                        }
+                    }
+                }
+                continue;
+            }
+            Tok::Char(value) => out.push_str(&format!("char {}", *value as u32)),
+            Tok::Eof => out.push_str("eof"),
+            _ => out.push_str(&format!("punct {text}")),
+        }
+        out.push('\n');
+    }
+}
+
 /// How a program is built.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -209,6 +254,16 @@ fn main() -> ExitCode {
                     false
                 }
             }
+        }
+        ("tokens", []) => {
+            let Some((source, _)) = read(file) else { return ExitCode::from(2) };
+            let mut out = String::new();
+            match lexer::lex(&source) {
+                Ok(tokens) => dump_tokens(&tokens, &source, "", &mut out),
+                Err(diag) => out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg)),
+            }
+            print!("{out}");
+            true
         }
         ("parse", []) => {
             let Some((source, map)) = read(file) else { return ExitCode::from(2) };
