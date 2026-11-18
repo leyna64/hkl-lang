@@ -703,6 +703,9 @@ The built-in declarations and the standard library are described under "Modules 
    The compiler reports every syntax error of a run, not only the first: after one it
    skips to the end of the statement or declaration and goes on. Names and types are
    only checked once the syntax is right.
+   `hklc build --debug` builds for a debugger: no optimisation, and every statement is
+   marked with the hkl line it comes from, so a debugger for native code steps through
+   the hkl source. The VS Code extension uses it for F5.
 3. Rewrite the compiler in hkl.
 
 ## Open questions

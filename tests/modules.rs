@@ -319,3 +319,19 @@ fn nothing_of_the_library_is_there_without_an_import() {
          int main() { assert(\"abc\".len() == 3, \"length\"); if size_of::<int>() != 8 { panic(\"size\"); } return 0; }",
     )]);
 }
+
+#[test]
+fn a_debug_build_names_the_hkl_lines() {
+    let main = program("debug_lines", &[("main.hkl", "import helper;\n\nint main() {\n    int a = twice(2);\n    return a - 4;\n}\n"), ("helper.hkl", "public int twice(copy int n) {\n    return n * 2;\n}\n")]);
+    let (map, result) = driver::check_files(&main);
+    let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
+    let c = driver::emit_c_debug(&checked, &map).unwrap();
+    let marks: Vec<&str> = c.lines().filter(|line| line.starts_with("#line ")).collect();
+    assert!(marks.iter().any(|m| m.starts_with("#line 4 \"") && m.ends_with("main.hkl\"")), "{marks:#?}");
+    assert!(marks.iter().any(|m| m.starts_with("#line 5 \"") && m.ends_with("main.hkl\"")), "{marks:#?}");
+    assert!(marks.iter().any(|m| m.starts_with("#line 2 \"") && m.ends_with("helper.hkl\"")), "{marks:#?}");
+    // Paths are written so that C reads them as they are.
+    assert!(marks.iter().all(|m| !m.contains('\\')), "{marks:#?}");
+    // A normal build has none.
+    assert!(!driver::emit_c(&checked).unwrap().contains("#line"));
+}

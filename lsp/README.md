@@ -49,9 +49,40 @@ server from the command palette.
 | Outline | Types with fields, enums with variants, interfaces, `extend` blocks with methods, functions, module-level variables. |
 | Completion | Declarations of the file, the modules it imports and the language's built-in ones, keywords, names used in the file; after `Type::` its variants and methods; after `.` fields and methods. |
 
+## Build, run and debug
+
+The extension also carries the compiler (`hklc`), so the usual commands work on the
+`.hkl` file that is open, with no `launch.json` or `tasks.json`:
+
+| Key | What happens |
+|---|---|
+| Ctrl+Shift+B | Offers the tasks `hkl: build`, `hkl: run` and `hkl: check` for the open file. `build` can be made the default build task. |
+| Ctrl+F5 (Run Without Debugging) | Builds the file and runs the program in a terminal, which stays open at the end and shows the exit code. |
+| F5 (Start Debugging) | Builds with `hklc build --debug` and starts the program under a debugger. Breakpoints set in `.hkl` files stop there, and stepping follows the hkl source. |
+
+The same is behind the run button in the editor title and the commands `hkl: Build
+File`, `hkl: Run File` and `hkl: Debug File`.
+
+- Programs are built into a `build` folder next to the main file: `main.exe`,
+  `main-debug.exe`, and the generated C beside them. Files are saved before a build.
+- If the build fails, the compiler's messages are shown in the "hkl" output.
+- F5 hands the built program to a debugger for native code, because hkl compiles
+  through C: the C/C++ extension (`ms-vscode.cpptools`) or CodeLLDB
+  (`vadimcn.vscode-lldb`). Without either the program just runs, and a message says so.
+- `hklc build --debug` marks every statement with its hkl line (`#line`) and turns
+  optimisation off. Variables appear under the names they have in the generated C: the
+  hkl name with a number behind it (`total_7`); a reference shows as a pointer.
+  Functions of the standard library have no file on disk to step into.
+- A `launch.json` entry of type `hkl` can set `program` (default `${file}`), `args`,
+  `cwd`, `release` and `stopAtEntry`. A `tasks.json` entry of type `hkl` takes
+  `command` (`build`, `run`, `check`), `file` and `release`.
+- `hkl.compiler.path` names another compiler. Left empty, the one in the extension is
+  used, then one built in the source tree (`target/release`, `target/debug`), then
+  `hklc` on the PATH. `clang` must be on the PATH, as for `hklc build`.
+
 Limits, so nothing surprises:
 
-- The parser stops at the first syntax error, so a file with a syntax error shows that
+- The server reports the first syntax error only, so a file with a syntax error shows that
   one error; type errors return once it parses. Highlighting, definitions and
   completion keep working meanwhile, because they are computed from tokens and do not
   need the file to parse.

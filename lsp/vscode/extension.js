@@ -1,4 +1,5 @@
-// Starts the hkl language server for `.hkl` files.
+// Starts the hkl language server for `.hkl` files, and adds build, run and debug
+// (see `run.js`).
 //
 // The syntax highlighting itself needs no code: the grammar in `syntaxes/` colours a
 // file the moment it opens. The server then adds what only the compiler knows:
@@ -9,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const vscode = require('vscode');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
+const run = require('./run');
 
 const EXE = process.platform === 'win32' ? 'hkl-lsp.exe' : 'hkl-lsp';
 
@@ -94,6 +96,7 @@ async function stop() {
 }
 
 async function activate(context) {
+    run.register(context);
     context.subscriptions.push(
         vscode.commands.registerCommand('hkl.restartServer', async () => {
             await stop();

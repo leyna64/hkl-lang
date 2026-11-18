@@ -1,6 +1,8 @@
 node_modules/**
 test/**
 extension.js
+run.js
+runconfig.js
 *.vsix
 .vscodeignore
 package-lock.json

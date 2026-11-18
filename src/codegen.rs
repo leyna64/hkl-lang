@@ -26,7 +26,29 @@ use crate::typeck::{assignable, bind, key_of, strip, subst, void, with_mode, Ty,
 type TypeMap = HashMap<String, Ty>;
 
 pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>) -> Result<String, Vec<Diag>> {
+    generate_with_lines(module, info, block_modes, Vec::new())
+}
+
+/// One source file, for a debugger: where it is, and where each of its lines starts.
+pub struct DebugFile {
+    /// The position at which the file starts within the whole program.
+    pub start: u32,
+    /// The path a debugger opens.
+    pub path: String,
+    /// The position of the first character of every line.
+    pub line_starts: Vec<u32>,
+}
+
+/// Like `generate`, and with `files` given every statement is marked with the hkl line
+/// it comes from, so a debugger steps through the hkl source instead of the C.
+pub fn generate_with_lines(
+    module: &Module,
+    info: &TypeInfo,
+    block_modes: &HashMap<Span, Mode>,
+    files: Vec<DebugFile>,
+) -> Result<String, Vec<Diag>> {
     let mut g = Gen {
+        debug_files: files,
         structs: HashMap::new(),
         enums: HashMap::new(),
         interfaces: HashMap::new(),
@@ -179,6 +201,8 @@ struct Gen<'a> {
     info: &'a TypeInfo,
     block_modes: &'a HashMap<Span, Mode>,
     diags: Vec<Diag>,
+    /// The source files, when the program is built for a debugger.
+    debug_files: Vec<DebugFile>,
 
     // Sections of the output file, in order.
     forward: String,
@@ -1279,10 +1303,22 @@ impl<'a> Gen<'a> {
 
     // ----- statements -----
 
+    /// For a debugger: says which hkl line the C code that follows comes from.
+    fn mark_line(&mut self, span: Span) {
+        let Some(file) = self.debug_files.iter().rev().find(|file| file.start <= span.start) else { return };
+        let line = file.line_starts.partition_point(|start| *start <= span.start).max(1);
+        let directive = format!("#line {line} \"{}\"\n", file.path);
+        self.out.push_str(&directive);
+    }
+
     /// Generates statements. The value of the last one goes to `dest`, if there is one.
     fn stmts(&mut self, stmts: &'a [Stmt], dest: Option<&Dest>) {
         for (i, stmt) in stmts.iter().enumerate() {
             let mark = self.scopes.last().map_or(0, |scope| scope.len());
+            self.mark_line(match stmt {
+                Stmt::Let(decl) => decl.span,
+                Stmt::Expr(expr) => expr.span,
+            });
             match stmt {
                 // What a declaration refers to must stay: `ref Res r = ref make();`.
                 // Its temporaries live to the end of the block.

@@ -340,6 +340,24 @@ fn find_module(segments: &[String], package: Option<usize>, packages: &mut Vec<P
 }
 
 /// Compiles a checked program to C.
+/// Generates C in which every statement names the hkl line it comes from, so that a
+/// debugger shows and steps through the hkl source.
+pub fn emit_c_debug(checked: &Checked, map: &SourceMap) -> Result<String, Vec<Diag>> {
+    let files = map
+        .files
+        .iter()
+        .map(|file| {
+            // The full path, so the debugger finds the file wherever it is started.
+            let path = std::fs::canonicalize(&file.name).map_or(file.name.clone(), |p| p.display().to_string());
+            let path = path.trim_start_matches(r"\\?\").replace('\\', "/");
+            let mut line_starts = vec![file.start];
+            line_starts.extend(file.text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| file.start + i as u32 + 1));
+            codegen::DebugFile { start: file.start, path, line_starts }
+        })
+        .collect();
+    codegen::generate_with_lines(&checked.module, &checked.types, &checked.block_modes, files)
+}
+
 pub fn emit_c(checked: &Checked) -> Result<String, Vec<Diag>> {
     codegen::generate(&checked.module, &checked.types, &checked.block_modes)
 }

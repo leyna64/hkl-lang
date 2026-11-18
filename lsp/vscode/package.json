@@ -1,7 +1,7 @@
 {
   "name": "hkl-vscode",
   "displayName": "hkl",
-  "description": "hkl language support: syntax highlighting and live type checking through the hkl language server",
+  "description": "hkl language support: syntax highlighting, live type checking through the hkl language server, and build, run and debug",
   "version": "0.1.0",
   "publisher": "hkl",
   "private": true,
@@ -10,7 +10,8 @@
     "vscode": "^1.82.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Debuggers"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -82,6 +83,11 @@
           "type": "string",
           "default": "",
           "description": "Path to the hkl-lsp program. Empty: use the one that comes with the extension, then one built in lsp/server/target, then `hkl-lsp` on the PATH."
+        },
+        "hkl.compiler.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the hklc compiler, used to build, run and debug. Empty: use the one that comes with the extension, then one built in the hkl source tree (target/release, target/debug), then `hklc` on the PATH."
         }
       }
     },
@@ -89,11 +95,149 @@
       {
         "command": "hkl.restartServer",
         "title": "hkl: Restart Language Server"
+      },
+      {
+        "command": "hkl.buildFile",
+        "title": "hkl: Build File",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "hkl.runFile",
+        "title": "hkl: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "hkl.debugFile",
+        "title": "hkl: Debug File",
+        "icon": "$(debug-alt)"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "hkl.runFile",
+          "when": "resourceLangId == hkl",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hkl.debugFile",
+          "when": "resourceLangId == hkl",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "hkl.buildFile",
+          "when": "editorLangId == hkl"
+        },
+        {
+          "command": "hkl.runFile",
+          "when": "editorLangId == hkl"
+        },
+        {
+          "command": "hkl.debugFile",
+          "when": "editorLangId == hkl"
+        }
+      ]
+    },
+    "breakpoints": [
+      {
+        "language": "hkl"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "hkl",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "build",
+              "run",
+              "check"
+            ],
+            "description": "What the compiler does with the file."
+          },
+          "file": {
+            "type": "string",
+            "description": "The main file of the program. Left out: the file that is open."
+          },
+          "release": {
+            "type": "boolean",
+            "description": "Leave out the overflow checks and optimise harder."
+          }
+        }
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "hkl",
+        "label": "hkl",
+        "languages": [
+          "hkl"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The main file of the program.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The arguments the program is started with.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The folder the program runs in. Left out: the folder of the main file."
+              },
+              "release": {
+                "type": "boolean",
+                "description": "Build with `--release` instead of for the debugger.",
+                "default": false
+              },
+              "stopAtEntry": {
+                "type": "boolean",
+                "description": "Stop at the start of the program.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "hkl",
+            "request": "launch",
+            "name": "Run hkl file",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "hkl: Run File",
+            "description": "Build the open hkl file and run it under the debugger.",
+            "body": {
+              "type": "hkl",
+              "request": "launch",
+              "name": "Run hkl file",
+              "program": "^\"\\${file}\"",
+              "args": []
+            }
+          }
+        ]
       }
     ]
   },
   "scripts": {
-    "test": "node test/grammar.test.js",
+    "test": "node test/grammar.test.js && node test/runconfig.test.js",
     "build": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --outfile=dist/extension.js",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o hkl-vscode.vsix"
   },
@@ -105,5 +249,10 @@
     "esbuild": "^0.24.0",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.1.0"
-  }
+  },
+  "activationEvents": [
+    "onDebugResolve:hkl",
+    "onDebugInitialConfigurations",
+    "onTaskType:hkl"
+  ]
 }

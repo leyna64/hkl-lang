@@ -1,4 +1,4 @@
-# Builds the hkl language server and the VS Code extension that contains it.
+# Builds the hkl language server, the compiler, and the VS Code extension that contains both.
 #
 #   .\lsp\build.ps1             build, test, package lsp\vscode\hkl-vscode.vsix
 #   .\lsp\build.ps1 -Install    ... and install the extension into VS Code
@@ -35,6 +35,11 @@ Invoke-Step 'server build' { cargo build --release --manifest-path $manifest }
 $bundled = Join-Path $extension 'server'
 New-Item -ItemType Directory -Force $bundled | Out-Null
 Copy-Item (Join-Path $server 'target\release\hkl-lsp.exe') $bundled -Force
+
+# The compiler goes in too: the extension builds, runs and debugs programs with it.
+$root = Split-Path $lsp -Parent
+Invoke-Step 'compiler build' { cargo build --release --manifest-path (Join-Path $root 'Cargo.toml') }
+Copy-Item (Join-Path $root 'target\release\hklc.exe') $bundled -Force
 
 Push-Location $extension
 try {
