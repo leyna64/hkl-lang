@@ -1007,7 +1007,12 @@ impl Parser {
             ExprKind::Unary { op, expr: Box::new(self.unary()?) }
         } else if self.at_kw(Kw::Heap) {
             self.bump();
-            ExprKind::Heap(Box::new(self.unary()?))
+            let mut held = self.unary()?;
+            // `heap function ...`: the closure keeps what it captures in the allocation.
+            if let ExprKind::Closure(closure) = &mut held.kind {
+                closure.owning = true;
+            }
+            ExprKind::Heap(Box::new(held))
         } else if let Some(mode) = self.mode() {
             self.bump();
             ExprKind::Mode { mode, expr: Box::new(self.unary()?) }
@@ -1106,8 +1111,8 @@ impl Parser {
                     self.comma_list(Tok::RParen, |p| {
                         let start = p.span();
                         let mode = match p.mode() {
-                            Some(mode @ (Mode::Copy | Mode::Ref | Mode::Borrow)) => mode,
-                            Some(_) => return p.err("a closure captures with `copy`, `ref` or `borrow`: it cannot own a value"),
+                            Some(mode @ (Mode::Copy | Mode::Ref | Mode::Borrow | Mode::Move)) => mode,
+                            Some(_) => return p.err("a closure captures with `copy`, `ref`, `borrow` or `move`"),
                             None => return p.err("say how the closure captures this variable: `copy`, `ref` or `borrow`"),
                         };
                         p.bump();
@@ -1124,7 +1129,7 @@ impl Parser {
                     Vec::new()
                 };
                 let body = self.block()?;
-                ExprKind::Closure(Box::new(Closure { ret_mode: ret.mode, ret: ret.ty, params, captures, body }))
+                ExprKind::Closure(Box::new(Closure { ret_mode: ret.mode, ret: ret.ty, params, captures, owning: false, body }))
             }
             Tok::Int(v) => {
                 self.bump();

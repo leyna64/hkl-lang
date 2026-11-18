@@ -1164,7 +1164,7 @@ fn closures_are_checked() {
     );
     fails("int f() { function<int()> g = function int() with (copy missing) { return 1; }; return g(); }", "cannot find `missing`");
     fails("int f(copy int n) { function<int()> g = function int() with (n) { return n; }; return g(); }", "say how the closure captures");
-    fails("int f(move String s) { function<int()> g = function int() with (move s) { return 1; }; return g(); }", "captures with `copy`, `ref` or `borrow`");
+    fails("int f(move String s) { function<int()> g = function int() with (move s) { return 1; }; return g(); }", "it cannot take `s` over");
     fails("int f(move String s) { function<int()> g = function int() with (copy s) { return 1; }; return g(); }", "owns a resource");
     fails("int f(copy int n) { function<int()> g = function int() with (copy n, ref n) { return n; }; return g(); }", "`n` is captured twice");
     // The body is checked like a function.
@@ -1410,4 +1410,86 @@ fn a_value_of_a_generic_type_is_moved_unless_copied() {
         "`String`",
     );
     passes("T pick<T>(move T a, move T b, copy bool first) { if first { return a; } return b; } int main() { String s = pick(new String(\"a\"), new String(\"b\"), true); return pick(1, 2, false); }");
+}
+
+#[test]
+fn closures_that_own_what_they_capture() {
+    let decls = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        type Step = heap<function<int(copy int)>>;
+        Step adder(copy int n) {{ return heap function int(copy int x) with (copy n) {{ return x + n; }}; }}
+        Step holder(move Res res) {{ return heap function int(copy int x) with (move res) {{ return x * res.id; }}; }}
+        heap<function<int()>> counter(move String text) {{
+            return heap function int() with (move text) {{ return (ref text).len(); }};
+        }}
+        int apply(copy function<int(copy int)> f, copy int x) {{ return f(copy x); }}
+        int twice(copy int x) {{ return x * 2; }}
+        type Machine {{ Step step; int start; }}"
+    );
+    let body = "
+        Step add = adder(5);
+        show(add(1)); show(add(2));
+        heap<function<int()>> size = counter(new String(\"four\"));
+        show(size()); show(size());
+        mut List<Step> steps = new List<Step>();
+        (borrow steps).push(adder(1)); (borrow steps).push(adder(10)); (borrow steps).push(heap twice);
+        mut int value = 0;
+        for (int i in 0..(ref steps).len()) { value = apply(*steps[i], copy value); }
+        show(copy value);
+        // What a closure took over is released with the closure, once.
+        {
+            Step times = holder(new Res(7));
+            show(times(3));
+            show(100);
+        }
+        show(200);
+        Machine machine = new Machine(holder(new Res(9)), 2);
+        show((machine.step)(copy machine.start));
+        Step moved = move add;
+        show(moved(0));";
+    let Some(text) = output("owning_closures", &decls, body) else { return };
+    assert_eq!(text, "6\n7\n4\n4\n22\n21\n100\n-7\n200\n18\n5\n-9\n");
+}
+
+#[test]
+fn owning_closures_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let passes = |source: &str| {
+        let full = with_std(source);
+        if let Err(diags) = driver::check(&full) {
+            let errors: Vec<_> = diags.into_iter().filter(|d| !d.is_warning).collect();
+            assert!(errors.is_empty(), "{errors:#?}");
+        }
+    };
+    // Only a closure made with `heap` can take a value over.
+    fails(
+        "int f(move String s) { function<int()> g = function int() with (move s) { return 1; }; return g(); }",
+        "it cannot take `s` over: make the closure with `heap function ...`",
+    );
+    // What was taken over is gone outside, and stays inside.
+    fails(
+        "int f(move String s) { heap<function<int()>> g = heap function int() with (move s) { return (ref s).len(); }; return (ref s).len(); }",
+        "`s` was moved away",
+    );
+    fails(
+        "void take(move String s) { } void f(move String s) { heap<function<void()>> g = heap function void() with (move s) { take(move s); }; g(); }",
+        "`s` is only a view of a value that something else owns",
+    );
+    // References are still followed: a `heap` closure that refers to a local cannot leave.
+    fails(
+        "heap<function<int()>> f() { int n = 3; return heap function int() with (ref n) { return n; }; }",
+        "this returns a reference to `n`",
+    );
+    // The function value read out of the allocation is only good while the allocation is.
+    fails(
+        "function<int()> f() { heap<function<int()>> g = heap function int() { return 1; }; return *g; }",
+        "this returns a reference to `g`",
+    );
+    passes("heap<function<int()>> f(copy int n) { return heap function int() with (copy n) { return n; }; } int main() { heap<function<int()>> g = f(4); return g(); }");
 }

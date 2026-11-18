@@ -1480,7 +1480,12 @@ impl<'a> Checker<'a> {
 
     /// Calls a function value: checks the arguments against its type.
     fn call_value(&mut self, callee: &Ty, args: &'a [Expr], span: Span) -> Ty {
-        let (params, ret) = match strip(callee) {
+        // A closure made with `heap` is called like any other function.
+        let callee = match strip(callee) {
+            Ty::Heap(inner) => strip(inner).clone(),
+            other => other.clone(),
+        };
+        let (params, ret) = match &callee {
             Ty::Function(params, ret) => (params.clone(), (**ret).clone()),
             other => {
                 if *other != Ty::Unknown {

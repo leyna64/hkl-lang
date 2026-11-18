@@ -339,8 +339,11 @@ pub struct Closure {
     pub ret_mode: Mode,
     pub ret: Type,
     pub params: Vec<Param>,
-    /// Each one is `copy name`, `ref name` or `borrow name`; the name may be `self`.
+    /// Each one is `copy name`, `ref name`, `borrow name` or, in a closure made with
+    /// `heap`, `move name`; the name may be `self`.
     pub captures: Vec<Expr>,
+    /// Made with `heap`: what it captures lives in an allocation the closure owns.
+    pub owning: bool,
     pub body: Block,
 }
 

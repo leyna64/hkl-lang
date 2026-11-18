@@ -988,7 +988,13 @@ impl<'a> Resolver<'a> {
         let mut scope = HashSet::new();
         let mut has_self = false;
         for capture in &closure.captures {
-            let Some((_, name)) = capture_of(capture) else { continue };
+            let Some((mode, name)) = capture_of(capture) else { continue };
+            if mode == Mode::Move && !closure.owning {
+                self.err(
+                    format!("this closure keeps what it captures in the function that makes it, so it cannot take `{name}` over: make the closure with `heap function ...`, or capture with `copy`, `ref` or `borrow`"),
+                    capture.span,
+                );
+            }
             if name == "self" {
                 has_self = true;
             } else if !self.is_local(name) {

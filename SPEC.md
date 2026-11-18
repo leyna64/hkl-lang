@@ -387,6 +387,27 @@ function<int(copy int)> square = function int(copy int x) { return x * x; };
 - A variable captured with `ref` or `borrow` stays borrowed for as long as the closure is
   used, by the same rules as a reference: while a closure holds `borrow total`, `total`
   cannot be read or changed directly.
+- A closure made with `heap` owns what it captures and can go anywhere:
+
+  ```
+  heap<function<String(ref str)>> make_greeter(move String greeting) {
+      return heap function String(ref str name) with (move greeting) {
+          return format "{greeting}, {name}!";
+      };
+  }
+
+  heap<function<String(ref str)>> hello = make_greeter(new String("Hello"));
+  println(ref hello("hkl"));
+  ```
+
+  `heap` in front of the closure says that an allocation is made; the captured values
+  live in it, and it is freed, with what it took over, when the `heap<function<...>>`
+  dies. Such a closure may capture with `move`: the value is the closure's from then
+  on and can be read inside, not moved out again, because the body may run many times.
+  It is called like a function. `*boxed` is the plain function value, for passing to
+  something that takes a `function<...>`; it is only good while `boxed` is. `ref` and
+  `borrow` captures are still followed by the borrow checker, so a `heap` closure that
+  refers to a local variable cannot leave its function either.
 - In the generated code a function value is a pair: a pointer to the code and a pointer to
   what was captured, which the code takes as a hidden first argument. For a plain
   function the second pointer is null.
@@ -886,5 +907,4 @@ The built-in declarations and the standard library are described under "Modules 
   something from the type. For now `auto` works when every method has a body.
 - Standard library scope needed for self-hosting.
 - Package versions and downloading packages: deferred.
-- Closures that own what they capture, so they can be returned and stored. That needs an
-  explicit place for the captured values (`heap`), since nothing is allocated silently.
+- Interface values with dynamic dispatch.

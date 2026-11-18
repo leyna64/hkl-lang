@@ -183,6 +183,17 @@ impl<'a> Gen<'a> {
             }
             Ty::Heap(inner) => {
                 let held = self.load(p, v);
+                if matches!(**inner, Ty::Function(..)) {
+                    // A closure made with `heap` says how its captures are released.
+                    let pair = self.ll(inner, span);
+                    let room = format!("{{ {pair}, {p} }}");
+                    let at = self.field(&room, &held, 1, p);
+                    let dropper = self.load(p, &at);
+                    let any = self.def(format!("icmp ne {p} {dropper}, null"));
+                    self.when(&any, |g| {
+                        g.call_pointer("void", &dropper, &[(p.to_string(), held.clone())]);
+                    });
+                }
                 release(self, inner, &held);
                 self.call("void", "@hkl_f_hkl_dealloc", &[(p.to_string(), held)]);
             }

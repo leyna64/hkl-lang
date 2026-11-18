@@ -930,7 +930,8 @@ impl<'a> Checker<'a> {
             ExprKind::Closure(closure) => {
                 let captures: Vec<&Expr> = closure.captures.iter().collect();
                 let mut loans = self.call(false, &captures, expr);
-                if !captures.is_empty() {
+                // A closure made with `heap` owns the place where its captures are kept.
+                if !captures.is_empty() && !closure.owning {
                     let env = self.env_var();
                     loans.push(Loan { on: env, mutable: false, part: 0 });
                 }
@@ -960,6 +961,12 @@ impl<'a> Checker<'a> {
                 if takes { self.moded(Mode::Move, inner, expr.span) } else { self.expr(inner) }
             }
             ExprKind::Cast { expr: inner, .. } => self.expr(inner),
+            // What is read out of a `heap` value may refer to it: `*boxed` of a closure
+            // is only good while `boxed` is.
+            ExprKind::Unary { op: UnOp::Deref, expr: inner } if self.is_view(expr) && self.root(inner).is_some() => {
+                let loans = self.origin(inner, expr.span);
+                self.carried(expr, loans)
+            }
             ExprKind::Unary { expr: inner, .. } => {
                 self.expr(inner);
                 Vec::new()
@@ -1156,6 +1163,7 @@ impl<'a> Checker<'a> {
         self.returns_view = self.returns_ref || self.syntax_view(&closure.ret, &mut HashSet::new());
         self.mentions_block(&closure.body, None);
         self.open_scope();
+        let owned: Vec<&str> = closure.captures.iter().filter_map(capture_of).filter(|(mode, _)| *mode == Mode::Move).map(|(_, name)| name).collect();
         let mut incoming: Vec<(&str, Mode, bool)> = Vec::new();
         for capture in &closure.captures {
             if let Some((mode, name)) = capture_of(capture) {
@@ -1178,6 +1186,10 @@ impl<'a> Checker<'a> {
             if kind != Kind::Value {
                 self.vars[id].from_caller = true;
                 self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut, part: 0 }];
+            }
+            // What the closure took over stays in it: the body may run again.
+            if mode == Mode::Move && owned.contains(&name) {
+                self.vars[id].view = true;
             }
         }
         self.discard = true;

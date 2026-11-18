@@ -271,7 +271,7 @@ impl<'a> Gen<'a> {
                 self.return_stmt(value.as_deref(), span);
                 never()
             }
-            ExprKind::Closure(closure) => self.closure(closure, expr),
+            ExprKind::Closure(closure) => self.closure(closure, expr, None),
             ExprKind::Format(_) => {
                 self.unsupported("this `format`", span);
                 nothing()
@@ -463,13 +463,23 @@ impl<'a> Gen<'a> {
             self.unsupported("this `heap` value", span);
             return nothing();
         };
+        if let ExprKind::Closure(closure) = &inner.kind {
+            return self.closure(closure, inner, Some(expr));
+        }
         let value = self.expr(inner, true);
         let op = self.coerce(value, held, inner.span);
         let ll = self.ll(held, span);
         let p = self.p();
-        let size = self.size_of(&ll);
+        // The allocation of a function value has room for what releases its captures,
+        // like the one of a closure made with `heap`. A plain function has none.
+        let room_ll = if matches!(**held, Ty::Function(..)) { format!("{{ {ll}, {p} }}") } else { ll.clone() };
+        let size = self.size_of(&room_ll);
         let room = self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)]);
         self.store(&ll, &op, &room);
+        if room_ll != ll {
+            let at = self.field(&room_ll, &room, 1, p);
+            self.store(p, "null", &at);
+        }
         let slot = self.temp(&room, &ty, span);
         self.own(&slot, &ty);
         place(slot, ty)
@@ -876,6 +886,14 @@ impl<'a> Gen<'a> {
     /// Calls a function value.
     fn call_value(&mut self, callee: Val, args: &'a [Expr], want: bool, span: Span) -> Val {
         let callee = self.deref(callee);
+        // A closure made with `heap`: the function value is at the start of its allocation.
+        let callee = match callee.ty.clone() {
+            Ty::Heap(inner) if matches!(*inner, Ty::Function(..)) => {
+                let block = self.operand(&callee, span);
+                place(block, *inner)
+            }
+            _ => callee,
+        };
         let Ty::Function(params, ret) = callee.ty.clone() else {
             self.unsupported("this call", span);
             return nothing();
@@ -889,9 +907,11 @@ impl<'a> Gen<'a> {
         self.emit_call(&code, true, &all, *ret, ops, want, span)
     }
 
-    /// A closure: writes its body as a function of its own, stores what it captures in
-    /// a slot of the function around it, and gives the pair of both.
-    fn closure(&mut self, closure: &'a Closure, expr: &'a Expr) -> Val {
+    /// A closure: writes its body as a function of its own, stores what it captures,
+    /// and gives the pair of both. What it captures is kept in a slot of the function
+    /// around it, or, for a closure made with `heap`, in an allocation the closure
+    /// owns; `boxed` is that `heap` expression.
+    fn closure(&mut self, closure: &'a Closure, expr: &'a Expr, boxed: Option<&'a Expr>) -> Val {
         let span = expr.span;
         let fn_ty = self.ty_of(expr);
         let Ty::Function(param_tys, ret) = fn_ty.clone() else {
@@ -901,9 +921,10 @@ impl<'a> Gen<'a> {
         let p = self.p();
         self.closures += 1;
         let name = format!("hkl_closure_{}", self.closures);
+        let pair = format!("{{ {p}, {p} }}");
 
         // What it captures is worked out here, in the function around it.
-        let mut captured: Vec<(String, Ty, String)> = Vec::new();
+        let mut captured: Vec<(String, Ty, String, bool)> = Vec::new();
         let mut ops = Vec::new();
         for capture in &closure.captures {
             let Some((mode, capture_name)) = capture_of(capture) else { continue };
@@ -911,17 +932,42 @@ impl<'a> Gen<'a> {
             let ll = self.ll(&ty, capture.span);
             let value = self.expr(capture, true);
             ops.push(self.coerce(value, &ty, capture.span));
-            captured.push((capture_name.to_string(), ty, ll));
+            captured.push((capture_name.to_string(), ty, ll, mode == Mode::Move));
         }
-        let parts: Vec<String> = captured.iter().map(|(_, _, ll)| ll.clone()).collect();
+        let parts: Vec<String> = captured.iter().map(|(_, _, ll, _)| ll.clone()).collect();
         let env_ll = format!("{{ {} }}", parts.join(", "));
+        // The allocation of a `heap` closure: the function value, what releases the
+        // captures, and the captures.
+        let block_ll = format!("{{ {pair}, {p}, {env_ll} }}");
         let mut env = "null".to_string();
-        if !captured.is_empty() {
+        let mut block = String::new();
+        if boxed.is_some() {
+            let size = self.size_of(&block_ll);
+            block = self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)]);
+            env = self.field(&block_ll, &block, 2, &env_ll);
+        } else if !captured.is_empty() {
             env = self.alloca(&env_ll);
-            for (k, op) in ops.iter().enumerate() {
-                let at = self.field(&env_ll, &env, k, &parts[k]);
-                self.store(&parts[k], op, &at);
+        }
+        for (k, op) in ops.iter().enumerate() {
+            let at = self.field(&env_ll, &env, k, &parts[k]);
+            self.store(&parts[k], op, &at);
+        }
+
+        // What releases the captures of a `heap` closure when it dies.
+        let mut dropper = "null".to_string();
+        if boxed.is_some() && captured.iter().any(|(_, ty, _, owned)| *owned && self.droppable(ty)) {
+            let saved = self.enter_fn(void());
+            let inside = self.field(&block_ll, "%block", 2, &env_ll);
+            for (k, (_, ty, ll, owned)) in captured.iter().enumerate() {
+                if *owned && self.droppable(ty) {
+                    let f = self.drop_fn(ty, span);
+                    let at = self.field(&env_ll, &inside, k, ll);
+                    self.call("void", &format!("@{f}"), &[(p.to_string(), at)]);
+                }
             }
+            let text = self.leave_fn(saved, &format!("define internal void @{name}_drop({p} %block)"), "void");
+            self.code.push_str(&text);
+            dropper = self.fn_pointer(&format!("{name}_drop"), "void", &[p.to_string()]);
         }
 
         // The body is a function of its own.
@@ -930,10 +976,15 @@ impl<'a> Gen<'a> {
         self.dbg_function("closure", span);
         let mut list = vec![format!("{p} %env")];
         let mut types = vec![p.to_string()];
-        for (k, (capture_name, ty, ll)) in captured.into_iter().enumerate() {
+        for (k, (capture_name, ty, ll, owned)) in captured.into_iter().enumerate() {
             let at = self.field(&env_ll, "%env", k, &ll);
-            let held = self.load(&ll, &at);
-            let slot = self.temp(&held, &ty, span);
+            // What the closure owns stays where it is; anything else is copied out.
+            let slot = if owned {
+                at
+            } else {
+                let held = self.load(&ll, &at);
+                self.temp(&held, &ty, span)
+            };
             self.dbg_variable(&capture_name, &slot, &ty, span);
             self.scopes[0].push(Local { name: capture_name, c: slot, ty, live: None, heap: false, variant: None });
         }
@@ -953,9 +1004,16 @@ impl<'a> Gen<'a> {
         self.code.push_str(&text);
 
         let code = self.fn_pointer(&name, &ret_ll, &types);
-        let pair = format!("{{ {p}, {p} }}");
         let value = self.build(&pair, &[(p.to_string(), env), (p.to_string(), code)]);
-        immediate(value, fn_ty)
+        let Some(boxed) = boxed else { return immediate(value, fn_ty) };
+        let at = self.field(&block_ll, &block, 0, &pair);
+        self.store(&pair, &value, &at);
+        let at = self.field(&block_ll, &block, 1, p);
+        self.store(p, &dropper, &at);
+        let ty = self.ty_of(boxed);
+        let slot = self.temp(&block, &ty, span);
+        self.own(&slot, &ty);
+        place(slot, ty)
     }
 
     /// Writes a call and returns its result. `callee` is the name of a function, or
