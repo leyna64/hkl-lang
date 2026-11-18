@@ -1,0 +1,19 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        int limit = 10 * 2 + 1;
+        str greeting = "hello";
+        mut int counter = 0;
+        int doubled = limit * 2;
+        String name = new String("global");
+        Res first = new Res(1);
+        Res second = make(2);
+        Res make(copy int id) { return new Res(copy id); }
+        void bump() { counter += 1; }
+        int main() {
+            show(copy limit); show(copy doubled); println(ref greeting); println((ref name).as_str());
+            bump(); bump(); show(copy counter);
+            show(first.id + second.id);
+            return 0;
+        }
+import std::io; import std::list; import std::string;

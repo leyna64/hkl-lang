@@ -1,0 +1,26 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        const int size = 6;
+        type Grid = int[size];
+        int sum(ref int[] values) { mut int total = 0; for (int v in ref values) { total += v; } return total; }
+int main() {
+
+        mut int[4] zeros = [0; 4];
+        zeros[2] = 9;
+        show(sum(ref zeros));
+        Grid grid = [7; size];
+        show(sum(ref grid)); show((ref grid).len());
+        uint8[3] bytes = [255; 3];
+        show(bytes[1] as int);
+        int start = 5;
+        int[12] many = [start + 1; size * 2];
+        show(sum(ref many));
+        bool[2] flags = [true; 2];
+        show(flags[1] as int);
+        (int, bool)[2] pairs = [(4, true); 2];
+        show(copy pairs[1].0);
+        int[0] nothing = [1; 0];
+        show((ref nothing).len());
+return 0;
+}
+
+import std::io; import std::list; import std::string;

@@ -1,0 +1,15 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        enum MyError { Small, Error Wrapped }
+        extend MyError with From<Error> auto;
+        int? half(copy int n) { if n % 2 == 1 { return none; } return n / 2; }
+        int? quarter(copy int n) { int h = half(copy n)?; int q = half(copy h)?; return q; }
+        int! checked(copy int n) { if n < 0 { return Error::InvalidArgument; } return n; }
+        int!MyError big(copy int n) { int c = checked(copy n)?; if c < 10 { return MyError::Small; } return c * 2; }
+        int!MyError chain(copy int n) { int b = big(copy n)?; show(copy b); return b; }
+        int? report(copy int n) { int q = quarter(copy n)?; show(copy q); return q; }
+int main() {
+report(20); report(6); report(7); chain(50); chain(5); chain(-1); show(99);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

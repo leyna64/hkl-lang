@@ -1,0 +1,2 @@
+heap<function<int()>> f(copy int n) { return heap function int() with (copy n) { return n; }; } int main() { heap<function<int()>> g = f(4); return g(); }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+int? f(copy bool b) { if b { return none; } return 1; }
+import std::io; import std::list; import std::string;

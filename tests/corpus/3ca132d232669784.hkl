@@ -1,0 +1,2 @@
+heap<function<int()>> f() { int n = 3; return heap function int() with (ref n) { return n; }; }
+import std::io; import std::list; import std::string;

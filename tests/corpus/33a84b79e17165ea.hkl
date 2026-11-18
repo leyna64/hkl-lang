@@ -1,0 +1,2 @@
+ref<a> str pick<a>(ref<a> str x, ref<a> str y) { return x; }
+import std::io; import std::list; import std::string;

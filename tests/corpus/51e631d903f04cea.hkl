@@ -1,0 +1,10 @@
+interface Shape { int area(ref self); void grow(borrow self, copy int amount); bool same(ref self, ref Self other); T pick<T>(ref self, copy T value); }
+        type Square { int side; }
+        extend Square with Shape {
+            int area(ref self) { return self.side; }
+            void grow(borrow self, copy int amount) { self.side += amount; }
+            bool same(ref self, ref Square other) { return self.side == other.side; }
+            T pick<T>(ref self, copy T value) { return value; }
+        }
+        type Other { int x; } bool f(ref Shape a, ref Shape b) { return (ref a).same(ref b); }
+import std::io; import std::list; import std::string;

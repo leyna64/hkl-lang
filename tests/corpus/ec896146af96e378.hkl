@@ -1,0 +1,2 @@
+extern "C" { ptr<int> grab(); } void f() { unsafe { ptr<int> p = grab(); p[0] = 1; int a = move p[0]; int b = move p[0]; *p = a + b; } }
+import std::io; import std::list; import std::string;

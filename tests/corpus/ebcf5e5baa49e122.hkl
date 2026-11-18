@@ -1,0 +1,2 @@
+function<int()> f() { heap<function<int()>> g = heap function int() { return 1; }; return *g; }
+import std::io; import std::list; import std::string;

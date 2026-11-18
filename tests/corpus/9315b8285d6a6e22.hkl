@@ -1,0 +1,2 @@
+int f(move String s) { heap<function<int()>> g = heap function int() with (move s) { return (ref s).len(); }; return (ref s).len(); }
+import std::io; import std::list; import std::string;

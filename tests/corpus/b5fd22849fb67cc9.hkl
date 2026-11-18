@@ -1,0 +1,2 @@
+void f() { mut List<int> xs = new List<int>(); (borrow xs).push(1); ref int first = ref xs[0]; (borrow xs).push(2); print_int(copy first); }
+import std::io; import std::list; import std::string;

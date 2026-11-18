@@ -1,0 +1,2 @@
+void f(ref List<int> xs) { List<int> mine = move xs; }
+import std::io; import std::list; import std::string;

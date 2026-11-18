@@ -1,0 +1,2 @@
+int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f() { return switch by risky(1) { ok v => v, }; }
+import std::io; import std::list; import std::string;

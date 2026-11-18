@@ -1,0 +1,2 @@
+function<int(copy int)> f() { return function int(copy int x) { return x + 1; }; } int main() { return f()(1); }
+import std::io; import std::list; import std::string;

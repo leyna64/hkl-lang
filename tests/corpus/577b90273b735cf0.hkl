@@ -1,0 +1,13 @@
+import std::env; import std::process;
+        int main() {
+            List<String> words = args();
+            print_int((ref words).len());
+            for (int i in 1..(ref words).len()) { print(" "); print((ref words[i]).as_str()); }
+            println("");
+            exit(7);
+            println("never printed");
+            return 0;
+        }
+import std::io;
+import std::list;
+import std::string;

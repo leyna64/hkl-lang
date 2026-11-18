@@ -1,0 +1,2 @@
+int f(move String s) { function<int()> g = function int() with (move s) { return 1; }; return g(); }
+import std::io; import std::list; import std::string;

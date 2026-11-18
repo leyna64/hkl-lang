@@ -1666,7 +1666,10 @@ impl<'a> Checker<'a> {
                 self.coerce(&expected, &actual, arg.span);
             }
         }
-        for (param, interfaces) in &sig.bounds {
+        // In the order of their names, so that the messages come in the same order every time.
+        let mut bounded: Vec<(&String, &Vec<String>)> = sig.bounds.iter().collect();
+        bounded.sort();
+        for (param, interfaces) in bounded {
             let Some(arg) = map.get(param) else { continue };
             for interface in interfaces {
                 if !self.implements(arg, interface) {
@@ -2379,7 +2382,9 @@ impl<'a> Checker<'a> {
             }
         }
         for call in &calls {
-            for (param, arg) in &call.map {
+            let mut bound: Vec<(&String, &Ty)> = call.map.iter().collect();
+            bound.sort_by_key(|(param, _)| *param);
+            for (param, arg) in bound {
                 if self.copy_needs.contains(&(call.callee, param.clone())) && !self.copyable(arg, &mut HashSet::new()) {
                     self.err(
                         format!(
@@ -2654,8 +2659,9 @@ impl<'a> Checker<'a> {
         }
 
         // A method the interface itself provides a body for.
-        let implemented: Vec<String> =
+        let mut implemented: Vec<String> =
             self.impls.iter().filter(|(k, _)| *k == key).map(|(_, interface)| interface.clone()).collect();
+        implemented.sort();
         for interface in &implemented {
             if let Some((decl, f)) = self.interface_method(interface, name, &mut HashSet::new()) {
                 return Method::Found(self.interface_sig(decl, f, &recv), HashMap::new());
@@ -2859,7 +2865,7 @@ impl<'a> Checker<'a> {
         if naming != Naming::View {
             self.switches.insert(subject.span, naming);
         }
-        let outer_naming = std::mem::replace(&mut self.naming, naming);
+        let outer_naming = self.naming;
 
         let mut covered: Vec<&str> = Vec::new();
         let mut outcomes: Vec<Outcome> = Vec::new();

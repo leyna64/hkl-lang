@@ -1,0 +1,2 @@
+str f(ref str text) { return text[0..1]; } str g(ref String s) { return (ref s).as_str(); } str h() { return "fixed"; }
+import std::io; import std::list; import std::string;

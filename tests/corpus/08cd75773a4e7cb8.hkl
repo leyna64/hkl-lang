@@ -1,0 +1,28 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Point { int x; int y; }
+        enum Event { Quit, int Key, Point Click, (int, int) Resize }
+        int score(ref Event e) {
+            return switch by e {
+                Event::Quit => 0,
+                Event::Key code => code,
+                Event::Click at => at.x * 10 + at.y,
+                Event::Resize (w, h) => w * h,
+            };
+        }
+        int kind(ref dynamic<Event::Quit, Event::Key> e) {
+            return switch by e { Event::Quit => { 1; } Event::Key => { 2; } };
+        }
+        str word(copy int n) { return switch by n { 1 => "one", 2 => "two", default => "many", }; }
+int main() {
+
+        Event quit = Event::Quit; Event key = Event::Key(65);
+        show(score(ref quit)); show(score(ref key));
+        show(score(Event::Click(new Point(3, 4)))); show(score(Event::Resize(6, 7)));
+        show(kind(ref quit)); show(kind(ref key));
+        println(word(1)); println(word(2)); println(word(9));
+        str s = "two";
+        show(switch by s { "one" => 1, "two" => 2, default => 0, });
+return 0;
+}
+
+import std::io; import std::list; import std::string;

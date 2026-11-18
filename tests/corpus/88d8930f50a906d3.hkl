@@ -1,0 +1,1 @@
+import std::string; void f(ref String s) { } int main() { f("x"); return 0; }

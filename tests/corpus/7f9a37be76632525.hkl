@@ -1,0 +1,22 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        enum MyError { Small, int TooBig }
+        int? half(copy int n) { if n % 2 == 1 { return none; } return n / 2; }
+        int!MyError check(copy int n) { if n < 0 { return MyError::Small; } if n > 9 { return MyError::TooBig(copy n); } return n; }
+        int describe(copy int n) {
+            return switch by check(copy n) {
+                ok value => value,
+                error why => switch by why { MyError::Small => -1, MyError::TooBig amount => -amount, },
+            };
+        }
+        int or_zero(move int? value) { return switch by value { some v => v, none => 0, }; }
+int main() {
+
+        show(describe(5)); show(describe(-3)); show(describe(40));
+        show(or_zero(half(8))); show(or_zero(half(7)));
+        int? kept = half(10);
+        switch by kept { some v => { show(v + 100); } default => { show(-100); } }
+        switch by half(3) { some v => { show(copy v); } none => { show(-2); } }
+return 0;
+}
+
+import std::io; import std::list; import std::string;

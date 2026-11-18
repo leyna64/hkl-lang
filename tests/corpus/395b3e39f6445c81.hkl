@@ -1,0 +1,2 @@
+enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } bool f(ref Maybe<Shape> m) { return switch by m { Maybe::Just Shape::Circle r => r, default => false, }; }
+import std::io; import std::list; import std::string;

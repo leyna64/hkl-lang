@@ -1,0 +1,38 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        type Step = heap<function<int(copy int)>>;
+        Step adder(copy int n) { return heap function int(copy int x) with (copy n) { return x + n; }; }
+        Step holder(move Res res) { return heap function int(copy int x) with (move res) { return x * res.id; }; }
+        heap<function<int()>> counter(move String text) {
+            return heap function int() with (move text) { return (ref text).len(); };
+        }
+        int apply(copy function<int(copy int)> f, copy int x) { return f(copy x); }
+        int twice(copy int x) { return x * 2; }
+        type Machine { Step step; int start; }
+int main() {
+
+        Step add = adder(5);
+        show(add(1)); show(add(2));
+        heap<function<int()>> size = counter(new String("four"));
+        show(size()); show(size());
+        mut List<Step> steps = new List<Step>();
+        (borrow steps).push(adder(1)); (borrow steps).push(adder(10)); (borrow steps).push(heap twice);
+        mut int value = 0;
+        for (int i in 0..(ref steps).len()) { value = apply(*steps[i], copy value); }
+        show(copy value);
+        // What a closure took over is released with the closure, once.
+        {
+            Step times = holder(new Res(7));
+            show(times(3));
+            show(100);
+        }
+        show(200);
+        Machine machine = new Machine(holder(new Res(9)), 2);
+        show((machine.step)(copy machine.start));
+        Step moved = move add;
+        show(moved(0));
+return 0;
+}
+
+import std::io; import std::list; import std::string;

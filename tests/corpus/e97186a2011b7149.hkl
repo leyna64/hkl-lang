@@ -1,0 +1,21 @@
+import std::fs;
+
+        int! round_trip() {
+            write_file("note.txt", "first line\nsecond line\n")?;
+            String text = read_file("note.txt")?;
+            print((ref text).as_str());
+            return (ref text).len();
+        }
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        show(file_exists("missing.txt") as int);
+        switch by round_trip() { ok size => { show(copy size); } error e => { show(-1); } }
+        show(file_exists("note.txt") as int);
+        switch by read_file("missing.txt") { ok text => { show(1); } error why => { show((why == Error::NotFound) as int + 10); } }
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

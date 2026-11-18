@@ -1,0 +1,2 @@
+T twice<T>(move T a, ref List<T> seen) { T first = { a; }; return a; }
+import std::io; import std::list; import std::string;

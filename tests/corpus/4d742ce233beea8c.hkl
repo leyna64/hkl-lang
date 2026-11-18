@@ -1,0 +1,2 @@
+void main() { float16 small = 1.5; }
+import std::io; import std::list; import std::string;

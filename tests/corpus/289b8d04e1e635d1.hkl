@@ -1,0 +1,30 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        extend Res { int number(ref self) { return self.id; } }
+        Res make(copy int id) { return new Res(copy id); }
+        Res? maybe(copy int id) { return new Res(copy id); }
+        Res! risky(copy int id) { if id < 0 { return Error::NotFound; } return new Res(copy id); }
+        int look(ref Res r) { return r.id; }
+        int two(move Res a, move Res b) { return a.id + b.id; }
+        void keep(move Res r) { show(r.id + 500); }
+        int! early() { int sum = two(make(40), risky(-1)?); return sum; }
+        int! late() { Res r = risky(50)?; return r.id; }
+        int count(copy int n) { mut int rounds = 0; while look(ref make(n + rounds)) < n + 2 { rounds += 1; } return rounds; }
+int main() {
+
+        show(look(ref make(1))); show(100);
+        show(make(2).number()); show(200);
+        show(copy make(3).id); show(300);
+        switch by maybe(4) { some r => { show(copy r.id); } none => { } } show(400);
+        show((make(5) == make(5)) as int); show(500);
+        keep(make(6)); show(600);
+        Res stored = make(7); show(700);
+        ref Res held = ref make(8); show(look(ref held)); show(800);
+        switch by early() { ok v => { show(copy v); } error e => { show(900); } }
+        switch by late() { ok v => { show(copy v); } error e => { show(-900); } }
+        show(count(60)); show(1000);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

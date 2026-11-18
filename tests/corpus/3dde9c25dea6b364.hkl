@@ -1,0 +1,2 @@
+type Count = int; int main() { Count c = true; return 0; }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+type Pair<A, B> { A first; B second; } T same<T>(copy T value) { return value; } enum Maybe<T> { T Just, Nothing }  void f() { bool b = same(true); int i = same(1); int j = same::<int>(2); }
+import std::io; import std::list; import std::string;

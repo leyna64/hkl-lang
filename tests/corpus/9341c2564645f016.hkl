@@ -1,0 +1,11 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        Res make(copy int id) { return new Res(copy id); }
+        Res? maybe(copy int id) { return new Res(copy id); }
+int main() {
+make(1); show(10); maybe(2); show(20); Res kept = make(3); show(30);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

@@ -1,0 +1,13 @@
+
+type Res { int id; }
+extend Res with Drop { void drop(borrow self) { } }
+type Point { int x; int y; }
+void take(move Res r) { }
+void look(ref Res r) { }
+void change(borrow Res r) { r.id += 1; }
+void both(borrow Res a, ref Res b) { }
+void two(ref Res a, ref Res b) { }
+void swap_ids(borrow Res a, borrow Res b) { }
+int id_of(ref Res r) { return r.id; }
+ void f(copy bool flag) { Res a = new Res(1); Res b = move a; int n = copy a.id; }
+import std::io; import std::list; import std::string;

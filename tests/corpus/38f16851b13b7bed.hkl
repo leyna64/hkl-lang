@@ -1,0 +1,68 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        interface Shape {
+            int area(ref self);
+            void grow(borrow self, copy int amount);
+            int sides(ref self) { return 0; }
+        }
+        type Square { int side; }
+        extend Square with Shape {
+            int area(ref self) { return self.side * self.side; }
+            void grow(borrow self, copy int amount) { self.side += amount; }
+            int sides(ref self) { return 4; }
+        }
+        type Label { String text; int width; }
+        extend Label with Shape {
+            int area(ref self) { return (ref self.text).len() * self.width; }
+            void grow(borrow self, copy int amount) { self.width += amount; }
+        }
+        type Loud { int id; }
+        extend Loud with Drop { void drop(borrow self) { show(-self.id); } }
+        extend Loud with Shape {
+            int area(ref self) { return self.id; }
+            void grow(borrow self, copy int amount) { self.id += amount; }
+        }
+        int total(ref List<heap<Shape>> shapes) {
+            mut int sum = 0;
+            for (int i in 0..(ref shapes).len()) { sum += (ref shapes[i]).area(); }
+            return sum;
+        }
+        int measure(ref Shape shape) { return (ref shape).area() * 10 + (ref shape).sides(); }
+        void enlarge(borrow Shape shape) { (borrow shape).grow(1); }
+        heap<Shape> make(copy int kind) {
+            if kind == 0 { return heap new Square(3); }
+            if kind == 1 { return heap new Label(new String("abcd"), 2); }
+            return heap new Loud(7);
+        }
+        type Scene { heap<Shape> main; List<heap<Shape>> rest; }
+int main() {
+
+        mut List<heap<Shape>> shapes = new List<heap<Shape>>();
+        (borrow shapes).push(make(0)); (borrow shapes).push(make(1)); (borrow shapes).push(heap new Square(1));
+        show(total(ref shapes));
+        for (int i in 0..(ref shapes).len()) { show(measure(ref shapes[i])); }
+
+        // A value that is not on the heap goes by reference.
+        mut Square own = new Square(5);
+        show(measure(ref own));
+        enlarge(borrow own);
+        show(copy own.side);
+        ref Shape seen = ref own;
+        show((ref seen).area());
+
+        mut heap<Shape> one = make(1);
+        enlarge(borrow one);
+        (borrow one).grow(10);
+        show((ref one).area());
+
+        // What is behind the interface is released like any other value.
+        {
+            heap<Shape> loud = make(2);
+            show((ref loud).area());
+        }
+        show(100);
+        Scene scene = new Scene(make(2), move shapes);
+        show((ref scene.main).area() + total(ref scene.rest));
+return 0;
+}
+
+import std::io; import std::list; import std::string;

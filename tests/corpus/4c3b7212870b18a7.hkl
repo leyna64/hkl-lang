@@ -1,0 +1,2 @@
+int main() { int8 low = -128; println("start"); int8 high = -low; println("end"); return 0; }
+import std::io; import std::list; import std::string;

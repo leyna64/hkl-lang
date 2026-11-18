@@ -1,0 +1,7 @@
+
+int main() {
+int8 a = 100; int8 b = 27; int8 c = a + b; print_int(c as int); int m = -7 / 2; print_int(copy m);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

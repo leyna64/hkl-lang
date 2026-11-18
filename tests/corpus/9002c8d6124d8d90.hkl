@@ -1,0 +1,2 @@
+int f(copy int n) { function<void()> g = function void() with (ref n) { n = 2; }; g(); return n; }
+import std::io; import std::list; import std::string;

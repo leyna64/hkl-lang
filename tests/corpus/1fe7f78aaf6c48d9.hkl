@@ -1,0 +1,1 @@
+type Odd { int x; } extend Odd { public int next(borrow self) { return 1; } } int main() { mut Odd o = new Odd(1); for (int n in borrow o) { } return 0; }

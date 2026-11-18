@@ -1,0 +1,2 @@
+void change(borrow int x) { x += 1; } int f() { mut int total = 0; function<void(borrow int)> g = function void(borrow int x) with (borrow total) { total += 1; x += 1; }; g(borrow total); return total; }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,33 @@
+import std::map;
+
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        void owned() {
+            mut Map<int, Res> held = new Map<int, Res>();
+            (borrow held).insert(1, new Res(1)); (borrow held).insert(2, new Res(2)); (borrow held).insert(3, new Res(3));
+            switch by (borrow held).remove(2) { some taken => { show(copy taken.id); } none => { show(0); } }
+            show((ref held).len());
+            switch by (borrow held).remove(9) { some taken => { show(copy taken.id); } none => { show(0); } }
+        }
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        mut Map<int, int> squares = new Map<int, int>();
+        for (int i in 0..20) { (borrow squares).insert(copy i, i * i); }
+        for (int i in 0..20) { if i % 2 == 0 { (borrow squares).remove(copy i); } }
+        show((ref squares).len()); show((ref squares).contains(4) as int); show(copy squares[5]); show(copy squares[19]);
+        show(copy (ref squares).key_at(0));
+        (borrow squares).insert(4, 16); show(copy squares[4]);
+        (borrow squares).clear(); show((ref squares).len()); show((ref squares).contains(5) as int);
+        (borrow squares).insert(7, 49); show(copy squares[7]);
+        mut Map<char, bool> seen = new Map<char, bool>();
+        (borrow seen).insert('x', true); show((ref seen).contains('x') as int); show((ref seen).contains('y') as int);
+        mut Map<uint8, int> small = new Map<uint8, int>();
+        (borrow small).insert(200, 1); show(copy small[200]);
+        owned(); show(1000);
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

@@ -1,0 +1,2 @@
+void take(move String s) { } void f(move String s) { heap<function<void()>> g = heap function void() with (move s) { take(move s); }; g(); }
+import std::io; import std::list; import std::string;

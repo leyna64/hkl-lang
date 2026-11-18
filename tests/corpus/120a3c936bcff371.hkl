@@ -1,0 +1,2 @@
+enum MyError { Error Wrapped, Other } int! risky() { return 1; }  int! f() { int x = risky()?; return x; }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,45 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        int double(copy int n) { return n * 2; }
+        int square(copy int n) { return n * n; }
+        int apply(copy function<int(copy int)> f, copy int value) { return f(copy value); }
+        int twice(copy function<int(copy int)> f, copy int value) { return f(f(copy value)); }
+        function<int(copy int)> pick(copy bool first) { if first { return double; } return square; }
+        bool descending(ref int a, ref int b) { return b < a; }
+        bool shorter(ref String a, ref String b) { return (ref a).len() < (ref b).len(); }
+        void each(ref List<int> values, copy function<void(copy int)> action) { for (int v in ref values) { action(copy v); } }
+        List<U> transform<T, U>(ref List<T> values, copy function<U(ref T)> change) {
+            mut List<U> out = new List<U>();
+            for (int i in 0..(ref values).len()) { (borrow out).push(change(ref values[i])); }
+            return out;
+        }
+        int length_of(ref String text) { return (ref text).len(); }
+        type Button { str label; function<int(copy int)> on_press; }
+        mut int total = 0;
+        void add(copy int n) { total += n; }
+int main() {
+
+        show(apply(double, 21)); show(apply(square, 7)); show(twice(double, 5));
+        function<int(copy int)> chosen = pick(true);
+        show(chosen(4)); show(pick(false)(4));
+        mut function<int(copy int)> current = double;
+        current = square; show(current(9));
+        Button button = new Button("ok", double);
+        show((button.on_press)(50));
+        show((chosen == double) as int); show((chosen == square) as int);
+
+        mut List<int> numbers = new List<int>();
+        for (int i in 0..6) { (borrow numbers).push((i * 5 + 2) % 7); }
+        (borrow numbers).sort_by(descending);
+        each(ref numbers, show);
+        each(ref numbers, add); show(copy total);
+
+        mut List<String> words = new List<String>();
+        (borrow words).push(new String("pear")); (borrow words).push(new String("fig")); (borrow words).push(new String("banana"));
+        (borrow words).sort_by(shorter);
+        for (String word in ref words) { println((ref word).as_str()); }
+        List<int> lengths = transform(ref words, length_of);
+        each(ref lengths, show);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+type Node { int value; heap<Node>? next; } enum Tree { Leaf, (heap<Tree>, heap<Tree>) Branch }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,27 @@
+import std::io; import std::string; import std::text; import std::list;
+        type Vec2 { int x; int y; }
+        extend Vec2 with Show {
+            void show(ref self, borrow String out) { (borrow out).push_str(ref format "({self.x}, {self.y})"); }
+        }
+        int main() {
+            int a = 3; int8 small = -7; uint64 big = 18446744073709551615; float ratio = 2.5; float32 third = 0.5;
+            String name = new String("hkl");
+            Vec2 point = new Vec2(1, 2);
+            mut List<int> xs = new List<int>();
+            (borrow xs).push(4);
+            println(ref format "a = {a}, a + 1 = {a + 1}, small = {small}, big = {big}");
+            println(ref format "ratio = {ratio}, third = {third}, flag {a > 2}, char {'x'}, text {"lit"}");
+            println(ref format "name: {name}, len {(ref name).len()}, first {xs[0]}, point {point}");
+            println(ref format "braces {{}} and {{{a}}}");
+            println(ref format "");
+            println(ref format "{a}{a}");
+            String kept = format "kept {a}";
+            println(ref kept);
+            // A `String` is passed where a `str` is wanted.
+            println(ref name);
+            print_int((ref trim(ref kept)).len()); println("");
+            mut String numbers = new String("");
+            (borrow numbers).push_int(-9223372036854775807 - 1); (borrow numbers).push_str(" "); (borrow numbers).push_int(0);
+            println(ref numbers);
+            return 0;
+        }

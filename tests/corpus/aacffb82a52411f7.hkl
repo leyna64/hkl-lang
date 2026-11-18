@@ -1,0 +1,2 @@
+ bool f<T>(ref T a) { return (ref a).less(ref a); }
+import std::io; import std::list; import std::string;

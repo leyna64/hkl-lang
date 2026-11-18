@@ -1,0 +1,2 @@
+type B { int n; } extend B with Drop { void drop(borrow self) { } } extend B with Deepcopy { B deepcopy(ref self) { return B { n = copy self.n; }; } }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,21 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Vec2 { int x; int y; }
+        enum Shape { int Circle, Vec2 Rect, Empty }
+        int area(ref dynamic<Shape> s) {
+            return switch by s { Shape::Circle r => 3 * r * r, Shape::Rect size => size.x * size.y, Shape::Empty => 0, };
+        }
+        int doubled(ref dynamic<Shape> s) { return area(ref s) + area(ref s); }
+        int kind(ref dynamic<Shape::Circle, Shape::Empty> s) { return switch by s { Shape::Circle => 1, default => 2, }; }
+        int both(ref dynamic<Shape> a, ref dynamic<Shape> b) { return area(ref a) * 100 + area(ref b); }
+        int main() {
+            Shape circle = Shape::Circle(2);
+            Shape rect = Shape::Rect(new Vec2(3, 4));
+            Shape empty = Shape::Empty;
+            show(area(ref circle)); show(area(ref rect)); show(area(ref empty));
+            show(area(Shape::Circle(1)));
+            show(doubled(ref rect));
+            show(kind(ref circle)); show(kind(ref empty));
+            show(both(ref circle, ref rect)); show(both(Shape::Empty, ref circle));
+            return 0;
+        }
+import std::io; import std::list; import std::string;

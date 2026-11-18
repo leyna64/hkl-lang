@@ -9,6 +9,9 @@ import hex;
 import expand;
 import load;
 import resolve;
+import std::map;
+import typeck;
+import types;
 import token;
 
 // The tree of a module, then one line per error.
@@ -60,6 +63,146 @@ public void expanded(ref Loaded loaded, borrow String out) {
         put_span(borrow out, copy result.module.written[i].span);
         put(borrow out, " ");
         put(borrow out, ref result.module.written[i].what);
+        put(borrow out, "\n");
+    }
+}
+
+// The errors among some messages, one per line. True if there is one.
+bool put_errors(ref List<Diag> diags, borrow String out) {
+    mut bool any = false;
+    for (int i in 0..(ref diags).len()) {
+        if !diags[i].is_warning {
+            any = true;
+            put(borrow out, "error ");
+            put_span(borrow out, copy diags[i].span);
+            put(borrow out, " ");
+            put(borrow out, ref diags[i].message);
+            put(borrow out, "\n");
+        }
+    }
+    return any;
+}
+
+// A line of what the type checker found, with what it is sorted by: where it is,
+// and which kind of line it is.
+type Finding {
+    int start;
+    int end;
+    int kind;
+    String line;
+}
+
+extend Finding with Ordered {
+    bool less(ref self, ref Finding other) {
+        if self.start != other.start {
+            return self.start < other.start;
+        }
+        if self.end != other.end {
+            return self.end < other.end;
+        }
+        if self.kind != other.kind {
+            return self.kind < other.kind;
+        }
+        return text_before(ref self.line, ref other.line);
+    }
+}
+
+extend Finding with Equal {
+    bool equal(ref self, ref Finding other) {
+        return self.start == other.start && self.end == other.end && self.kind == other.kind && self.line == other.line;
+    }
+}
+
+// Whether one text comes before another, byte by byte.
+bool text_before(ref str first, ref str second) {
+    int shorter = if (ref first).len() < (ref second).len() { (ref first).len(); } else { (ref second).len(); };
+    for (int i in 0..shorter) {
+        uint8 a = (ref first).byte(copy i);
+        uint8 b = (ref second).byte(copy i);
+        if a != b {
+            return a < b;
+        }
+    }
+    return (ref first).len() < (ref second).len();
+}
+
+Finding finding(ref str word, copy Span span, copy int kind, ref str rest) {
+    mut String line = new String(ref word);
+    put(borrow line, " ");
+    put_span(borrow line, copy span);
+    if (ref rest).len() > 0 {
+        put(borrow line, " ");
+        put(borrow line, ref rest);
+    }
+    return new Finding(copy span.start, copy span.end, copy kind, move line);
+}
+
+// What the type checker says about a program: what is wrong, and what it found out
+// for the stages after it, in the order of where things are. If the program does not
+// get as far as the type checker, only what is wrong is printed.
+public void typed(ref Loaded loaded, borrow String out) {
+    if put_errors(ref loaded.errors, borrow out) {
+        return;
+    }
+    Resolved names = resolve(ref loaded.module);
+    if put_errors(ref names.diags, borrow out) {
+        return;
+    }
+    Expanded made = expand(ref loaded.module);
+    if put_errors(ref made.diags, borrow out) {
+        return;
+    }
+    mut Typed result = check_types(ref made.module, ref names.block_modes);
+    relocate(ref made.module, borrow result.diags);
+    for (int i in 1..(ref result.diags).len()) {
+        mut int at = copy i;
+        while at > 0 && result.diags[at - 1].span.start > result.diags[at].span.start {
+            (borrow result.diags).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    put_errors(ref result.diags, borrow out);
+
+    mut List<Finding> lines = new List<Finding>();
+    ref List<Entry<Span, Ty>> found_types = (ref result.info.types).entries();
+    for (int i in 0..(ref found_types).len()) {
+        (borrow lines).push(finding("type", copy found_types[i].key, 0, ref type_text(ref found_types[i].value)));
+    }
+    ref List<Entry<Span, TyMap>> found_calls = (ref result.info.call_maps).entries();
+    for (int i in 0..(ref found_calls).len()) {
+        ref TyMap map = ref found_calls[i].value;
+        // The parameters in the order of their names.
+        mut List<String> bound = new List<String>();
+        for (int k in 0..(ref map.names).len()) {
+            ref String name = ref map.names[k];
+            ref Ty ty = ref map.types[k];
+            (borrow bound).push(format "{name}={ty}");
+        }
+        (borrow bound).sort();
+        mut String rest = new String("");
+        put_joined(borrow rest, ref bound, " ");
+        (borrow lines).push(finding("call", copy found_calls[i].key, 1, ref rest));
+    }
+    ref List<Entry<Span, bool>> found_copies = (ref result.info.copy_moves).entries();
+    for (int i in 0..(ref found_copies).len()) {
+        (borrow lines).push(finding("copy", copy found_copies[i].key, 2, ""));
+    }
+    ref List<Entry<Span, bool>> found_loops = (ref result.info.iterations).entries();
+    for (int i in 0..(ref found_loops).len()) {
+        (borrow lines).push(finding("iter", copy found_loops[i].key, 3, ""));
+    }
+    ref List<Entry<Span, Naming>> found_switches = (ref result.info.switches).entries();
+    for (int i in 0..(ref found_switches).len()) {
+        str how = switch by found_switches[i].value {
+            Naming::View => "view",
+            Naming::Change => "change",
+            Naming::Own => "own",
+        };
+        (borrow lines).push(finding("switch", copy found_switches[i].key, 4, ref how));
+    }
+    (borrow lines).sort();
+    for (int i in 0..(ref lines).len()) {
+        put(borrow out, ref lines[i].line);
         put(borrow out, "\n");
     }
 }

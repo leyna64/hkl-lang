@@ -1,0 +1,2 @@
+int inner() { return 1; } int? outer() { int x = inner()?; return x; }
+import std::io; import std::list; import std::string;

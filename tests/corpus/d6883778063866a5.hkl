@@ -1,0 +1,2 @@
+enum Holder { int Full, Empty }  void f() { mut Holder h = Holder::Full(1); switch by h { Holder::Full n => { h = Holder::Empty; print_int(copy n); } Holder::Empty => { } } }
+import std::io; import std::list; import std::string;

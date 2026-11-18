@@ -1,0 +1,2 @@
+type P { String name; List<int> scores; int[4] slots; } extend P with Deepcopy auto;
+import std::io; import std::list; import std::string;

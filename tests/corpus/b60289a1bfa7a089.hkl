@@ -1,0 +1,2 @@
+int[] f() { int[3] xs = [1, 2, 3]; return xs[0..2]; }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+enum MyError { Error Wrapped, Other } int! risky() { return 1; }  extend MyError with From<Error> { MyError from(move Error e) { return MyError::Wrapped(move e); } } int!MyError f() { int x = risky()?; return x; }
+import std::io; import std::list; import std::string;

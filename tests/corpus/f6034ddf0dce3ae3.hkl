@@ -1,0 +1,4 @@
+import std::process; int main() { int code = run("exit 3"); print_int(copy code); return 0; }
+import std::io;
+import std::list;
+import std::string;

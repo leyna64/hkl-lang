@@ -1,0 +1,2 @@
+int f() { int some = 1; int ok = 2; int error = 3; return some + ok + error; }
+import std::io; import std::list; import std::string;

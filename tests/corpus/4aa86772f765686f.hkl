@@ -1,0 +1,11 @@
+void show(copy int value) { print_int(copy value); println(""); } bool loud(copy int id, copy bool result) { show(copy id); return result; }
+int main() {
+
+        bool a = loud(1, false) && loud(2, true);
+        bool b = loud(3, true) || loud(4, true);
+        bool c = loud(5, true) && loud(6, false);
+        show(a as int); show(b as int); show(c as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

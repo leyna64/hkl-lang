@@ -1,0 +1,44 @@
+import std::math;
+
+        type Version { int major; int minor; }
+        extend Version with Ordered {
+            bool less(ref self, ref Version other) {
+                if self.major != other.major { return self.major < other.major; }
+                return self.minor < other.minor;
+            }
+        }
+        type Plain { int n; }
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        show(("apple" < "banana") as int); show(("apple" > "banana") as int); show(("a" <= "a") as int); show(("ab" >= "abc") as int);
+        String first = new String("pear"); String second = new String("plum");
+        show((first < second) as int); show((first >= second) as int);
+        Version old = new Version(1, 9); Version new_one = new Version(2, 0);
+        show((old < new_one) as int); show((old > new_one) as int); show((old <= old) as int);
+        show(min(3, 8)); show(max(3, 8)); show(clamp(15, 0, 10)); show(clamp(-4, 0, 10));
+        println(min("pear", "apple"));
+        Version newest = max(copy old, copy new_one); show(copy newest.major);
+
+        mut List<int> numbers = new List<int>();
+        for (int i in 0..10) { (borrow numbers).push((i * 7 + 3) % 10); }
+        (borrow numbers).sort();
+        for (int n in ref numbers) { print_int(copy n); } println("");
+        (borrow numbers).reverse();
+        for (int n in ref numbers) { print_int(copy n); } println("");
+
+        mut List<String> words = new List<String>();
+        (borrow words).push(new String("pear")); (borrow words).push(new String("fig")); (borrow words).push(new String("apple")); (borrow words).push(new String("plum"));
+        (borrow words).sort();
+        for (String word in ref words) { print((ref word).as_str()); print(" "); } println("");
+
+        mut List<Version> versions = new List<Version>();
+        (borrow versions).push(new Version(2, 1)); (borrow versions).push(new Version(1, 5)); (borrow versions).push(new Version(2, 0));
+        (borrow versions).sort();
+        for (Version v in ref versions) { print_int(copy v.major); print("."); print_int(copy v.minor); print(" "); } println("");
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

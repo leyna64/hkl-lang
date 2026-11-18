@@ -1,0 +1,24 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Account { int balance; int deposits; }
+        extend Account {
+            Account new(copy int start) { return Account { balance = copy start; deposits = 0; }; }
+            void deposit(borrow self, copy int amount) { self.balance += amount; self.deposits += 1; }
+            copy int get(ref self) { return self.balance; }
+        }
+        void double(borrow Account account) { account.balance = account.balance * 2; }
+        int peek(ref Account account) { return account.balance; }
+int main() {
+
+        mut Account a = new Account(10);
+        (borrow a).deposit(5); (borrow a).deposit(7);
+        double(borrow a);
+        show((ref a).get()); show(peek(ref a)); show(copy a.deposits);
+        Account b = copy a;
+        a.balance = 1;
+        show(copy b.balance); show(copy a.balance);
+        mode borrow (a) { a.deposit(100); double(a); }
+        mode ref { show(peek(a)); }
+return 0;
+}
+
+import std::io; import std::list; import std::string;

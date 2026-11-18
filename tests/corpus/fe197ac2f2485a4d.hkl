@@ -1,0 +1,2 @@
+enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void f(ref E e) { switch by borrow e { E::Name n => { n = make(); } E::None => {} } }
+import std::io; import std::list; import std::string;

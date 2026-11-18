@@ -1,0 +1,2 @@
+type B { int n; } extend B with Drop { void drop(ref self) { } }
+import std::io; import std::list; import std::string;

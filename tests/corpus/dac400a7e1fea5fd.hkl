@@ -1,0 +1,8 @@
+import std::io; import std::string;
+        int main() {
+            for (int i in 0..3000) { println(ref format "line {i}"); }
+            eprintln("note");
+            print("end");
+            return 0;
+        }
+import std::list;

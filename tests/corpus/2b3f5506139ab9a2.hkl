@@ -1,0 +1,2 @@
+void keep<T>(copy T value) { } void f() { keep(new String("a")); }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,1 @@
+import std::string; int main() { String s = format "a } b"; return 0; }

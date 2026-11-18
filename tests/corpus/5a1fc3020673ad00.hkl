@@ -1,0 +1,2 @@
+int f() { function<int()> g = function int() { return true; }; return g(); }
+import std::io; import std::list; import std::string;

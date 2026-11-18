@@ -1,0 +1,26 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        extern "C" { ptr<int> malloc(copy uint64 size); void free(move ptr<int> p); }
+        type Cell { ptr<int> slot; }
+        extend Cell {
+            Cell new(copy int value) { ptr<int> slot = unsafe { malloc(8); }; unsafe { *slot = copy value; } return Cell { slot = move slot; }; }
+            copy int get(ref self) { return unsafe { *self.slot; }; }
+            void set(borrow self, copy int value) { unsafe { *self.slot = copy value; } }
+        }
+        extend Cell with Drop { void drop(borrow self) { unsafe { free(copy self.slot); } } }
+        extend Cell with Deepcopy { Cell deepcopy(ref self) { return new Cell((ref self).get()); } }
+        type Wrapper { Cell inner; int tag; }
+        extend Wrapper with Deepcopy auto;
+int main() {
+
+        mut Cell a = new Cell(1);
+        Cell b = deep a;
+        (borrow a).set(2);
+        show((ref a).get()); show((ref b).get());
+        mut Wrapper w = new Wrapper(new Cell(10), 7);
+        Wrapper copied = deep w;
+        (borrow w.inner).set(11);
+        show((ref w.inner).get()); show((ref copied.inner).get()); show(copy copied.tag);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

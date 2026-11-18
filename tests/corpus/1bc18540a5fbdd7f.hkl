@@ -1,0 +1,1 @@
+interface I { int f(ref self); auto int f(ref self) { return 0; } } extend int with I auto; int main() { return 0; }

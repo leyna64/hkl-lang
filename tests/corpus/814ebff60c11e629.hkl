@@ -1,0 +1,2 @@
+int! main() { return Error::PermissionDenied; }
+import std::io; import std::list; import std::string;

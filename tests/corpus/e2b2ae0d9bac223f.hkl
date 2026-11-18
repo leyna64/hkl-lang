@@ -1,0 +1,4 @@
+type Guard { String label; } extend Guard with Drop { void drop(borrow self) { } }
+        Guard guard() { return new Guard(new String("g")); }
+        int main() { String label = guard().label; return 0; }
+import std::io; import std::list; import std::string;

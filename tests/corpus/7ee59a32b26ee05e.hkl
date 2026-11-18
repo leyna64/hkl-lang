@@ -1,0 +1,9 @@
+
+interface Alike { bool equal(ref self, ref Self other); }
+interface Ranked: Alike { bool less(ref self, ref Self other); }
+extend int with Alike { bool equal(ref self, ref int other) { return self == other; } }
+extend int with Ranked { bool less(ref self, ref int other) { return self < other; } }
+T max<T: Ranked>(copy T a, copy T b) { return if (ref a).less(ref b) { b; } else { a; }; }
+type Vec2 { float32 x; float32 y; }
+ extend Vec2 with Ranked { bool less(ref self, ref Vec2 other) { return self.x < other.x; } }
+import std::io; import std::list; import std::string;

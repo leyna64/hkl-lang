@@ -1,0 +1,2 @@
+int main() { int[3] xs = [0; 4]; return 0; }
+import std::io; import std::list; import std::string;

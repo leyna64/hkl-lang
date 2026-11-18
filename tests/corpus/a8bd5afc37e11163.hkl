@@ -1,0 +1,2 @@
+int f(copy bool flag) { int a = 1; mut function<int()> g = function int() { return 0; }; if flag { g = function int() with (copy a) { return a; }; } return g(); }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+ T smaller<T: Ordered>(copy T a, copy T b) { return if (ref a).less(ref b) { a; } else { b; }; }
+import std::io; import std::list; import std::string;

@@ -1928,3 +1928,34 @@ int main() {
     assert_eq!(text, "true true false false true true
 ");
 }
+
+#[test]
+fn a_value_made_on_a_skipped_side_is_released_once() {
+    // The right side of `&&` and `||` makes a value in some rounds of the loop and
+    // not in others.
+    let source = r#"String make(ref str name) { return new String(ref name); }
+
+int main() {
+    mut List<int> sizes = new List<int>();
+    (borrow sizes).push(1);
+    (borrow sizes).push(0);
+    (borrow sizes).push(1);
+    (borrow sizes).push(0);
+    String wanted = new String("x");
+    mut int hits = 0;
+    for (int i in 0..(ref sizes).len()) {
+        if sizes[i] == 1 && make("x") == wanted {
+            hits += 1;
+        }
+        bool either = sizes[i] == 1 || (ref make("yy")).len() == 2;
+        if either { hits += 10; }
+    }
+    println(ref format "{hits}");
+    return 0;
+}
+"#;
+    let Some((text, code)) = run("skipped_side", source) else { return };
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "42
+");
+}

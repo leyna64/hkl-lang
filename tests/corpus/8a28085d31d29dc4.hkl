@@ -1,0 +1,2 @@
+extern "C" { ptr<uint8> malloc(copy uint64 size); }  void f() { ptr<uint8> p = unsafe { malloc(8); }; uint8 b = *p; }
+import std::io; import std::list; import std::string;

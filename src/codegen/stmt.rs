@@ -60,6 +60,9 @@ impl<'a> Gen<'a> {
             let still = self.load("i1", live);
             self.when(&still, |g| {
                 g.call("void", &format!("@{f}"), &[(p.to_string(), local.c.clone())]);
+                // Released once: code that runs again, like the body of a loop, may
+                // come past here without having made the value anew.
+                g.store("i1", "false", live);
             });
         }
         if local.heap {

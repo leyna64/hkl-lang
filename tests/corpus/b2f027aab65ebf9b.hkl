@@ -1,0 +1,2 @@
+type Inner { int n; } extend Inner with Deepcopy auto; type P { Inner inner; } extend P with Deepcopy auto;
+import std::io; import std::list; import std::string;

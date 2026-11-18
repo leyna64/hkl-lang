@@ -1,0 +1,2 @@
+type Box<T> { T value; } extend<T> Box<T> { T get(ref self) { return self.value; } }
+import std::io; import std::list; import std::string;

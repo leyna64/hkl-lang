@@ -1,0 +1,2 @@
+void f() { mut int[3] xs = [1, 2, 3]; for (int x in ref xs) { xs[0] = copy x; } }
+import std::io; import std::list; import std::string;

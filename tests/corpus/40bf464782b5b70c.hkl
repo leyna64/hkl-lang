@@ -1,0 +1,22 @@
+import std::text;
+
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        mut String text = new String("");
+        (borrow text).push_char('a'); (borrow text).push_char('\u{e9}'); (borrow text).push_char('\u{20ac}'); (borrow text).push_char('\u{1f600}');
+        show((ref text).len());
+        List<char> letters = chars((ref text).as_str());
+        show((ref letters).len());
+        for (char c in ref letters) { show(c as int); }
+        mut String again = new String("");
+        for (char c in ref letters) { (borrow again).push_char(copy c); }
+        show((text == again) as int);
+        println((ref to_upper("Hello, World 1")).as_str()); println((ref to_lower("Hello, World 1")).as_str());
+        (borrow text).clear(); show((ref text).len());
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

@@ -1,0 +1,34 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        const uint8 quote = '"';
+        const int big = '😀';
+        bool is_digit(copy uint8 b) { return b >= '0' && b <= '9'; }
+        int kind(copy uint8 b) {
+            return switch by b { 'a' => 1, '\n' => 2, '\'' => 3, default => 0, };
+        }
+int main() {
+
+        str text = "a1\"7\n";
+        mut int digits = 0;
+        mut int quotes = 0;
+        mut int kinds = 0;
+        for (int i in 0..(ref text).len()) {
+            uint8 b = (ref text).byte(copy i);
+            if is_digit(copy b) { digits += (b - '0') as int; }
+            if b == quote { quotes += 1; }
+            kinds += kind(copy b);
+        }
+        show(copy digits); show(copy quotes); show(copy kinds);
+        uint8 letter = 'x';
+        show(letter as int); show((letter + 1) as int);
+        int code = 'A'; show(copy code); show(copy big);
+        uint32 wide = 'é'; show(wide as int);
+        mut String out = new String("");
+        (borrow out).push_byte('!'); (borrow out).push_byte('a' + 2);
+        str made = (ref out).as_str(); show((ref made).len()); show((ref made).byte(1) as int);
+        // A character is still a character where one is wanted.
+        char real = 'é'; show(real as int);
+        show(('a' == 'a') as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

@@ -1,0 +1,36 @@
+
+
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        int sum(ref int[] values) { mut int total = 0; for (int v in ref values) { total += v; } return total; }
+        void line(ref List<int> xs) { for (int x in ref xs) { print_int(copy x); print(" "); } println(""); }
+        void owned() {
+            mut List<Res> held = new List<Res>();
+            (borrow held).push(new Res(1)); (borrow held).push(new Res(2)); (borrow held).push(new Res(3));
+            Res taken = (borrow held).remove(1);
+            show(copy taken.id); show((ref held).len());
+            (borrow held).insert(0, new Res(4));
+            (borrow held).swap(0, 2);
+            show(copy held[0].id);
+        }
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        mut List<int> xs = new List<int>();
+        for (int i in 0..6) { (borrow xs).push(i * 10); }
+        (borrow xs).insert(0, -1); (borrow xs).insert(4, 25); (borrow xs).insert((ref xs).len(), 99);
+        line(ref xs);
+        show((borrow xs).remove(0)); show((borrow xs).remove(3)); show((borrow xs).remove((ref xs).len() - 1));
+        line(ref xs);
+        (borrow xs).swap(0, 5); line(ref xs);
+        show((ref xs).contains(30) as int); show((ref xs).contains(31) as int);
+        show(sum((ref xs).as_slice())); show(sum(xs[1..4])); show(sum(xs[0..0]));
+        int[] middle = xs[2..5];
+        show((ref middle).len()); show(copy middle[0]);
+        owned(); show(1000);
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

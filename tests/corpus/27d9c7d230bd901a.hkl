@@ -1,0 +1,22 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        (int, int) divide(copy int a, copy int b) { return (a / b, a % b); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        void held() { (Res, int) pair = (new Res(7), 1); show(copy pair.1); }
+int main() {
+
+        (int, bool) pair = (5, true);
+        show(copy pair.0); show(pair.1 as int);
+        (int, int) result = divide(17, 5);
+        show(result.0 * 10 + result.1);
+        mut (int32, str) named = (3, "three");
+        named.0 = 4;
+        show(named.0 as int); println(ref named.1);
+        ((int, int), int) nested = ((1, 2), 3);
+        show(nested.0.1 + nested.1);
+        held();
+        show((pair == (5, true)) as int); show((result == (3, 3)) as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

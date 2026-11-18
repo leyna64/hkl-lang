@@ -1,0 +1,4063 @@
+// The type checker. It works out the type of every expression and checks that each
+// value fits where it is used. It runs after name resolution and after constants,
+// aliases, `format` and `auto` have been put in.
+
+import std::list;
+import std::map;
+import std::string;
+import ast;
+import resolve;
+import token;
+import types;
+
+// How the names in the arms of a `switch by` have what they name.
+public enum Naming {
+    // Each name is a `ref` to what it names inside the value that is switched over.
+    View,
+    // `switch by borrow x`: what the names stand for can be changed through them.
+    Change,
+    // `switch by move x`, or over a value nothing else keeps: the names own what
+    // they name, and what no name takes is released.
+    Own,
+}
+
+// What the stages after the type checker need.
+public type TypeInfo {
+    // The type of every expression, by where it is. Inside a generic function the
+    // types still mention its generic parameters. For a variable that a `mode` block
+    // gives a mode, this is the type before the mode.
+    public Map<Span, Ty> types;
+    // For every call of something generic, the types its generic parameters stand for.
+    public Map<Span, TyMap> call_maps;
+    // The `move` expressions whose value can be copied. Such a move takes nothing away.
+    public Map<Span, bool> copy_moves;
+    // The collections of the `for` loops that go through a `next` method.
+    public Map<Span, bool> iterations;
+    // How the names in the arms of each `switch by` have what they name, by where
+    // the value that is switched over is written. A `switch by` that is not here
+    // gives its names a view of the value.
+    public Map<Span, Naming> switches;
+}
+
+public type Typed {
+    public List<Diag> diags;
+    public TypeInfo info;
+}
+
+extend Span with Hash {
+    uint64 hash(ref self) {
+        return wrapping_add(wrapping_mul(self.start as uint64, 0x9E3779B97F4A7C15), self.end as uint64);
+    }
+}
+
+TypeInfo no_info() {
+    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>());
+}
+
+// ----- declarations the checker knows about -----
+
+// The `extend` or `interface` block a function is declared in.
+type Owner {
+    List<String> generics;
+    Bounds bounds;
+    Ty self_ty;
+}
+
+extend Owner with Deepcopy auto;
+
+// Where a function is declared: the declaration of the module it is in, and which of
+// the functions of that declaration it is.
+type FnAt {
+    int item;
+    int index;
+    bool is_extern;
+    // The block it is declared in, among the checker's owners, or -1.
+    int owner;
+}
+
+// A function's types, ready to be checked against a call.
+type Sig {
+    // All generic parameters in scope: the owner's first, then the function's own.
+    List<String> tparams;
+    // How many of `tparams` belong to the function itself.
+    int own;
+    bool has_self;
+    Mode self_mode;
+    List<Ty> params;
+    Ty ret;
+    bool is_extern;
+    // A C function that takes more arguments after the declared ones.
+    bool variadic;
+    // Identifies the declaration; 0 for what the compiler provides itself.
+    int id;
+    // The interfaces each generic parameter must implement.
+    Bounds bounds;
+}
+
+type CallRecord {
+    int caller;
+    int callee;
+    // The types the callee's generic parameters stand for in this call.
+    TyMap map;
+    String what;
+    Span span;
+}
+
+// The parts of a method signature that an implementation must repeat exactly.
+type Shape {
+    bool has_self;
+    Mode self_mode;
+    List<Mode> modes;
+    List<Ty> params;
+    Mode ret_mode;
+    Ty ret;
+}
+
+type Local {
+    String name;
+    Ty ty;
+    bool mutable;
+}
+
+type Checker {
+    // For each name: the declaration of the module that declares it.
+    Map<String, int> structs;
+    Map<String, int> enums;
+    Map<String, int> interfaces;
+    // For each name: the function.
+    Map<String, int> fns;
+    // Functions declared in `extend` blocks, by the name of the extended type.
+    Map<String, int> method_keys;
+    List<List<int>> methods;
+    List<Local> globals;
+    // "Type Interface" for every `extend Type with Interface`, and the same as lists.
+    Map<String, bool> impls;
+    List<String> impl_keys;
+    List<String> impl_interfaces;
+    // `extend Target with From<Source>`: the targets and the sources.
+    List<String> from_keys;
+    List<Ty> from_sources;
+    Map<Span, Mode> block_modes;
+    List<Diag> diags;
+    // Every function; a function is known by its place in this list plus one.
+    List<FnAt> fn_ats;
+    // For each declaration of the module: the first function it declares, or 0.
+    List<int> first_fn;
+    List<Owner> owners;
+    // For each declaration that is an interface: its owner, with `Self` unknown.
+    List<int> interface_owner;
+
+    // The function being checked.
+    List<String> tparams;
+    Bounds bounds;
+    Ty self_ty;
+    bool has_self_ty;
+    Ty ret;
+    // The function is declared `copy T f(...)`: what it returns is a copy.
+    bool ret_copy;
+    // The scopes of the function being checked start at `scope_base`.
+    List<List<Local>> scopes;
+    int scope_base;
+    int unsafe_depth;
+    // Set by `element_of` for a type that is indexed through its `at` method: what
+    // `at` takes as its index. A list takes a whole number, a map takes a key.
+    Ty at_index;
+    bool has_at_index;
+    // Identifies the function being checked.
+    int current_fn;
+
+    // (function, generic parameter) pairs: the function copies values of that
+    // parameter, so every type it is used with must be copyable.
+    List<int> copy_fns;
+    List<String> copy_params;
+    // Every call of a function with generic parameters, checked once all bodies are known.
+    List<CallRecord> calls;
+    TypeInfo info;
+    // How the names of the `switch by` arm being checked have what they name.
+    Naming naming;
+    // The character literals of the program, by where they are written.
+    Map<Span, char> char_literals;
+    List<int> file_starts;
+    // The file of the function being checked.
+    int current_file;
+    // For each function: whether it implements a method of an interface. Such a one
+    // is reachable wherever the interface is.
+    List<bool> impl_methods;
+}
+
+// Checks the types of a module. `block_modes` are the modes that `mode` blocks give
+// to variables, as name resolution found them.
+public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
+    mut Map<Span, Mode> modes = new Map<Span, Mode>();
+    for (int i in 0..(ref block_modes).len()) {
+        (borrow modes).insert(copy block_modes[i].span, copy block_modes[i].passing);
+    }
+    mut List<int> file_starts = new List<int>();
+    for (int i in 0..(ref module.file_starts).len()) {
+        (borrow file_starts).push(copy module.file_starts[i]);
+    }
+    mut Checker c = new Checker(
+        new Map<String, int>(), new Map<String, int>(), new Map<String, int>(), new Map<String, int>(),
+        new Map<String, int>(), new List<List<int>>(), new List<Local>(),
+        new Map<String, bool>(), new List<String>(), new List<String>(), new List<String>(), new List<Ty>(),
+        move modes, new List<Diag>(), new List<FnAt>(), new List<int>(), new List<Owner>(), new List<int>(),
+        new List<String>(), no_bounds(), Ty::Unknown, false, void_ty(), false,
+        new List<List<Local>>(), 0, 0, Ty::Unknown, false, 0,
+        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), Naming::View,
+        new Map<Span, char>(), move file_starts, 0, new List<bool>());
+    collect(borrow c, ref module);
+    for (int i in 0..(ref module.items).len()) {
+        check_item(borrow c, ref module, copy i);
+    }
+    finish_generics(borrow c, ref module);
+    // By where they are; messages at the same place stay in the order they were found.
+    for (int i in 1..(ref c.diags).len()) {
+        mut int at = copy i;
+        while at > 0 && c.diags[at - 1].span.start > c.diags[at].span.start {
+            (borrow c.diags).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    List<Diag> diags = replace(borrow c.diags, new List<Diag>());
+    TypeInfo info = replace(borrow c.info, no_info());
+    return new Typed(move diags, move info);
+}
+
+void fail(borrow Checker c, ref str message, copy Span span) {
+    (borrow c.diags).push(problem(ref message, copy span));
+}
+
+// The index of the file that a position belongs to.
+int file_index(ref Checker c, copy Span span) {
+    mut int found = 0;
+    for (int i in 0..(ref c.file_starts).len()) {
+        if c.file_starts[i] <= span.start {
+            found = copy i;
+        }
+    }
+    return found;
+}
+
+bool has_text(ref List<String> names, ref str name) {
+    for (int i in 0..(ref names).len()) {
+        if (ref names[i]).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Adds a name to a list of names seen. False if it was there already.
+bool see(borrow List<String> seen, ref str name) {
+    if has_text(ref seen, ref name) {
+        return false;
+    }
+    (borrow seen).push(new String(ref name));
+    return true;
+}
+
+// Where a name is in a table, or -1.
+int index_of(ref Map<String, int> table, ref str name) {
+    String key = new String(ref name);
+    if !(ref table).contains(ref key) {
+        return -1;
+    }
+    int index = (ref table).at(ref key);
+    return index;
+}
+
+str mode_word(copy Mode passing) {
+    return switch by passing {
+        Mode::Copy => "copy",
+        Mode::Deep => "deep",
+        Mode::Ref => "ref",
+        Mode::Borrow => "borrow",
+        Mode::Move => "move",
+    };
+}
+
+// The interface behind an arithmetic operator.
+str operator_interface(copy BinOp op) {
+    return switch by op {
+        BinOp::Add => "Add",
+        BinOp::Sub => "Sub",
+        BinOp::Mul => "Mul",
+        BinOp::Div => "Div",
+        default => "Rem",
+    };
+}
+
+str op_word(copy BinOp op) {
+    return switch by op {
+        BinOp::Or => "||",
+        BinOp::And => "&&",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::Le => "<=",
+        BinOp::Ge => ">=",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::BitAnd => "&",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+    };
+}
+
+// ----- reaching the declarations of the module -----
+
+// The function that a declaration of the module declares: itself, or one of the
+// functions in its block.
+ref FnDecl fn_at(ref Module module, copy int item, copy int index) {
+    switch by module.items[item].kind {
+        ItemKind::Fn decl => { return decl; }
+        ItemKind::Extern block => { return block.fns[index]; }
+        ItemKind::Extend decl => { return decl.methods[index]; }
+        ItemKind::Interface decl => { return decl.methods[index]; }
+        default => {}
+    }
+    panic("this declaration has no functions");
+    return fn_at(ref module, copy item, copy index);
+}
+
+ref TypeDecl struct_at(ref Module module, copy int item) {
+    switch by module.items[item].kind {
+        ItemKind::Type decl => { return decl; }
+        default => {}
+    }
+    panic("this declaration is not a type");
+    return struct_at(ref module, copy item);
+}
+
+ref EnumDecl enum_at(ref Module module, copy int item) {
+    switch by module.items[item].kind {
+        ItemKind::Enum decl => { return decl; }
+        default => {}
+    }
+    panic("this declaration is not an enum");
+    return enum_at(ref module, copy item);
+}
+
+ref InterfaceDecl interface_at(ref Module module, copy int item) {
+    switch by module.items[item].kind {
+        ItemKind::Interface decl => { return decl; }
+        default => {}
+    }
+    panic("this declaration is not an interface");
+    return interface_at(ref module, copy item);
+}
+
+// The functions the type `key` has in `extend` blocks: where they are kept, or -1.
+int methods_of(ref Checker c, ref str key) {
+    return index_of(ref c.method_keys, ref key);
+}
+
+// The function `name` of the type `key`, or 0.
+int method_named(ref Checker c, ref Module module, ref str key, ref str name) {
+    int slot = methods_of(ref c, ref key);
+    if slot < 0 {
+        return 0;
+    }
+    for (int i in 0..(ref c.methods[slot]).len()) {
+        int id = copy c.methods[slot][i];
+        if (ref fn_at(ref module, copy c.fn_ats[id - 1].item, copy c.fn_ats[id - 1].index).name).equals(ref name) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+bool has_impl(ref Checker c, ref str key, ref str interface_name) {
+    String both = format "{key} {interface_name}";
+    return (ref c.impls).contains(ref both);
+}
+
+// Whether a function in an `extend` block is out of reach from the current file.
+bool method_hidden(ref Checker c, ref Module module, copy int id) {
+    ref FnDecl decl = fn_at(ref module, copy c.fn_ats[id - 1].item, copy c.fn_ats[id - 1].index);
+    return !decl.is_public && !c.impl_methods[id - 1] && file_index(ref c, copy decl.span) != c.current_file;
+}
+
+// ----- lowering syntax to types -----
+
+List<Ty> lower_each(ref List<Type> types, ref List<String> tparams, copy bool has_self, ref Ty self_ty) {
+    mut List<Ty> out = new List<Ty>();
+    for (int i in 0..(ref types).len()) {
+        (borrow out).push(lower(ref types[i], ref tparams, copy has_self, ref self_ty));
+    }
+    return out;
+}
+
+// The type that a type written in the program stands for. `tparams` are the generic
+// parameters in scope, and `self_ty` is what `Self` stands for, if `has_self`.
+Ty lower(ref Type ty, ref List<String> tparams, copy bool has_self, ref Ty self_ty) {
+    switch by ty.kind {
+        TypeKind::Primitive prim => { return Ty::Primitive(normalize(copy prim)); }
+        TypeKind::Path path => {
+            ref String first = ref path.segments[0];
+            if (ref path.segments).len() == 2 {
+                if (ref first).equals("Self") && has_self {
+                    String key = key_of(ref self_ty);
+                    if (ref key).len() > 0 {
+                        return Ty::Variant(move key, new String(ref path.segments[1]));
+                    }
+                }
+                return Ty::Variant(new String(ref first), new String(ref path.segments[1]));
+            }
+            if (ref first).equals("Self") {
+                if has_self {
+                    return deep self_ty;
+                }
+                return Ty::Unknown;
+            }
+            if has_text(ref tparams, ref first) {
+                return Ty::Param(new String(ref first));
+            }
+            mut List<Ty> args = new List<Ty>();
+            for (int i in 0..(ref path.generics).len()) {
+                bool is_lifetime = switch by path.generics[i].kind {
+                    TypeKind::Lifetime name => true,
+                    default => false,
+                };
+                if !is_lifetime {
+                    (borrow args).push(lower(ref path.generics[i], ref tparams, copy has_self, ref self_ty));
+                }
+            }
+            return Ty::Named(new String(ref first), move args);
+        }
+        TypeKind::Failable inner => { return Ty::Failable(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Errorable (value, wrong) => {
+            Ty held = lower(ref value, ref tparams, copy has_self, ref self_ty);
+            switch by wrong {
+                some error_type => { return Ty::Errorable(heap move held, heap lower(ref error_type, ref tparams, copy has_self, ref self_ty)); }
+                none => {}
+            }
+            return Ty::Errorable(heap move held, heap named("Error"));
+        }
+        TypeKind::Heap inner => { return Ty::Heap(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Ptr inner => { return Ty::Ptr(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Dynamic options => { return Ty::Dynamic(lower_each(ref options, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Tuple items => { return Ty::Tuple(lower_each(ref items, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Array (inner, length) => { return Ty::Array(heap lower(ref inner, ref tparams, copy has_self, ref self_ty), copy length); }
+        // The length is put in before the type checker runs.
+        TypeKind::ArrayNamed (inner, length) => { return Ty::Array(heap lower(ref inner, ref tparams, copy has_self, ref self_ty), 0); }
+        TypeKind::Slice inner => { return Ty::Slice(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Ref (lifetime, inner) => { return Ty::Ref(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Borrow (lifetime, inner) => { return Ty::Borrow(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
+        TypeKind::Function function_type => {
+            mut List<Ty> params = new List<Ty>();
+            for (int i in 0..(ref function_type.params).len()) {
+                (borrow params).push(with_mode(copy function_type.params[i].passing, lower(ref function_type.params[i].ty, ref tparams, copy has_self, ref self_ty)));
+            }
+            Ty ret = with_mode(copy function_type.ret_passing, lower(ref function_type.ret, ref tparams, copy has_self, ref self_ty));
+            return Ty::Function(move params, heap move ret);
+        }
+        TypeKind::Lifetime name => {}
+    }
+    return Ty::Unknown;
+}
+
+// A type with no generic parameters and no `Self` in scope.
+Ty lower_plain(ref Type ty) {
+    return lower(ref ty, new List<String>(), false, Ty::Unknown);
+}
+
+// Lowers a type written inside the function being checked.
+Ty lower_here(ref Checker c, ref Type ty) {
+    return lower(ref ty, ref c.tparams, copy c.has_self_ty, ref c.self_ty);
+}
+
+Owner no_owner() {
+    return new Owner(new List<String>(), no_bounds(), Ty::Unknown);
+}
+
+// The types of a function. `owned` says whether it is declared in a block, which
+// `owner` then describes.
+Sig sig_of(ref FnDecl decl, copy int id, copy bool is_extern, copy bool owned, ref Owner owner) {
+    mut List<String> tparams = new List<String>();
+    if owned {
+        for (int i in 0..(ref owner.generics).len()) {
+            (borrow tparams).push(new String(ref owner.generics[i]));
+        }
+    }
+    List<String> own = type_param_names(ref decl.generics);
+    for (int i in 0..(ref own).len()) {
+        (borrow tparams).push(new String(ref own[i]));
+    }
+
+    mut bool has_self = false;
+    mut Mode self_mode = Mode::Move;
+    mut List<Ty> params = new List<Ty>();
+    for (int i in 0..(ref decl.params).len()) {
+        switch by decl.params[i].kind {
+            ParamKind::SelfParam => {
+                has_self = true;
+                self_mode = copy decl.params[i].passing;
+            }
+            ParamKind::Named (ty, name) => {
+                (borrow params).push(with_mode(copy decl.params[i].passing, lower(ref ty, ref tparams, copy owned, ref owner.self_ty)));
+            }
+        }
+    }
+    Ty ret = with_mode(copy decl.ret.passing, lower(ref decl.ret.ty, ref tparams, copy owned, ref owner.self_ty));
+    mut Bounds bounds = bounds_of(ref decl.generics);
+    if owned {
+        // What the block says about a parameter counts over what the function says.
+        for (int i in 0..(ref owner.bounds.names).len()) {
+            int at = bounds_index(ref bounds, ref owner.bounds.names[i]);
+            if at >= 0 {
+                bounds.interfaces[at] = deep owner.bounds.interfaces[i];
+            } else {
+                (borrow bounds.names).push(new String(ref owner.bounds.names[i]));
+                (borrow bounds.interfaces).push(deep owner.bounds.interfaces[i]);
+            }
+        }
+    }
+    return new Sig(move tparams, (ref own).len(), copy has_self, copy self_mode, move params, move ret, copy is_extern, copy decl.variadic, copy id, move bounds);
+}
+
+// The types of the function known by `id`.
+Sig sig_for(ref Checker c, ref Module module, copy int id) {
+    FnAt at = copy c.fn_ats[id - 1];
+    ref FnDecl decl = fn_at(ref module, copy at.item, copy at.index);
+    if at.owner >= 0 {
+        return sig_of(ref decl, copy id, copy at.is_extern, true, ref c.owners[at.owner]);
+    }
+    return sig_of(ref decl, copy id, copy at.is_extern, false, no_owner());
+}
+
+// ----- collecting declarations -----
+
+// Makes the functions of a declaration known. Gives the first of them.
+int add_functions(borrow Checker c, copy int item, copy int count, copy bool is_extern, copy int owner, copy bool implements) {
+    int first = (ref c.fn_ats).len() + 1;
+    for (int i in 0..count) {
+        (borrow c.fn_ats).push(new FnAt(copy item, copy i, copy is_extern, copy owner));
+        (borrow c.impl_methods).push(copy implements);
+    }
+    return first;
+}
+
+void collect(borrow Checker c, ref Module module) {
+    for (int i in 0..(ref module.items).len()) {
+        (borrow c.first_fn).push(0);
+        (borrow c.interface_owner).push(-1);
+        switch by module.items[i].kind {
+            ItemKind::Type decl => { (borrow c.structs).insert(new String(ref decl.name), copy i); }
+            ItemKind::Enum decl => { (borrow c.enums).insert(new String(ref decl.name), copy i); }
+            ItemKind::Interface decl => {
+                (borrow c.interfaces).insert(new String(ref decl.name), copy i);
+                // A method with a body is checked with `Self` as an unknown type that
+                // implements this interface.
+                mut Bounds bounds = bounds_of(ref decl.generics);
+                mut List<String> itself = new List<String>();
+                (borrow itself).push(new String(ref decl.name));
+                int at = bounds_index(ref bounds, "Self");
+                if at >= 0 {
+                    bounds.interfaces[at] = move itself;
+                } else {
+                    (borrow bounds.names).push(new String("Self"));
+                    (borrow bounds.interfaces).push(move itself);
+                }
+                (borrow c.owners).push(new Owner(type_param_names(ref decl.generics), move bounds, Ty::Param(new String("Self"))));
+                c.interface_owner[i] = (ref c.owners).len() - 1;
+                c.first_fn[i] = add_functions(borrow c, copy i, (ref decl.methods).len(), false, (ref c.owners).len() - 1, false);
+            }
+            ItemKind::Fn decl => {
+                c.first_fn[i] = add_functions(borrow c, copy i, 1, false, -1, false);
+                (borrow c.fns).insert(new String(ref decl.name), copy c.first_fn[i]);
+            }
+            ItemKind::Extern block => {
+                c.first_fn[i] = add_functions(borrow c, copy i, (ref block.fns).len(), true, -1, false);
+                for (int k in 0..(ref block.fns).len()) {
+                    (borrow c.fns).insert(new String(ref block.fns[k].name), c.first_fn[i] + k);
+                }
+            }
+            ItemKind::Global decl => {
+                Ty ty = lower_plain(ref decl.ty);
+                // A later variable with the same name counts.
+                mut int old = -1;
+                for (int k in 0..(ref c.globals).len()) {
+                    if c.globals[k].name == decl.name {
+                        old = copy k;
+                    }
+                }
+                if old >= 0 {
+                    (borrow c.globals).remove(copy old);
+                }
+                (borrow c.globals).push(new Local(new String(ref decl.name), move ty, copy decl.mutable));
+            }
+            default => {}
+        }
+    }
+
+    for (int i in 0..(ref module.items).len()) {
+        switch by module.items[i].kind {
+            ItemKind::Extend decl => {
+                List<String> generics = type_param_names(ref decl.generics);
+                Ty self_ty = lower(ref decl.target, ref generics, false, Ty::Unknown);
+                String key = key_of(ref self_ty);
+                if (ref key).len() == 0 {
+                    continue;
+                }
+                mut bool for_interface = false;
+                switch by decl.implements {
+                    some interface_type => {
+                        switch by interface_type.kind {
+                            TypeKind::Path path => {
+                                for_interface = true;
+                                ref String interface_name = ref path.segments[0];
+                                if (ref interface_name).equals("From") && (ref path.generics).len() > 0 {
+                                    (borrow c.from_keys).push(new String(ref key));
+                                    (borrow c.from_sources).push(lower(ref path.generics[0], ref generics, true, ref self_ty));
+                                }
+                                String both = format "{key} {interface_name}";
+                                if !(ref c.impls).contains(ref both) {
+                                    (borrow c.impls).insert(move both, true);
+                                    (borrow c.impl_keys).push(new String(ref key));
+                                    (borrow c.impl_interfaces).push(new String(ref interface_name));
+                                }
+                            }
+                            default => { for_interface = true; }
+                        }
+                    }
+                    none => {}
+                }
+                if decl.is_auto {
+                    continue;
+                }
+                (borrow c.owners).push(new Owner(move generics, bounds_of(ref decl.generics), move self_ty));
+                c.first_fn[i] = add_functions(borrow c, copy i, (ref decl.methods).len(), false, (ref c.owners).len() - 1, copy for_interface);
+                if methods_of(ref c, ref key) < 0 {
+                    (borrow c.method_keys).insert(new String(ref key), (ref c.methods).len());
+                    (borrow c.methods).push(new List<int>());
+                }
+                int slot = methods_of(ref c, ref key);
+                for (int k in 0..(ref decl.methods).len()) {
+                    (borrow c.methods[slot]).push(c.first_fn[i] + k);
+                }
+            }
+            default => {}
+        }
+    }
+}
+
+// ----- checking declarations -----
+
+void check_item(borrow Checker c, ref Module module, copy int index) {
+    switch by module.items[index].kind {
+        ItemKind::Fn decl => { check_function(borrow c, ref module, copy c.first_fn[index]); }
+        ItemKind::Extend decl => {
+            List<String> generics = type_param_names(ref decl.generics);
+            Ty self_ty = lower(ref decl.target, ref generics, false, Ty::Unknown);
+            conformance(borrow c, ref module, ref decl, ref self_ty, ref generics);
+            if !decl.is_auto && c.first_fn[index] > 0 {
+                for (int k in 0..(ref decl.methods).len()) {
+                    check_function(borrow c, ref module, c.first_fn[index] + k);
+                }
+            } else if !decl.is_auto {
+                // The type that is extended has no name to keep functions under.
+                check_unkept(borrow c, ref module, ref decl, move generics, move self_ty);
+            }
+        }
+        ItemKind::Interface decl => {
+            for (int k in 0..(ref decl.methods).len()) {
+                check_function(borrow c, ref module, c.first_fn[index] + k);
+            }
+        }
+        ItemKind::Type decl => {
+            List<String> tparams = type_param_names(ref decl.generics);
+            c.bounds = bounds_of(ref decl.generics);
+            for (int k in 0..(ref decl.fields).len()) {
+                Ty ty = lower(ref decl.fields[k].ty, ref tparams, false, Ty::Unknown);
+                type_bounds(borrow c, ref module, ref ty, copy decl.fields[k].span);
+                endless(borrow c, ref module, ref decl.name, ref ty, copy decl.fields[k].span);
+            }
+        }
+        ItemKind::Enum decl => {
+            List<String> tparams = type_param_names(ref decl.generics);
+            for (int k in 0..(ref decl.variants).len()) {
+                for (int n in 0..(ref decl.variants[k].payload).len()) {
+                    Ty ty = lower(ref decl.variants[k].payload[n], ref tparams, false, Ty::Unknown);
+                    endless(borrow c, ref module, ref decl.name, ref ty, copy decl.variants[k].span);
+                }
+            }
+        }
+        ItemKind::Global decl => {
+            switch by decl.init {
+                some init => {
+                    c.tparams = new List<String>();
+                    c.has_self_ty = false;
+                    c.self_ty = Ty::Unknown;
+                    c.scope_base = (ref c.scopes).len();
+                    (borrow c.scopes).push(new List<Local>());
+                    Ty expected = lower_plain(ref decl.ty);
+                    Ty actual = infer(borrow c, ref module, ref init);
+                    coerce(borrow c, ref module, ref expected, ref actual, copy init.span);
+                    cut_scopes(borrow c, 0);
+                    c.scope_base = 0;
+                }
+                none => {}
+            }
+        }
+        default => {}
+    }
+}
+
+// The functions of an `extend` block whose target is not a type with a name. They
+// are checked like any others, but nothing can call them.
+void check_unkept(borrow Checker c, ref Module module, ref ExtendDecl decl, move List<String> generics, move Ty self_ty) {
+    Owner owner = new Owner(move generics, bounds_of(ref decl.generics), move self_ty);
+    for (int k in 0..(ref decl.methods).len()) {
+        Sig sig = sig_of(ref decl.methods[k], 0, false, true, ref owner);
+        check_body(borrow c, ref module, ref decl.methods[k], move sig, true, deep owner.self_ty);
+    }
+}
+
+void cut_scopes(borrow Checker c, copy int length) {
+    while (ref c.scopes).len() > length {
+        (borrow c.scopes).remove((ref c.scopes).len() - 1);
+    }
+}
+
+// Reports a type that contains itself without a pointer in between.
+void endless(borrow Checker c, ref Module module, ref str name, ref Ty field, copy Span span) {
+    mut List<String> seen = new List<String>();
+    if holds_inline(ref c, ref module, ref field, ref name, borrow seen) {
+        fail(borrow c, ref format "`{name}` contains itself, so it would be endlessly large: put this part behind `heap<...>`", copy span);
+    }
+}
+
+// The types of the fields of a `type`, or of everything the variants of an enum
+// carry, as they are declared. Empty for a name that is neither.
+List<Ty> parts_of(ref Checker c, ref Module module, ref str name) {
+    mut List<Ty> parts = new List<Ty>();
+    int struct_item = index_of(ref c.structs, ref name);
+    if struct_item >= 0 {
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        List<String> tparams = type_param_names(ref decl.generics);
+        for (int i in 0..(ref decl.fields).len()) {
+            (borrow parts).push(lower(ref decl.fields[i].ty, ref tparams, false, Ty::Unknown));
+        }
+        return parts;
+    }
+    int enum_item = index_of(ref c.enums, ref name);
+    if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        List<String> tparams = type_param_names(ref decl.generics);
+        for (int i in 0..(ref decl.variants).len()) {
+            for (int k in 0..(ref decl.variants[i].payload).len()) {
+                (borrow parts).push(lower(ref decl.variants[i].payload[k], ref tparams, false, Ty::Unknown));
+            }
+        }
+    }
+    return parts;
+}
+
+// Whether a name is a `type` or an enum of the program.
+bool is_declared(ref Checker c, ref str name) {
+    return index_of(ref c.structs, ref name) >= 0 || index_of(ref c.enums, ref name) >= 0;
+}
+
+// The name of a `type`, an enum or a variant of one, or an empty text.
+str owner_name(ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => { return (ref name).as_str(); }
+        Ty::Variant (name, variant) => { return (ref name).as_str(); }
+        default => {}
+    }
+    return "";
+}
+
+// Whether a value of type `ty` stores a `target` directly inside itself.
+bool holds_inline(ref Checker c, ref Module module, ref Ty ty, ref str target, borrow List<String> seen) {
+    switch by ty {
+        Ty::Failable inner => { return holds_inline(ref c, ref module, ref inner, ref target, borrow seen); }
+        Ty::Array (inner, length) => { return holds_inline(ref c, ref module, ref inner, ref target, borrow seen); }
+        Ty::Errorable (value, wrong) => {
+            return holds_inline(ref c, ref module, ref value, ref target, borrow seen) || holds_inline(ref c, ref module, ref wrong, ref target, borrow seen);
+        }
+        Ty::Tuple items => {
+            for (int i in 0..(ref items).len()) {
+                if holds_inline(ref c, ref module, ref items[i], ref target, borrow seen) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        default => {}
+    }
+    str name = owner_name(ref ty);
+    if (ref name).len() == 0 {
+        return false;
+    }
+    if name == target {
+        return true;
+    }
+    if !see(borrow seen, ref name) {
+        return false;
+    }
+    List<Ty> parts = parts_of(ref c, ref module, ref name);
+    for (int i in 0..(ref parts).len()) {
+        if holds_inline(ref c, ref module, ref parts[i], ref target, borrow seen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Checks the function known by `id`.
+void check_function(borrow Checker c, ref Module module, copy int id) {
+    FnAt at = copy c.fn_ats[id - 1];
+    Sig sig = sig_for(ref c, ref module, copy id);
+    if at.owner >= 0 {
+        Ty self_ty = deep c.owners[at.owner].self_ty;
+        check_body(borrow c, ref module, fn_at(ref module, copy at.item, copy at.index), move sig, true, move self_ty);
+    } else {
+        check_body(borrow c, ref module, fn_at(ref module, copy at.item, copy at.index), move sig, false, Ty::Unknown);
+    }
+}
+
+// Checks a function whose types are `sig`. `self_ty` is the type of the block it is
+// declared in, if `owned`.
+void check_body(borrow Checker c, ref Module module, ref FnDecl decl, move Sig sig, copy bool owned, move Ty self_ty) {
+    c.tparams = deep sig.tparams;
+    c.bounds = deep sig.bounds;
+    c.has_self_ty = copy owned;
+    c.self_ty = move self_ty;
+    c.ret = deep sig.ret;
+    c.ret_copy = decl.ret.passing == Mode::Copy;
+    c.unsafe_depth = 0;
+    c.current_fn = copy sig.id;
+    c.current_file = file_index(ref c, copy decl.span);
+    type_bounds(borrow c, ref module, ref sig.ret, copy decl.ret.ty.span);
+
+    mut List<Local> scope = new List<Local>();
+    mut int next = 0;
+    for (int i in 0..(ref decl.params).len()) {
+        ref Param param = ref decl.params[i];
+        switch by param.kind {
+            ParamKind::SelfParam => {
+                mut Ty ty = Ty::Unknown;
+                if c.has_self_ty {
+                    ty = deep c.self_ty;
+                }
+                set_local(borrow scope, "self", with_mode(copy param.passing, move ty), false);
+            }
+            ParamKind::Named (written, name) => {
+                mut Ty ty = Ty::Unknown;
+                if next < (ref sig.params).len() {
+                    ty = deep sig.params[next];
+                }
+                next += 1;
+                type_bounds(borrow c, ref module, ref ty, copy param.span);
+                param_mode(borrow c, ref module, copy param.passing, ref ty, copy param.span);
+                set_local(borrow scope, ref name, move ty, false);
+            }
+        }
+    }
+    switch by decl.body {
+        some body => {
+            cut_scopes(borrow c, 0);
+            c.scope_base = 0;
+            (borrow c.scopes).push(move scope);
+            Ty end = check_block(borrow c, ref module, ref body);
+            Ty wanted = stripped(ref c.ret);
+            if !is_never(ref end) && !is_void(ref wanted) && !is_unknown(ref wanted) {
+                String name = new String(ref decl.name);
+                fail(borrow c, ref format "`{name}` must end with `return`: it has to hand back a `{wanted}`", new Span(last_place(copy body.span), copy body.span.end));
+            }
+            cut_scopes(borrow c, 0);
+        }
+        none => {}
+    }
+}
+
+// The last position of a span, where a missing `return` is reported.
+int last_place(copy Span span) {
+    if span.end > 0 {
+        return span.end - 1;
+    }
+    return 0;
+}
+
+// ----- statements -----
+
+// Gives a name in a scope a type; an earlier one with that name is replaced.
+void set_local(borrow List<Local> scope, ref str name, move Ty ty, copy bool mutable) {
+    for (int i in 0..(ref scope).len()) {
+        if (ref scope[i].name).equals(ref name) {
+            scope[i].ty = move ty;
+            scope[i].mutable = copy mutable;
+            return;
+        }
+    }
+    (borrow scope).push(new Local(new String(ref name), move ty, copy mutable));
+}
+
+// The variable with a name, as the function being checked sees it: where its scope
+// is and where it is in that scope. A global variable has scope -1. (-2, 0) if there
+// is none.
+int local_scope(ref Checker c, ref str name) {
+    mut int at = (ref c.scopes).len() - 1;
+    while at >= c.scope_base {
+        for (int i in 0..(ref c.scopes[at]).len()) {
+            if (ref c.scopes[at][i].name).equals(ref name) {
+                return at;
+            }
+        }
+        at -= 1;
+    }
+    for (int i in 0..(ref c.globals).len()) {
+        if (ref c.globals[i].name).equals(ref name) {
+            return -1;
+        }
+    }
+    return -2;
+}
+
+bool has_local(ref Checker c, ref str name) {
+    return local_scope(ref c, ref name) > -2;
+}
+
+// The type of the variable with a name. Asked only where there is one.
+Ty local_type(ref Checker c, ref str name) {
+    int scope = local_scope(ref c, ref name);
+    if scope >= 0 {
+        for (int i in 0..(ref c.scopes[scope]).len()) {
+            if (ref c.scopes[scope][i].name).equals(ref name) {
+                return deep c.scopes[scope][i].ty;
+            }
+        }
+    }
+    for (int i in 0..(ref c.globals).len()) {
+        if (ref c.globals[i].name).equals(ref name) {
+            return deep c.globals[i].ty;
+        }
+    }
+    return Ty::Unknown;
+}
+
+bool local_mutable(ref Checker c, ref str name) {
+    int scope = local_scope(ref c, ref name);
+    if scope >= 0 {
+        for (int i in 0..(ref c.scopes[scope]).len()) {
+            if (ref c.scopes[scope][i].name).equals(ref name) {
+                return copy c.scopes[scope][i].mutable;
+            }
+        }
+    }
+    for (int i in 0..(ref c.globals).len()) {
+        if (ref c.globals[i].name).equals(ref name) {
+            return copy c.globals[i].mutable;
+        }
+    }
+    return false;
+}
+
+void declare(borrow Checker c, ref str name, move Ty ty, copy bool mutable) {
+    int last = (ref c.scopes).len() - 1;
+    if last >= c.scope_base {
+        set_local(borrow c.scopes[last], ref name, move ty, copy mutable);
+    }
+}
+
+void note_type(borrow Checker c, copy Span span, move Ty ty) {
+    (borrow c.info.types).insert(copy span, move ty);
+}
+
+// Checks a block and returns the type of its last statement.
+Ty check_block(borrow Checker c, ref Module module, ref Block block) {
+    (borrow c.scopes).push(new List<Local>());
+    mut Ty last = void_ty();
+    for (int i in 0..(ref block.stmts).len()) {
+        switch by block.stmts[i] {
+            Stmt::Let decl => {
+                Ty declared = lower_here(ref c, ref decl.ty);
+                type_bounds(borrow c, ref module, ref declared, copy decl.ty.span);
+                // A variable without a value may be assigned once later, so it counts as `mut`.
+                mut bool mutable = true;
+                switch by decl.init {
+                    some init => {
+                        Ty actual = infer(borrow c, ref module, ref init);
+                        coerce(borrow c, ref module, ref declared, ref actual, copy init.span);
+                        mutable = copy decl.mutable;
+                    }
+                    none => {}
+                }
+                declare(borrow c, ref decl.name, move declared, copy mutable);
+                last = void_ty();
+            }
+            Stmt::Run value => { last = infer(borrow c, ref module, ref value); }
+        }
+    }
+    (borrow c.scopes).remove((ref c.scopes).len() - 1);
+    return last;
+}
+
+// A constructor whose generic arguments do not follow from its own arguments takes
+// them from the type it is stored into: `Maybe<int> m = Maybe::Nothing;`.
+void refine(borrow Checker c, copy Span span, ref Ty expected, ref Ty actual) {
+    if settled(ref actual) {
+        return;
+    }
+    // The declared type may wrap the value: `Maybe<int>? m = Maybe::Nothing;`.
+    refine_with(borrow c, copy span, ref actual, strip(ref expected));
+}
+
+// Tries one type the value may be stored as, and what that type wraps. True if the
+// type of the value was settled.
+bool refine_with(borrow Checker c, copy Span span, ref Ty actual, ref Ty candidate) {
+    mut bool same_shape = false;
+    switch by actual {
+        Ty::Named (name, args) => {
+            switch by candidate {
+                Ty::Named (other, other_args) => { same_shape = name == other; }
+                default => {}
+            }
+        }
+        Ty::Tuple parts => {
+            switch by candidate {
+                Ty::Tuple wanted => { same_shape = (ref parts).len() == (ref wanted).len(); }
+                default => {}
+            }
+        }
+        Ty::Heap inner => { same_shape = is_heap(ref candidate); }
+        // `int32[3] xs = [1, 2, 3];`: the literal's elements take the declared type.
+        Ty::Array (inner, length) => {
+            switch by candidate {
+                Ty::Array (element, other_length) => {
+                    note_type(borrow c, copy span, Ty::Array(heap same(ref element), copy length));
+                    return true;
+                }
+                Ty::Slice element => {
+                    note_type(borrow c, copy span, Ty::Array(heap same(ref element), copy length));
+                    return true;
+                }
+                default => {}
+            }
+        }
+        default => {}
+    }
+    if same_shape {
+        note_type(borrow c, copy span, deep candidate);
+        return true;
+    }
+    switch by candidate {
+        Ty::Failable inner => { return refine_with(borrow c, copy span, ref actual, strip(ref inner)); }
+        Ty::Errorable (value, wrong) => {
+            if refine_with(borrow c, copy span, ref actual, strip(ref value)) {
+                return true;
+            }
+            return refine_with(borrow c, copy span, ref actual, strip(ref wrong));
+        }
+        default => {}
+    }
+    return false;
+}
+
+// For `heap<Shape>`, `ref Shape` and `borrow Shape`, where `Shape` is an interface:
+// the interface. An empty text otherwise.
+String object_of(ref Checker c, ref Ty ty) {
+    switch by ty {
+        Ty::Heap inner => { return interface_named(ref c, ref inner); }
+        Ty::Ref inner => { return interface_named(ref c, ref inner); }
+        Ty::Borrow inner => { return interface_named(ref c, ref inner); }
+        default => {}
+    }
+    return new String("");
+}
+
+// The name of the interface a type is, or an empty text.
+String interface_named(ref Checker c, ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref args).len() == 0 && index_of(ref c.interfaces, ref name) >= 0 {
+                return new String(ref name);
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+// Whether a type is an interface of the program, with or without generic arguments.
+bool is_interface_type(ref Checker c, ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => { return index_of(ref c.interfaces, ref name) >= 0; }
+        default => {}
+    }
+    return false;
+}
+
+// The character written at a place. Asked only where there is one.
+char literal_at(ref Checker c, copy Span span) {
+    char written = (ref c.char_literals).at(ref span);
+    return written;
+}
+
+// The mode a `mode` block gives the variable at a place. Asked only where it gives one.
+Mode block_mode(ref Checker c, copy Span span) {
+    Mode given = (ref c.block_modes).at(ref span);
+    return given;
+}
+
+// A character written out, like `'a'`, can stand where a whole number is wanted: it
+// is then the number of the character. Whether the expression at `span` is such a
+// literal and `ty` a whole-number type. A character that does not fit the type is
+// reported; for the 8-bit types that is every character that is more than one byte
+// in a text.
+bool char_as(borrow Checker c, copy Span span, ref Ty ty) {
+    if !(ref c.char_literals).contains(ref span) {
+        return false;
+    }
+    char written = literal_at(ref c, copy span);
+    // Next to a whole number that is written out: `'a' + 2`.
+    if is_int_lit(strip(ref ty)) {
+        return true;
+    }
+    mut Prim prim = Prim::Void;
+    switch by strip(ref ty) {
+        Ty::Primitive found => { prim = copy found; }
+        default => { return false; }
+    }
+    int bits = int_bits(copy prim);
+    if bits == 0 {
+        return false;
+    }
+    int code = written as int;
+    str word = prim_word(copy prim);
+    if bits == 8 && code >= 128 {
+        int size = if code < 0x800 { 2; } else if code < 0x10000 { 3; } else { 4; };
+        fail(borrow c, ref format "`{written}` is not a single byte: in a text it takes {size} bytes, so it does not fit a `{word}`", copy span);
+    } else {
+        int room = if int_signed(copy prim) { bits - 1; } else { copy bits; };
+        if room < 32 && code >= (1 << room) {
+            fail(borrow c, ref format "`{written}` does not fit a `{word}`", copy span);
+        }
+    }
+    return true;
+}
+
+// What a reference refers to when it is used as a value of an interface: the type
+// behind it, looked at through a `heap<T>`.
+Ty behind(ref Ty held) {
+    switch by strip(ref held) {
+        Ty::Heap boxed => { return stripped(ref boxed); }
+        default => {}
+    }
+    return stripped(ref held);
+}
+
+void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty actual, copy Span span) {
+    if is_prim(ref actual, Prim::Char) && char_as(borrow c, copy span, ref expected) {
+        return;
+    }
+    // A value of any type that implements an interface can be used where a value of
+    // the interface is wanted: `heap<Circle>` as `heap<Shape>`, `ref circle` as
+    // `ref Shape`.
+    String wanted_interface = object_of(ref c, ref expected);
+    if (ref wanted_interface).len() > 0 {
+        mut Ty concrete_ty = Ty::Unknown;
+        mut bool fits = false;
+        switch by expected {
+            Ty::Heap wanted => {
+                switch by actual {
+                    Ty::Heap held => {
+                        fits = true;
+                        concrete_ty = stripped(ref held);
+                    }
+                    default => {}
+                }
+            }
+            Ty::Ref wanted => {
+                switch by actual {
+                    Ty::Ref held => {
+                        fits = true;
+                        concrete_ty = behind(ref held);
+                    }
+                    Ty::Borrow held => {
+                        fits = true;
+                        concrete_ty = behind(ref held);
+                    }
+                    default => {}
+                }
+            }
+            Ty::Borrow wanted => {
+                switch by actual {
+                    Ty::Borrow held => {
+                        fits = true;
+                        concrete_ty = behind(ref held);
+                    }
+                    default => {}
+                }
+            }
+            default => {}
+        }
+        if fits {
+            bool is_param = switch by concrete_ty {
+                Ty::Param name => true,
+                default => false,
+            };
+            if !is_interface_type(ref c, ref concrete_ty) && !is_unknown(ref concrete_ty) && !is_param {
+                if !implements(ref c, ref module, ref concrete_ty, ref wanted_interface) {
+                    fail(borrow c, ref format "a `{concrete_ty}` does not implement `{wanted_interface}`", copy span);
+                }
+                return;
+            }
+        }
+    }
+    if assignable(ref expected, ref actual) {
+        refine(borrow c, copy span, ref expected, ref actual);
+        // Using what a reference points at as a value copies it out. That is only
+        // possible for a value that owns nothing; otherwise two owners would release it.
+        if !is_reference(ref expected) && is_reference(ref actual) {
+            Ty value = stripped(ref actual);
+            if can_copy(ref c, ref module, ref value) {
+                needs_copy(borrow c, ref value);
+            } else {
+                fail(borrow c, ref format "a `{value}` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on", copy span);
+            }
+        }
+        return;
+    }
+    ref Ty e = strip(ref expected);
+    ref Ty a = strip(ref actual);
+    mut str hint = "";
+    if is_number(ref e) && is_number(ref a) {
+        hint = ": convert it with `as`";
+    } else if is_named(ref e, "String") && is_prim(ref a, Prim::Str) {
+        hint = ": make an owned string with `new String(...)`";
+    } else if is_borrow(ref expected) && is_ref(ref actual) {
+        hint = ": a `ref` cannot be used to change the value";
+    }
+    fail(borrow c, ref format "expected `{expected}`, found `{actual}`{hint}", copy span);
+}
+
+// ----- modes -----
+
+// The variable a place starts from, if it is a variable: `a` in `a.b[0]`. An empty
+// text otherwise.
+String root_local(ref Checker c, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::SelfValue => {
+            if has_local(ref c, "self") {
+                return new String("self");
+            }
+        }
+        ExprKind::Path segments => {
+            if (ref segments).len() == 1 && has_local(ref c, ref segments[0].name) {
+                return new String(ref segments[0].name);
+            }
+        }
+        ExprKind::Field (receiver, name) => { return root_local(ref c, ref receiver); }
+        ExprKind::TupleField (receiver, index) => { return root_local(ref c, ref receiver); }
+        ExprKind::Index (receiver, index) => { return root_local(ref c, ref receiver); }
+        ExprKind::Passed (passing, inner) => { return root_local(ref c, ref inner); }
+        default => {}
+    }
+    return new String("");
+}
+
+// Whether `ty` can be duplicated bit by bit: it must own no resource.
+bool copyable(ref Checker c, ref Module module, ref Ty ty, borrow List<String> seen) {
+    switch by ty {
+        Ty::Heap inner => { return false; }
+        Ty::Borrow inner => { return false; }
+        Ty::Failable inner => { return copyable(ref c, ref module, ref inner, borrow seen); }
+        Ty::Array (inner, length) => { return copyable(ref c, ref module, ref inner, borrow seen); }
+        Ty::Errorable (value, wrong) => {
+            return copyable(ref c, ref module, ref value, borrow seen) && copyable(ref c, ref module, ref wrong, borrow seen);
+        }
+        Ty::Tuple items => {
+            for (int i in 0..(ref items).len()) {
+                if !copyable(ref c, ref module, ref items[i], borrow seen) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        default => {}
+    }
+    str name = owner_name(ref ty);
+    if (ref name).len() == 0 {
+        // A generic parameter is checked when the function is used with a real type.
+        return true;
+    }
+    if has_impl(ref c, ref name, "Drop") {
+        return false;
+    }
+    if !see(borrow seen, ref name) {
+        return true;
+    }
+    if !is_declared(ref c, ref name) {
+        // `String`, `List` and `Error` own memory.
+        return false;
+    }
+    List<Ty> parts = parts_of(ref c, ref module, ref name);
+    for (int i in 0..(ref parts).len()) {
+        if !copyable(ref c, ref module, ref parts[i], borrow seen) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool can_copy(ref Checker c, ref Module module, ref Ty ty) {
+    mut List<String> seen = new List<String>();
+    return copyable(ref c, ref module, ref ty, borrow seen);
+}
+
+// Whether a value of this type can be copied whatever the generic parameters in it
+// stand for. A value of a generic type may own something, so where the code does not
+// say `copy`, it is moved.
+bool plainly_copyable(ref Checker c, ref Module module, ref Ty ty) {
+    mut List<String> params = new List<String>();
+    params_in(ref ty, borrow params);
+    return (ref params).len() == 0 && can_copy(ref c, ref module, ref ty);
+}
+
+bool deep_copyable(ref Checker c, ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => { return !is_declared(ref c, ref name) || has_impl(ref c, ref name, "Deepcopy"); }
+        Ty::Variant (name, variant) => { return !is_declared(ref c, ref name) || has_impl(ref c, ref name, "Deepcopy"); }
+        Ty::Param name => {
+            int at = bounds_index(ref c.bounds, ref name);
+            return at >= 0 && has_text(ref c.bounds.interfaces[at], "Deepcopy");
+        }
+        Ty::Ptr inner => { return false; }
+        Ty::Borrow inner => { return false; }
+        Ty::Failable inner => { return deep_copyable(ref c, ref inner); }
+        Ty::Array (inner, length) => { return deep_copyable(ref c, ref inner); }
+        Ty::Heap inner => { return deep_copyable(ref c, ref inner); }
+        Ty::Errorable (value, wrong) => { return deep_copyable(ref c, ref value) && deep_copyable(ref c, ref wrong); }
+        Ty::Tuple items => {
+            for (int i in 0..(ref items).len()) {
+                if !deep_copyable(ref c, ref items[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        default => {}
+    }
+    return true;
+}
+
+void note_copy(borrow Checker c, copy Span span) {
+    (borrow c.info.copy_moves).insert(copy span, true);
+}
+
+// The type of `mode place`, with the checks each mode needs.
+Ty apply_mode(borrow Checker c, ref Module module, copy Mode passing, ref Expr place, move Ty ty, copy Span span) {
+    Ty value = stripped(ref ty);
+    if passing == Mode::Ref {
+        return Ty::Ref(heap move value);
+    }
+    if passing == Mode::Borrow {
+        String name = root_local(ref c, ref place);
+        if (ref name).len() > 0 {
+            Ty local = local_type(ref c, ref name);
+            if is_ref(ref local) {
+                fail(borrow c, ref format "`{name}` is a `ref`, so it cannot be borrowed for changing", copy span);
+            } else if !local_mutable(ref c, ref name) && !is_borrow(ref local) {
+                fail(borrow c, ref format "cannot borrow `{name}`: it is not declared `mut`", copy span);
+            }
+        }
+        return Ty::Borrow(heap move value);
+    }
+    if passing == Mode::Copy {
+        if !can_copy(ref c, ref module, ref value) {
+            fail(borrow c, ref format "a `{value}` owns a resource and cannot be copied: use `deep`, `move` or `ref`", copy span);
+        }
+        needs_copy(borrow c, ref value);
+        return value;
+    }
+    if passing == Mode::Deep {
+        if !deep_copyable(ref c, ref value) {
+            fail(borrow c, ref format "a `{value}` cannot be deep-copied: it does not implement `Deepcopy`", copy span);
+        }
+        return value;
+    }
+    if plainly_copyable(ref c, ref module, ref value) {
+        note_copy(borrow c, copy span);
+    }
+    return ty;
+}
+
+// ----- expressions -----
+
+bool is_passed(ref Expr expr) {
+    return switch by expr.kind {
+        ExprKind::Passed (passing, inner) => true,
+        default => false,
+    };
+}
+
+Ty infer(borrow Checker c, ref Module module, ref Expr expr) {
+    Ty ty = infer_inner(borrow c, ref module, ref expr);
+    note_type(borrow c, copy expr.span, deep ty);
+    // Remember which variables and parts of them can simply be copied. Used as the
+    // value of a block or a `return`, such a one stays; any other is moved.
+    bool is_place = switch by expr.kind {
+        ExprKind::Path segments => true,
+        ExprKind::SelfValue => true,
+        ExprKind::Field (receiver, name) => true,
+        ExprKind::TupleField (receiver, index) => true,
+        ExprKind::Index (receiver, index) => true,
+        default => false,
+    };
+    if is_place && plainly_copyable(ref c, ref module, strip(ref ty)) {
+        note_copy(borrow c, copy expr.span);
+    }
+    // A `mode` block gives this variable a mode that was not written out.
+    if (ref c.block_modes).contains(ref expr.span) && !is_passed(ref expr) {
+        Mode given = block_mode(ref c, copy expr.span);
+        return apply_mode(borrow c, ref module, copy given, ref expr, move ty, copy expr.span);
+    }
+    return ty;
+}
+
+void infer_each(borrow Checker c, ref Module module, ref List<Expr> exprs) {
+    for (int i in 0..(ref exprs).len()) {
+        infer(borrow c, ref module, ref exprs[i]);
+    }
+}
+
+Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
+    Span span = copy expr.span;
+    switch by expr.kind {
+        ExprKind::Int value => { return Ty::IntLit; }
+        ExprKind::Float value => { return Ty::FloatLit; }
+        ExprKind::Str value => { return str_ty(); }
+        ExprKind::Char value => {
+            (borrow c.char_literals).insert(copy span, copy value);
+            return Ty::Primitive(Prim::Char);
+        }
+        ExprKind::Bool value => { return bool_ty(); }
+        ExprKind::None => { return Ty::NoneLit; }
+        ExprKind::SelfValue => {
+            if has_local(ref c, "self") {
+                return local_type(ref c, "self");
+            }
+            return Ty::Unknown;
+        }
+        ExprKind::Path segments => { return path_value(borrow c, ref module, ref segments, copy span); }
+        ExprKind::New (ty, args) => { return new_value(borrow c, ref module, ref ty, ref args, copy span); }
+        ExprKind::Init (ty, fields) => { return init_value(borrow c, ref module, ref ty, ref fields); }
+        ExprKind::Call (callee, args) => {
+            switch by callee.kind {
+                ExprKind::Path segments => { return call_path(borrow c, ref module, ref segments, ref args, copy span); }
+                default => {}
+            }
+            Ty callee_ty = infer(borrow c, ref module, ref callee);
+            return call_value(borrow c, ref module, ref callee_ty, ref args, copy span);
+        }
+        ExprKind::MethodCall (receiver, name, args) => { return method_call(borrow c, ref module, ref receiver, ref name, ref args, copy span); }
+        ExprKind::Field (receiver, name) => {
+            Ty receiver_ty = infer(borrow c, ref module, ref receiver);
+            return field_type(borrow c, ref module, ref receiver_ty, ref name, copy span);
+        }
+        ExprKind::TupleField (receiver, index) => {
+            Ty receiver_ty = infer(borrow c, ref module, ref receiver);
+            switch by strip(ref receiver_ty) {
+                Ty::Tuple items => {
+                    if index < ((ref items).len() as uint64) {
+                        return deep items[index as int];
+                    }
+                    int count = (ref items).len();
+                    fail(borrow c, ref format "this tuple has only {count} parts", copy span);
+                    return Ty::Unknown;
+                }
+                Ty::Unknown => { return Ty::Unknown; }
+                default => {}
+            }
+            Ty other = stripped(ref receiver_ty);
+            fail(borrow c, ref format "`.{index}` reads a part of a tuple, but this is a `{other}`", copy span);
+            return Ty::Unknown;
+        }
+        ExprKind::Index (receiver, index) => {
+            Ty receiver_ty = infer(borrow c, ref module, ref receiver);
+            Ty index_ty = infer(borrow c, ref module, ref index);
+            return index_type(borrow c, ref module, ref receiver_ty, ref index_ty, copy span, copy index.span);
+        }
+        ExprKind::Try inner => {
+            Ty inner_ty = infer(borrow c, ref module, ref inner);
+            // `x?` takes the value out of `x`, unless it can simply be copied.
+            if plainly_copyable(ref c, ref module, strip(ref inner_ty)) {
+                note_copy(borrow c, copy span);
+            }
+            return try_value(borrow c, ref inner_ty, copy span);
+        }
+        ExprKind::Cast (inner, ty) => {
+            Ty from = infer(borrow c, ref module, ref inner);
+            Ty to = lower_here(ref c, ref ty);
+            check_cast(borrow c, strip(ref from), ref to, copy span);
+            return to;
+        }
+        ExprKind::Passed (passing, inner) => {
+            Ty ty = infer(borrow c, ref module, ref inner);
+            return apply_mode(borrow c, ref module, copy passing, ref inner, move ty, copy span);
+        }
+        ExprKind::Heap inner => {
+            Ty ty = infer(borrow c, ref module, ref inner);
+            return Ty::Heap(heap stripped(ref ty));
+        }
+        ExprKind::Unary (op, inner) => {
+            Ty ty = infer(borrow c, ref module, ref inner);
+            return unary(borrow c, ref module, copy op, ref ty, copy span);
+        }
+        ExprKind::Binary (op, left_side, right_side) => {
+            mut Ty left = infer(borrow c, ref module, ref left_side);
+            mut Ty right = infer(borrow c, ref module, ref right_side);
+            // `b == 'a'`, `b - '0'`: next to a whole number, a character written out
+            // is the number of that character.
+            if char_as(borrow c, copy left_side.span, ref right) {
+                left = stripped(ref right);
+            } else if char_as(borrow c, copy right_side.span, ref left) {
+                right = stripped(ref left);
+            }
+            return binary(borrow c, ref module, copy op, ref left, ref right, copy span);
+        }
+        ExprKind::Assign (op, target, value) => {
+            Ty target_ty = infer(borrow c, ref module, ref target);
+            Ty value_ty = infer(borrow c, ref module, ref value);
+            check_assignable(borrow c, ref target);
+            Ty wanted = stripped(ref target_ty);
+            switch by op {
+                some found => {
+                    Ty result = binary(borrow c, ref module, copy found, ref wanted, ref value_ty, copy span);
+                    coerce(borrow c, ref module, ref wanted, ref result, copy value.span);
+                }
+                none => { coerce(borrow c, ref module, ref wanted, ref value_ty, copy value.span); }
+            }
+            return void_ty();
+        }
+        ExprKind::Range (lo, hi) => {
+            Ty lo_ty = infer(borrow c, ref module, ref lo);
+            Ty hi_ty = infer(borrow c, ref module, ref hi);
+            if !is_int(strip(ref lo_ty)) && !is_unknown(strip(ref lo_ty)) {
+                fail(borrow c, ref format "a range needs whole numbers, found `{lo_ty}`", copy lo.span);
+                return Ty::Range(heap Ty::Unknown);
+            }
+            if !is_int(strip(ref hi_ty)) && !is_unknown(strip(ref hi_ty)) {
+                fail(borrow c, ref format "a range needs whole numbers, found `{hi_ty}`", copy hi.span);
+                return Ty::Range(heap Ty::Unknown);
+            }
+            return Ty::Range(heap numeric(borrow c, BinOp::Add, ref lo_ty, ref hi_ty, copy span));
+        }
+        ExprKind::Tuple items => {
+            mut List<Ty> types = new List<Ty>();
+            for (int i in 0..(ref items).len()) {
+                (borrow types).push(infer(borrow c, ref module, ref items[i]));
+            }
+            return Ty::Tuple(move types);
+        }
+        ExprKind::Array items => {
+            mut Ty element = Ty::Unknown;
+            for (int i in 0..(ref items).len()) {
+                Ty ty = infer(borrow c, ref module, ref items[i]);
+                bool fits = switch by unify(ref element, ref ty) {
+                    some common => true,
+                    none => false,
+                };
+                if fits {
+                    element = switch by unify(ref element, ref ty) {
+                        some common => common,
+                        none => Ty::Unknown,
+                    };
+                } else {
+                    fail(borrow c, ref format "every element must have the same type: expected `{element}`, found `{ty}`", copy items[i].span);
+                }
+            }
+            return Ty::Array(heap move element, (ref items).len() as uint64);
+        }
+        ExprKind::Repeat (value, count) => {
+            Ty element = infer(borrow c, ref module, ref value);
+            mut uint64 places = 0;
+            switch by count.kind {
+                ExprKind::Int found => { places = copy found; }
+                default => {}
+            }
+            // The value is copied into every place.
+            Ty held = stripped(ref element);
+            if places != 1 && !can_copy(ref c, ref module, ref held) {
+                fail(borrow c, ref format "a `{held}` owns a resource, so it cannot be copied into every place of the array", copy value.span);
+            }
+            needs_copy(borrow c, ref held);
+            return Ty::Array(heap move held, copy places);
+        }
+        ExprKind::Nested block => { return check_block(borrow c, ref module, ref block); }
+        ExprKind::ModeBlock (passing, vars, body) => { return check_block(borrow c, ref module, ref body); }
+        ExprKind::Unsafe block => {
+            c.unsafe_depth += 1;
+            Ty ty = check_block(borrow c, ref module, ref block);
+            c.unsafe_depth -= 1;
+            return ty;
+        }
+        ExprKind::If (cond, then, otherwise) => {
+            Ty cond_ty = infer(borrow c, ref module, ref cond);
+            coerce(borrow c, ref module, bool_ty(), ref cond_ty, copy cond.span);
+            Ty then_ty = check_block(borrow c, ref module, ref then);
+            switch by otherwise {
+                // Branches of different types are fine as long as the value is not used.
+                some other => {
+                    Ty else_ty = infer(borrow c, ref module, ref other);
+                    return switch by unify(ref then_ty, ref else_ty) {
+                        some common => common,
+                        none => void_ty(),
+                    };
+                }
+                none => {}
+            }
+            return void_ty();
+        }
+        ExprKind::While (cond, body) => {
+            Ty cond_ty = infer(borrow c, ref module, ref cond);
+            coerce(borrow c, ref module, bool_ty(), ref cond_ty, copy cond.span);
+            check_block(borrow c, ref module, ref body);
+            return void_ty();
+        }
+        ExprKind::For loop => { return for_loop(borrow c, ref module, ref loop); }
+        ExprKind::Switch (subject, arms) => { return check_switch(borrow c, ref module, ref subject, ref arms, copy span); }
+        ExprKind::Return value => {
+            mut Ty ty = void_ty();
+            mut Span at = copy span;
+            switch by value {
+                some found => {
+                    ty = infer(borrow c, ref module, ref found);
+                    at = copy found.span;
+                    // A function declared `copy T f(...)` hands back a copy of the place
+                    // it names, so the place keeps its value. That needs a `T` that can
+                    // be copied.
+                    if c.ret_copy {
+                        Ty held = stripped(ref ty);
+                        if can_copy(ref c, ref module, ref held) {
+                            note_copy(borrow c, copy found.span);
+                            needs_copy(borrow c, ref held);
+                        }
+                    }
+                }
+                none => {}
+            }
+            Ty wanted = deep c.ret;
+            coerce(borrow c, ref module, ref wanted, ref ty, copy at);
+            return Ty::Never;
+        }
+        ExprKind::Break => { return Ty::Never; }
+        ExprKind::Continue => { return Ty::Never; }
+        ExprKind::Closure closure => { return check_closure(borrow c, ref module, ref closure); }
+        // Turned into the calls that build the text before this stage.
+        ExprKind::Format parts => {}
+        ExprKind::FieldLoop (name, body) => {}
+    }
+    return Ty::Unknown;
+}
+
+Ty for_loop(borrow Checker c, ref Module module, ref ForLoop loop) {
+    Ty declared = lower_here(ref c, ref loop.ty);
+    Ty iter_ty = infer(borrow c, ref module, ref loop.iter);
+    mut Ty element = Ty::Unknown;
+    mut bool looped = false;
+    mut bool asked = false;
+    switch by strip(ref iter_ty) {
+        Ty::Range inner => {
+            looped = true;
+            element = same(ref inner);
+        }
+        Ty::Ptr inner => {}
+        Ty::Primitive prim => {}
+        Ty::Param name => {}
+        default => { asked = true; }
+    }
+    if asked {
+        switch by element_of(borrow c, ref module, ref iter_ty, copy loop.iter.span) {
+            some found => {
+                looped = true;
+                element = move found;
+            }
+            none => {}
+        }
+    }
+    // A loop counts through its collection, so `at` must take a whole number by
+    // value. A map takes a key by reference, even when the key is a number.
+    bool counted = !c.has_at_index || is_int(ref c.at_index);
+    c.has_at_index = false;
+    if !looped || !counted {
+        // Anything with a `next` method hands out its values one by one.
+        mut bool found_next = false;
+        switch by iterated(borrow c, ref module, ref iter_ty, copy loop.iter.span) {
+            some found => {
+                found_next = true;
+                element = move found;
+            }
+            none => {}
+        }
+        if found_next {
+            (borrow c.info.iterations).insert(copy loop.iter.span, true);
+        } else {
+            Ty shown = stripped(ref iter_ty);
+            fail(borrow c, ref format "a `for` loop needs a range, an array, a list, or something with a `next` method, found `{shown}`", copy loop.iter.span);
+            element = Ty::Unknown;
+        }
+    }
+    coerce(borrow c, ref module, ref declared, ref element, copy loop.iter.span);
+    (borrow c.scopes).push(new List<Local>());
+    declare(borrow c, ref loop.name, move declared, copy loop.mutable);
+    check_block(borrow c, ref module, ref loop.body);
+    (borrow c.scopes).remove((ref c.scopes).len() - 1);
+    return void_ty();
+}
+
+// The name of the variable a capture of a closure names, or an empty text.
+String capture_name(ref Expr capture) {
+    switch by capture.kind {
+        ExprKind::Passed (passing, inner) => {
+            switch by inner.kind {
+                ExprKind::SelfValue => { return new String("self"); }
+                ExprKind::Path segments => {
+                    if (ref segments).len() == 1 {
+                        return new String(ref segments[0].name);
+                    }
+                }
+                default => {}
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+Mode capture_mode(ref Expr capture) {
+    switch by capture.kind {
+        ExprKind::Passed (passing, inner) => { return passing; }
+        default => {}
+    }
+    return Mode::Move;
+}
+
+// Checks a closure and returns its type: a `function<...>`.
+Ty check_closure(borrow Checker c, ref Module module, ref Closure closure) {
+    mut List<Local> scope = new List<Local>();
+    for (int i in 0..(ref closure.captures).len()) {
+        String name = capture_name(ref closure.captures[i]);
+        if (ref name).len() == 0 {
+            continue;
+        }
+        Ty ty = infer(borrow c, ref module, ref closure.captures[i]);
+        // Inside, a captured variable is like a parameter passed with that mode.
+        set_local(borrow scope, ref name, with_mode(capture_mode(ref closure.captures[i]), stripped(ref ty)), false);
+    }
+    mut List<Ty> params = new List<Ty>();
+    for (int i in 0..(ref closure.params).len()) {
+        ref Param param = ref closure.params[i];
+        switch by param.kind {
+            ParamKind::Named (written, name) => {
+                Ty ty = with_mode(copy param.passing, lower_here(ref c, ref written));
+                type_bounds(borrow c, ref module, ref ty, copy param.span);
+                param_mode(borrow c, ref module, copy param.passing, ref ty, copy param.span);
+                set_local(borrow scope, ref name, deep ty, false);
+                (borrow params).push(move ty);
+            }
+            default => {}
+        }
+    }
+    Ty ret = with_mode(copy closure.ret.passing, lower_here(ref c, ref closure.ret.ty));
+    type_bounds(borrow c, ref module, ref ret, copy closure.ret.ty.span);
+
+    int outer_base = copy c.scope_base;
+    c.scope_base = (ref c.scopes).len();
+    (borrow c.scopes).push(move scope);
+    Ty outer_ret = replace(borrow c.ret, same(ref ret));
+    bool outer_copy = copy c.ret_copy;
+    c.ret_copy = closure.ret.passing == Mode::Copy;
+    int outer_unsafe = copy c.unsafe_depth;
+    c.unsafe_depth = 0;
+    Ty end = check_block(borrow c, ref module, ref closure.body);
+    Ty wanted = stripped(ref ret);
+    if !is_never(ref end) && !is_void(ref wanted) && !is_unknown(ref wanted) {
+        fail(borrow c, ref format "this closure must end with `return`: it has to hand back a `{wanted}`", new Span(last_place(copy closure.body.span), copy closure.body.span.end));
+    }
+    c.unsafe_depth = copy outer_unsafe;
+    c.ret = move outer_ret;
+    c.ret_copy = copy outer_copy;
+    cut_scopes(borrow c, copy c.scope_base);
+    c.scope_base = copy outer_base;
+    return Ty::Function(move params, heap move ret);
+}
+
+// Where the variant `name` is among the variants of an enum, or -1.
+int variant_index(ref EnumDecl decl, ref str name) {
+    for (int i in 0..(ref decl.variants).len()) {
+        if (ref decl.variants[i].name).equals(ref name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segments, copy Span span) {
+    ref String first = ref segments[0].name;
+    if (ref segments).len() == 1 {
+        if has_local(ref c, ref first) {
+            return local_type(ref c, ref first);
+        }
+        // The name of a function, without a call, is that function as a value.
+        int id = index_of(ref c.fns, ref first);
+        if id < 0 {
+            return Ty::Unknown;
+        }
+        mut Sig sig = sig_for(ref c, ref module, copy id);
+        if (ref sig.tparams).len() > 0 {
+            fail(borrow c, ref format "`{first}` is generic, so it cannot be used as a value: wrap it in a function for one type", copy span);
+            return Ty::Unknown;
+        }
+        if sig.is_extern {
+            fail(borrow c, ref format "`{first}` is `extern`, so it cannot be used as a value: wrap it in a function", copy span);
+            return Ty::Unknown;
+        }
+        List<Ty> params = replace(borrow sig.params, new List<Ty>());
+        Ty ret = replace(borrow sig.ret, Ty::Unknown);
+        return Ty::Function(move params, heap move ret);
+    }
+    // `Enum::Variant` without a payload.
+    String name = type_name(ref c, ref first);
+    int enum_item = index_of(ref c.enums, ref name);
+    if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        if variant_index(ref decl, ref segments[1].name) >= 0 {
+            List<Ty> args = explicit_args(ref c, ref segments[0], ref decl.generics);
+            return Ty::Named(move name, move args);
+        }
+    }
+    if (ref name).equals("Error") {
+        return named("Error");
+    }
+    return Ty::Unknown;
+}
+
+// Resolves `Self` to the name of the type being extended.
+String type_name(ref Checker c, ref str name) {
+    if name == "Self" && c.has_self_ty {
+        String key = key_of(ref c.self_ty);
+        if (ref key).len() > 0 {
+            return key;
+        }
+    }
+    return new String(ref name);
+}
+
+// The generic arguments written on a path segment, or unknown ones.
+List<Ty> explicit_args(ref Checker c, ref PathSegment segment, ref List<GenericParam> generics) {
+    int wanted = (ref type_param_names(ref generics)).len();
+    mut List<Ty> given = new List<Ty>();
+    for (int i in 0..(ref segment.generics).len()) {
+        bool is_lifetime = switch by segment.generics[i].kind {
+            TypeKind::Lifetime name => true,
+            default => false,
+        };
+        if !is_lifetime {
+            (borrow given).push(lower_here(ref c, ref segment.generics[i]));
+        }
+    }
+    if (ref given).len() == wanted {
+        return given;
+    }
+    mut List<Ty> none_known = new List<Ty>();
+    for (int i in 0..wanted) {
+        (borrow none_known).push(Ty::Unknown);
+    }
+    return none_known;
+}
+
+// Calls a function value: checks the arguments against its type.
+Ty call_value(borrow Checker c, ref Module module, ref Ty callee, ref List<Expr> args, copy Span span) {
+    // A closure made with `heap` is called like any other function.
+    mut Ty called = stripped(ref callee);
+    switch by strip(ref callee) {
+        Ty::Heap inner => { called = stripped(ref inner); }
+        default => {}
+    }
+    switch by called {
+        Ty::Function (params, ret) => {
+            if (ref args).len() != (ref params).len() {
+                int wanted = (ref params).len();
+                int given = (ref args).len();
+                str plural = if wanted == 1 { ""; } else { "s"; };
+                fail(borrow c, ref format "this function takes {wanted} argument{plural}, but {given} were given", copy span);
+            }
+            for (int i in 0..(ref args).len()) {
+                Ty actual = infer(borrow c, ref module, ref args[i]);
+                if i < (ref params).len() {
+                    coerce(borrow c, ref module, ref params[i], ref actual, copy args[i].span);
+                }
+            }
+            return same(ref ret);
+        }
+        default => {}
+    }
+    if !is_unknown(ref called) {
+        fail(borrow c, ref format "a `{called}` is not a function, so it cannot be called", copy span);
+    }
+    infer_each(borrow c, ref module, ref args);
+    return Ty::Unknown;
+}
+
+// The places of the names of some bounds, in the order of the names.
+List<int> sorted_names(ref List<String> names) {
+    mut List<int> order = new List<int>();
+    for (int i in 0..(ref names).len()) {
+        (borrow order).push(copy i);
+    }
+    for (int i in 1..(ref order).len()) {
+        mut int at = copy i;
+        while at > 0 && text_less(ref names[order[at]], ref names[order[at - 1]]) {
+            (borrow order).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    return order;
+}
+
+// Whether one text comes before another, byte by byte.
+bool text_less(ref str first, ref str second) {
+    int shorter = if (ref first).len() < (ref second).len() { (ref first).len(); } else { (ref second).len(); };
+    for (int i in 0..shorter) {
+        uint8 a = (ref first).byte(copy i);
+        uint8 b = (ref second).byte(copy i);
+        if a != b {
+            return a < b;
+        }
+    }
+    return (ref first).len() < (ref second).len();
+}
+
+// Checks the arguments of a call against a signature and returns the result type.
+Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref List<Expr> args, ref str what, copy Span span) {
+    mut TyMap map = move given;
+    for (int i in 0..(ref sig.tparams).len()) {
+        if map_index(ref map, ref sig.tparams[i]) < 0 {
+            map_set(borrow map, ref sig.tparams[i], Ty::Unknown);
+        }
+    }
+    if sig.is_extern && c.unsafe_depth == 0 {
+        fail(borrow c, ref format "{what} is declared `extern`: calling it needs an `unsafe` block", copy span);
+    }
+    int wanted = (ref sig.params).len();
+    int count = (ref args).len();
+    if count != wanted && !(sig.variadic && count > wanted) {
+        str plural = if wanted == 1 { ""; } else { "s"; };
+        fail(borrow c, ref format "{what} takes {wanted} argument{plural}, but {count} were given", copy span);
+    }
+    for (int i in 0..count) {
+        Ty actual = infer(borrow c, ref module, ref args[i]);
+        // What a C function takes after its declared parameters: numbers and pointers.
+        if sig.variadic && i >= wanted {
+            ref Ty value = strip(ref actual);
+            bool passable = switch by value {
+                Ty::Ptr inner => true,
+                Ty::Unknown => true,
+                default => is_prim(ref value, Prim::Bool) || is_prim(ref value, Prim::Char),
+            };
+            if !is_number(ref value) && !passable {
+                fail(borrow c, ref format "only numbers and `ptr` values can be passed here, not a `{value}`", copy args[i].span);
+            }
+        }
+        if i < wanted {
+            bind(ref sig.params[i], ref actual, borrow map);
+            Ty expected = subst(ref sig.params[i], ref map);
+            coerce(borrow c, ref module, ref expected, ref actual, copy args[i].span);
+        }
+    }
+    List<int> order = sorted_names(ref sig.bounds.names);
+    for (int i in 0..(ref order).len()) {
+        ref String param = ref sig.bounds.names[order[i]];
+        int at = map_index(ref map, ref param);
+        if at < 0 {
+            continue;
+        }
+        ref List<String> interfaces = ref sig.bounds.interfaces[order[i]];
+        for (int k in 0..(ref interfaces).len()) {
+            if !implements(ref c, ref module, ref map.types[at], ref interfaces[k]) {
+                Ty arg = concrete(ref map.types[at]);
+                mut String hint = new String("");
+                switch by arg {
+                    Ty::Param name => {
+                        ref String wanted_interface = ref interfaces[k];
+                        hint = format ": add the bound `{name}: {wanted_interface}`";
+                    }
+                    default => {}
+                }
+                ref String needed = ref interfaces[k];
+                fail(borrow c, ref format "{what} needs `{param}` to implement `{needed}`, but `{arg}` does not{hint}", copy span);
+            }
+        }
+    }
+    if (ref sig.tparams).len() > 0 {
+        (borrow c.info.call_maps).insert(copy span, deep map);
+        (borrow c.calls).push(new CallRecord(copy c.current_fn, copy sig.id, deep map, new String(ref what), copy span));
+    }
+    return subst(ref sig.ret, ref map);
+}
+
+// A map in which the generic parameters of a block stand for nothing yet.
+TyMap unknown_map(ref List<String> names) {
+    mut TyMap map = no_types();
+    for (int i in 0..(ref names).len()) {
+        map_set(borrow map, ref names[i], Ty::Unknown);
+    }
+    return map;
+}
+
+// The types of the listed parameters, as a map says.
+List<Ty> mapped(ref List<String> names, ref TyMap map) {
+    mut List<Ty> out = new List<Ty>();
+    for (int i in 0..(ref names).len()) {
+        int at = map_index(ref map, ref names[i]);
+        if at >= 0 {
+            (borrow out).push(deep map.types[at]);
+        } else {
+            (borrow out).push(Ty::Unknown);
+        }
+    }
+    return out;
+}
+
+// `name(...)`, `Type::name(...)` or `Enum::Variant(...)`.
+Ty call_path(borrow Checker c, ref Module module, ref List<PathSegment> segments, ref List<Expr> args, copy Span span) {
+    ref String first = ref segments[0].name;
+    if (ref segments).len() == 1 {
+        // A variable that holds a function.
+        if has_local(ref c, ref first) {
+            Ty ty = local_type(ref c, ref first);
+            return call_value(borrow c, ref module, ref ty, ref args, copy span);
+        }
+        int id = index_of(ref c.fns, ref first);
+        if id < 0 {
+            infer_each(borrow c, ref module, ref args);
+            return Ty::Unknown;
+        }
+        Sig sig = sig_for(ref c, ref module, copy id);
+        mut TyMap map = no_types();
+        // `max::<int>(...)` names the generic arguments.
+        if (ref segments[0].generics).len() == sig.own {
+            int before = (ref sig.tparams).len() - sig.own;
+            for (int i in 0..sig.own) {
+                map_set(borrow map, ref sig.tparams[before + i], lower_here(ref c, ref segments[0].generics[i]));
+            }
+        }
+        return call(borrow c, ref module, ref sig, move map, ref args, ref format "`{first}`", copy span);
+    }
+
+    String name = type_name(ref c, ref first);
+    ref String member = ref segments[1].name;
+    int enum_item = index_of(ref c.enums, ref name);
+    if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        int variant = variant_index(ref decl, ref member);
+        if variant >= 0 {
+            List<String> tparams = type_param_names(ref decl.generics);
+            List<Ty> written = explicit_args(ref c, ref segments[0], ref decl.generics);
+            mut TyMap map = no_types();
+            for (int i in 0..(ref tparams).len()) {
+                map_set(borrow map, ref tparams[i], deep written[i]);
+            }
+            ref List<Type> payload = ref decl.variants[variant].payload;
+            for (int i in 0..(ref payload).len()) {
+                if i >= (ref args).len() {
+                    break;
+                }
+                Ty declared = lower(ref payload[i], ref tparams, false, Ty::Unknown);
+                Ty actual = infer(borrow c, ref module, ref args[i]);
+                bind(ref declared, ref actual, borrow map);
+                Ty expected = subst(ref declared, ref map);
+                coerce(borrow c, ref module, ref expected, ref actual, copy args[i].span);
+            }
+            return Ty::Named(move name, mapped(ref tparams, ref map));
+        }
+    }
+
+    int id = method_named(ref c, ref module, ref name, ref member);
+    if id == 0 {
+        infer_each(borrow c, ref module, ref args);
+        return Ty::Unknown;
+    }
+    if method_hidden(ref c, ref module, copy id) {
+        fail(borrow c, ref format "`{name}::{member}` is private to its file: declare it `public` to use it here", copy span);
+    }
+    mut Sig sig = sig_for(ref c, ref module, copy id);
+    mut TyMap map = no_types();
+    int owner = copy c.fn_ats[id - 1].owner;
+    if owner >= 0 {
+        map = unknown_map(ref c.owners[owner].generics);
+        // `List<int>::name(...)` fixes the type's own generic arguments.
+        mut List<Ty> written = new List<Ty>();
+        for (int i in 0..(ref segments[0].generics).len()) {
+            (borrow written).push(lower_here(ref c, ref segments[0].generics[i]));
+        }
+        bind(ref c.owners[owner].self_ty, Ty::Named(new String(ref name), move written), borrow map);
+        // Called as `Type::method(receiver, ...)`, the receiver is an ordinary argument.
+        if sig.has_self {
+            (borrow sig.params).insert(0, with_mode(copy sig.self_mode, deep c.owners[owner].self_ty));
+        }
+    }
+    return call(borrow c, ref module, ref sig, move map, ref args, ref format "`{name}::{member}`", copy span);
+}
+
+Ty new_value(borrow Checker c, ref Module module, ref Type ty, ref List<Expr> args, copy Span span) {
+    Ty made = lower_here(ref c, ref ty);
+    mut String name = new String("");
+    switch by made {
+        Ty::Named (found, type_args) => { name = new String(ref found); }
+        default => {}
+    }
+    if (ref name).len() == 0 {
+        infer_each(borrow c, ref module, ref args);
+        return made;
+    }
+
+    // A custom constructor decides the result type, which may be `T!`.
+    int custom = method_named(ref c, ref module, ref name, "new");
+    if custom > 0 {
+        if method_hidden(ref c, ref module, copy custom) {
+            fail(borrow c, ref format "the constructor of `{name}` is private to its file: declare it `public` to use it here", copy span);
+        }
+        Sig sig = sig_for(ref c, ref module, copy custom);
+        mut TyMap map = no_types();
+        int owner = copy c.fn_ats[custom - 1].owner;
+        if owner >= 0 {
+            map = unknown_map(ref c.owners[owner].generics);
+            bind(ref c.owners[owner].self_ty, ref made, borrow map);
+        }
+        return call(borrow c, ref module, ref sig, move map, ref args, ref format "the constructor of `{name}`", copy span);
+    }
+
+    int struct_item = index_of(ref c.structs, ref name);
+    if struct_item >= 0 {
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        mut bool private_field = false;
+        for (int i in 0..(ref decl.fields).len()) {
+            if !decl.fields[i].is_public {
+                private_field = true;
+            }
+        }
+        bool elsewhere = (ref decl.fields).len() > 0 && file_index(ref c, copy decl.fields[0].span) != c.current_file;
+        if elsewhere && private_field {
+            fail(borrow c, ref format "`{name}` has private fields, so only its own file can make one with `new`: give it a constructor or make its fields `public`", copy span);
+        }
+        List<String> tparams = type_param_names(ref decl.generics);
+        mut TyMap map = struct_map(ref decl, ref made);
+        for (int i in 0..(ref decl.fields).len()) {
+            if i >= (ref args).len() {
+                break;
+            }
+            Ty declared = lower(ref decl.fields[i].ty, ref tparams, false, Ty::Unknown);
+            Ty actual = infer(borrow c, ref module, ref args[i]);
+            bind(ref declared, ref actual, borrow map);
+            Ty expected = subst(ref declared, ref map);
+            coerce(borrow c, ref module, ref expected, ref actual, copy args[i].span);
+        }
+        return Ty::Named(move name, mapped(ref tparams, ref map));
+    }
+
+    infer_each(borrow c, ref module, ref args);
+    return made;
+}
+
+// Maps the generic parameters of a `type` to the arguments it is used with in `ty`.
+TyMap struct_map(ref TypeDecl decl, ref Ty ty) {
+    List<String> tparams = type_param_names(ref decl.generics);
+    mut TyMap map = unknown_map(ref tparams);
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref args).len() == (ref tparams).len() {
+                for (int i in 0..(ref tparams).len()) {
+                    map_set(borrow map, ref tparams[i], deep args[i]);
+                }
+            }
+        }
+        default => {}
+    }
+    return map;
+}
+
+Ty init_value(borrow Checker c, ref Module module, ref Type ty, ref List<FieldInit> fields) {
+    Ty made = lower_here(ref c, ref ty);
+    mut int struct_item = -1;
+    switch by made {
+        Ty::Named (name, args) => { struct_item = index_of(ref c.structs, ref name); }
+        default => {}
+    }
+    for (int i in 0..(ref fields).len()) {
+        Ty actual = infer(borrow c, ref module, ref fields[i].value);
+        if struct_item < 0 {
+            continue;
+        }
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        for (int k in 0..(ref decl.fields).len()) {
+            if decl.fields[k].name == fields[i].name {
+                List<String> tparams = type_param_names(ref decl.generics);
+                Ty expected = subst(ref lower(ref decl.fields[k].ty, ref tparams, false, Ty::Unknown), ref struct_map(ref decl, ref made));
+                coerce(borrow c, ref module, ref expected, ref actual, copy fields[i].value.span);
+                break;
+            }
+        }
+    }
+    return made;
+}
+
+Ty field_type(borrow Checker c, ref Module module, ref Ty receiver, ref str name, copy Span span) {
+    switch by strip(ref receiver) {
+        Ty::Named (type_name, args) => {
+            int struct_item = index_of(ref c.structs, ref type_name);
+            if struct_item < 0 {
+                if index_of(ref c.enums, ref type_name) >= 0 {
+                    fail(borrow c, ref format "`{type_name}` is an enum and has no fields: use `switch by` to look inside", copy span);
+                }
+                return Ty::Unknown;
+            }
+            ref TypeDecl decl = struct_at(ref module, copy struct_item);
+            for (int i in 0..(ref decl.fields).len()) {
+                ref Field field = ref decl.fields[i];
+                if (ref field.name).equals(ref name) {
+                    if !field.is_public && file_index(ref c, copy field.span) != c.current_file {
+                        fail(borrow c, ref format "the field `{name}` of `{type_name}` is private to its file: declare it `public` to use it here", copy span);
+                    }
+                    List<String> tparams = type_param_names(ref decl.generics);
+                    return subst(ref lower(ref field.ty, ref tparams, false, Ty::Unknown), ref struct_map(ref decl, strip(ref receiver)));
+                }
+            }
+            fail(borrow c, ref format "`{type_name}` has no field named `{name}`", copy span);
+            return Ty::Unknown;
+        }
+        Ty::Unknown => { return Ty::Unknown; }
+        Ty::Param param => { return Ty::Unknown; }
+        // A `heap<T>` is used like the `T` it holds.
+        Ty::Heap inner => { return field_type(borrow c, ref module, ref inner, ref name, copy span); }
+        default => {}
+    }
+    Ty other = stripped(ref receiver);
+    fail(borrow c, ref format "a `{other}` has no fields", copy span);
+    return Ty::Unknown;
+}
+
+// The type of the elements of something that can be indexed: an array, a slice, a
+// `ptr`, or a type with an `at` method. `none` if `ty` cannot be indexed.
+Ty? element_of(borrow Checker c, ref Module module, ref Ty ty, copy Span span) {
+    c.has_at_index = false;
+    switch by strip(ref ty) {
+        Ty::Array (inner, length) => { return same(ref inner); }
+        Ty::Slice inner => { return same(ref inner); }
+        Ty::Ptr inner => { return same(ref inner); }
+        Ty::Unknown => { return Ty::Unknown; }
+        Ty::Param name => { return Ty::Unknown; }
+        Ty::Primitive prim => {
+            if prim == Prim::Str {
+                return Ty::Unknown;
+            }
+        }
+        Ty::Named (name, args) => {
+            // `value[i]` on a `type` calls its `at` method.
+            if method_named(ref c, ref module, ref name, "at") > 0 {
+                switch by find_method(borrow c, ref module, ref ty, "at", copy span) {
+                    Method::Found (sig, found_map) => {
+                        mut TyMap map = move found_map;
+                        for (int i in 0..(ref sig.tparams).len()) {
+                            if map_index(ref map, ref sig.tparams[i]) < 0 {
+                                map_set(borrow map, ref sig.tparams[i], Ty::Unknown);
+                            }
+                        }
+                        if (ref sig.params).len() > 0 {
+                            c.at_index = subst(ref sig.params[0], ref map);
+                            c.has_at_index = true;
+                        }
+                        Ty result = subst(ref sig.ret, ref map);
+                        return stripped(ref result);
+                    }
+                    Method::Opaque => {}
+                }
+            }
+            if (ref name).equals("List") {
+                if (ref args).len() > 0 {
+                    return deep args[0];
+                }
+                return Ty::Unknown;
+            }
+            if is_declared(ref c, ref name) {
+                return none;
+            }
+            return Ty::Unknown;
+        }
+        default => {}
+    }
+    return none;
+}
+
+// What a `for` loop gets from something that has a method `T? next(borrow self)`:
+// the `T`. `none` if `ty` has no such method.
+Ty? iterated(borrow Checker c, ref Module module, ref Ty ty, copy Span span) {
+    mut Ty value = stripped(ref ty);
+    switch by strip(ref ty) {
+        Ty::Heap inner => { value = stripped(ref inner); }
+        default => {}
+    }
+    String key = key_of(ref value);
+    if (ref key).len() == 0 || method_named(ref c, ref module, ref key, "next") == 0 {
+        return none;
+    }
+    switch by find_method(borrow c, ref module, ref ty, "next", copy span) {
+        Method::Found (sig, found_map) => {
+            mut TyMap map = move found_map;
+            for (int i in 0..(ref sig.tparams).len()) {
+                if map_index(ref map, ref sig.tparams[i]) < 0 {
+                    map_set(borrow map, ref sig.tparams[i], Ty::Unknown);
+                }
+            }
+            if !sig.has_self || sig.self_mode != Mode::Borrow || (ref sig.params).len() > 0 {
+                return none;
+            }
+            Ty result = subst(ref sig.ret, ref map);
+            switch by strip(ref result) {
+                Ty::Failable element => {
+                    // Taking a value out changes the thing that hands them out.
+                    if is_ref(ref ty) {
+                        fail(borrow c, "a loop takes the values out of this one by one, which changes it: write `borrow` instead of `ref`", copy span);
+                    }
+                    return same(ref element);
+                }
+                default => {}
+            }
+        }
+        Method::Opaque => {}
+    }
+    return none;
+}
+
+// Whether a place is reached through a raw pointer, which the compiler does not track.
+bool through_ptr(ref Checker c, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Unary (op, inner) => { return op == UnOp::Deref; }
+        ExprKind::Index (receiver, index) => {
+            if (ref c.info.types).contains(ref receiver.span) {
+                bool is_ptr = switch by strip((ref c.info.types).at(ref receiver.span)) {
+                    Ty::Ptr inner => true,
+                    default => false,
+                };
+                if is_ptr {
+                    return true;
+                }
+            }
+            return through_ptr(ref c, ref receiver);
+        }
+        ExprKind::Field (receiver, name) => { return through_ptr(ref c, ref receiver); }
+        ExprKind::TupleField (receiver, index) => { return through_ptr(ref c, ref receiver); }
+        default => {}
+    }
+    return false;
+}
+
+bool is_range_type(ref Ty ty) {
+    return switch by ty {
+        Ty::Range inner => true,
+        default => false,
+    };
+}
+
+Ty index_type(borrow Checker c, ref Module module, ref Ty receiver, ref Ty index_given, copy Span span, copy Span index_span) {
+    ref Ty index = strip(ref index_given);
+    // Text: one byte, or a part of the text.
+    if is_prim(strip(ref receiver), Prim::Str) {
+        if is_range_type(ref index) {
+            return str_ty();
+        }
+        if is_unknown(ref index) {
+            return Ty::Unknown;
+        }
+        if is_int(ref index) {
+            return Ty::Primitive(Prim::Uint8);
+        }
+        fail(borrow c, ref format "an index must be a whole number or a range, found `{index}`", copy index_span);
+        return Ty::Unknown;
+    }
+    mut Ty element = Ty::Unknown;
+    mut bool indexed = false;
+    switch by element_of(borrow c, ref module, ref receiver, copy span) {
+        some found => {
+            indexed = true;
+            element = move found;
+        }
+        none => {}
+    }
+    if !indexed {
+        Ty shown = stripped(ref receiver);
+        fail(borrow c, ref format "a `{shown}` cannot be indexed", copy span);
+        return Ty::Unknown;
+    }
+    bool is_ptr = switch by strip(ref receiver) {
+        Ty::Ptr inner => true,
+        default => false,
+    };
+    if is_ptr && c.unsafe_depth == 0 {
+        fail(borrow c, "indexing a `ptr` needs an `unsafe` block", copy span);
+    }
+    // A type whose `at` takes something other than a whole number, like a map.
+    if c.has_at_index {
+        c.has_at_index = false;
+        Ty key = deep c.at_index;
+        if !is_int(strip(ref key)) {
+            coerce(borrow c, ref module, ref key, ref index, copy index_span);
+            return element;
+        }
+    }
+    if is_range_type(ref index) {
+        return Ty::Slice(heap move element);
+    }
+    if !is_unknown(ref index) && !is_int(ref index) {
+        fail(borrow c, ref format "an index must be a whole number, found `{index}`", copy index_span);
+    }
+    return element;
+}
+
+Ty try_value(borrow Checker c, ref Ty inner, copy Span span) {
+    Ty ret = stripped(ref c.ret);
+    switch by strip(ref inner) {
+        Ty::Failable value => {
+            bool fits = switch by ret {
+                Ty::Failable held => true,
+                Ty::Unknown => true,
+                default => false,
+            };
+            if !fits {
+                fail(borrow c, ref format "`?` hands an empty value to the caller, so this function must return a `T?`, not `{ret}`", copy span);
+            }
+            return same(ref value);
+        }
+        Ty::Errorable (value, wrong) => {
+            switch by ret {
+                Ty::Errorable (held, wanted) => {
+                    if !assignable(ref wanted, ref wrong) && !converts(ref c, ref wanted, ref wrong) {
+                        fail(borrow c, ref format "`?` cannot turn a `{wrong}` into a `{wanted}`: add `extend {wanted} with From<{wrong}>`", copy span);
+                    }
+                }
+                Ty::Unknown => {}
+                default => {
+                    fail(borrow c, ref format "`?` hands the error to the caller, so this function must return a `T!`, not `{ret}`", copy span);
+                }
+            }
+            return same(ref value);
+        }
+        Ty::Unknown => { return Ty::Unknown; }
+        default => {}
+    }
+    Ty other = stripped(ref inner);
+    fail(borrow c, ref format "`?` needs a value that can fail (`T?` or `T!`), found `{other}`", copy span);
+    return Ty::Unknown;
+}
+
+// Whether `extend target with From<source>` exists.
+bool converts(ref Checker c, ref Ty target, ref Ty source) {
+    String key = key_of(ref target);
+    if (ref key).len() == 0 {
+        return false;
+    }
+    for (int i in 0..(ref c.from_keys).len()) {
+        if c.from_keys[i] == key && assignable(ref c.from_sources[i], ref source) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_ptr_type(ref Ty ty) {
+    return switch by ty {
+        Ty::Ptr inner => true,
+        default => false,
+    };
+}
+
+bool is_param_type(ref Ty ty) {
+    return switch by ty {
+        Ty::Param name => true,
+        default => false,
+    };
+}
+
+// A number, a character or a `bool`: what `as` converts between.
+bool is_simple(ref Ty ty) {
+    return is_number(ref ty) || is_prim(ref ty, Prim::Char) || is_prim(ref ty, Prim::Bool);
+}
+
+void check_cast(borrow Checker c, ref Ty from, ref Ty to, copy Span span) {
+    mut bool fits = false;
+    if is_unknown(ref from) || is_param_type(ref from) || is_unknown(ref to) || is_param_type(ref to) {
+        fits = true;
+    } else if is_ptr_type(ref from) && is_ptr_type(ref to) {
+        fits = true;
+    } else if is_ptr_type(ref from) {
+        fits = is_int(ref to);
+    } else if is_ptr_type(ref to) {
+        fits = is_int(ref from);
+    } else if is_prim(ref to, Prim::Bool) {
+        fits = is_prim(ref from, Prim::Bool);
+    } else if is_prim(ref from, Prim::Char) || is_prim(ref from, Prim::Bool) {
+        fits = is_int(ref to);
+    } else if is_prim(ref to, Prim::Char) {
+        fits = is_int(ref from);
+    } else {
+        fits = is_simple(ref from) && is_simple(ref to);
+    }
+    if !fits {
+        fail(borrow c, ref format "`as` cannot convert a `{from}` to a `{to}`", copy span);
+    }
+}
+
+bool is_primitive(ref Ty ty) {
+    return switch by ty {
+        Ty::Primitive prim => true,
+        default => false,
+    };
+}
+
+Ty unary(borrow Checker c, ref Module module, copy UnOp op, ref Ty ty, copy Span span) {
+    Ty value = stripped(ref ty);
+    if is_unknown(ref value) {
+        return Ty::Unknown;
+    }
+    if op == UnOp::Neg {
+        if is_number(ref value) {
+            return value;
+        }
+        // Anything but a number is negated by the type itself.
+        if !is_primitive(ref value) && implements(ref c, ref module, ref value, "Neg") {
+            return value;
+        }
+        fail(borrow c, ref format "`-` needs a number, found `{value}`", copy span);
+        return Ty::Unknown;
+    }
+    if op == UnOp::BitNot {
+        if is_int(ref value) {
+            return value;
+        }
+        fail(borrow c, ref format "`~` needs a whole number, found `{value}`", copy span);
+        return Ty::Unknown;
+    }
+    if op == UnOp::Not {
+        if is_prim(ref value, Prim::Bool) {
+            return value;
+        }
+        fail(borrow c, ref format "`!` needs a `bool`, found `{value}`", copy span);
+        return Ty::Unknown;
+    }
+    switch by value {
+        Ty::Ptr inner => {
+            if c.unsafe_depth == 0 {
+                fail(borrow c, "reading or writing through a `ptr` needs an `unsafe` block", copy span);
+            }
+            return same(ref inner);
+        }
+        Ty::Heap inner => { return same(ref inner); }
+        default => {}
+    }
+    fail(borrow c, ref format "`*` follows a pointer, but this is a `{value}`", copy span);
+    return Ty::Unknown;
+}
+
+// The primitive type a type is; `Void` for another type.
+Prim prim_of(ref Ty ty) {
+    switch by ty {
+        Ty::Primitive prim => { return prim; }
+        default => {}
+    }
+    return Prim::Void;
+}
+
+// The type of two numbers combined by an operator.
+Ty numeric(borrow Checker c, copy BinOp op, ref Ty left, ref Ty right, copy Span span) {
+    ref Ty l = strip(ref left);
+    ref Ty r = strip(ref right);
+    if is_unknown(ref l) || is_param_type(ref l) || is_unknown(ref r) || is_param_type(ref r) {
+        return Ty::Unknown;
+    }
+    bool l_lit = is_int_lit(ref l) || is_float_lit(ref l);
+    bool r_lit = is_int_lit(ref r) || is_float_lit(ref r);
+    Prim lp = prim_of(ref l);
+    Prim rp = prim_of(ref r);
+    if is_int_lit(ref l) && is_int_lit(ref r) {
+        return Ty::IntLit;
+    }
+    if l_lit && r_lit {
+        return Ty::FloatLit;
+    }
+    if is_primitive(ref l) && is_int_lit(ref r) && is_number(ref l) {
+        return Ty::Primitive(copy lp);
+    }
+    if is_int_lit(ref l) && is_primitive(ref r) && is_number(ref r) {
+        return Ty::Primitive(copy rp);
+    }
+    if is_primitive(ref l) && is_float_lit(ref r) && float_bits(copy lp) > 0 {
+        return Ty::Primitive(copy lp);
+    }
+    if is_float_lit(ref l) && is_primitive(ref r) && float_bits(copy rp) > 0 {
+        return Ty::Primitive(copy rp);
+    }
+    if is_primitive(ref l) && is_primitive(ref r) && is_number(ref l) && is_number(ref r) {
+        if assignable(ref l, ref r) {
+            return Ty::Primitive(copy lp);
+        }
+        if assignable(ref r, ref l) {
+            return Ty::Primitive(copy rp);
+        }
+    }
+    str hint = if is_number(ref l) && is_number(ref r) { ": convert one side with `as`"; } else { ""; };
+    str word = op_word(copy op);
+    fail(borrow c, ref format "`{word}` cannot combine a `{l}` and a `{r}`{hint}", copy span);
+    return Ty::Unknown;
+}
+
+Ty binary(borrow Checker c, ref Module module, copy BinOp op, ref Ty left, ref Ty right, copy Span span) {
+    Ty l = stripped(ref left);
+    Ty r = stripped(ref right);
+    str word = op_word(copy op);
+    if op == BinOp::And || op == BinOp::Or {
+        if !assignable(bool_ty(), ref l) {
+            fail(borrow c, ref format "`{word}` needs `bool` on both sides, found `{l}`", copy span);
+        } else if !assignable(bool_ty(), ref r) {
+            fail(borrow c, ref format "`{word}` needs `bool` on both sides, found `{r}`", copy span);
+        }
+        return bool_ty();
+    }
+    if op == BinOp::Eq || op == BinOp::Ne {
+        if !assignable(ref l, ref r) && !assignable(ref r, ref l) {
+            fail(borrow c, ref format "a `{l}` cannot be compared with a `{r}`", copy span);
+        }
+        return bool_ty();
+    }
+    if op == BinOp::Lt || op == BinOp::Gt || op == BinOp::Le || op == BinOp::Ge {
+        bool chars = is_prim(ref l, Prim::Char) && is_prim(ref r, Prim::Char);
+        bool plain = (is_number(ref l) || is_unknown(ref l)) && (is_number(ref r) || is_unknown(ref r));
+        if chars {
+            // Characters compare by their code.
+        } else if plain {
+            numeric(borrow c, copy op, ref l, ref r, copy span);
+        } else if !assignable(ref l, ref r) && !assignable(ref r, ref l) {
+            fail(borrow c, ref format "a `{l}` cannot be compared with a `{r}`", copy span);
+        } else if !implements(ref c, ref module, ref l, "Ordered") {
+            // Anything but a number or a character is ordered by its `less`.
+            switch by l {
+                Ty::Param name => { fail(borrow c, ref format "`{name}` has no order here: add the bound `{name}: Ordered` to use `{word}`", copy span); }
+                default => { fail(borrow c, ref format "a `{l}` has no order: implement `Ordered` for it to use `{word}`", copy span); }
+            }
+        }
+        return bool_ty();
+    }
+    if op == BinOp::BitOr || op == BinOp::BitXor || op == BinOp::BitAnd || op == BinOp::Shl || op == BinOp::Shr {
+        Ty ty = numeric(borrow c, copy op, ref l, ref r, copy span);
+        if !is_unknown(ref ty) && !is_int(ref ty) {
+            fail(borrow c, ref format "`{word}` needs whole numbers, found `{ty}`", copy span);
+            return Ty::Unknown;
+        }
+        return ty;
+    }
+    // Numbers, and what cannot be worked out at all, are handled here.
+    if is_primitive(ref l) || is_int_lit(ref l) || is_float_lit(ref l) || is_unknown(ref l) {
+        return numeric(borrow c, copy op, ref l, ref r, copy span);
+    }
+    // Any other type works it out itself.
+    str wanted = operator_interface(copy op);
+    if !assignable(ref l, ref r) {
+        fail(borrow c, ref format "`{word}` needs the same type on both sides, found `{l}` and `{r}`", copy span);
+        return Ty::Unknown;
+    }
+    if !implements(ref c, ref module, ref l, ref wanted) {
+        switch by l {
+            Ty::Param name => { fail(borrow c, ref format "`{name}` has no `{word}` here: add the bound `{name}: {wanted}`", copy span); }
+            default => { fail(borrow c, ref format "a `{l}` has no `{word}`: implement `{wanted}` for it", copy span); }
+        }
+        return Ty::Unknown;
+    }
+    return l;
+}
+
+// Checks that the target of an assignment may be changed.
+void check_assignable(borrow Checker c, ref Expr target) {
+    // 0: checked elsewhere, 1: a place, 2: nothing that can be assigned to.
+    mut int kind = 2;
+    switch by target.kind {
+        // Writing through a pointer, or to an explicit `borrow` or copy, is checked elsewhere.
+        ExprKind::Unary (op, inner) => {
+            if op == UnOp::Deref {
+                kind = 0;
+            }
+        }
+        ExprKind::Passed (passing, inner) => { kind = 0; }
+        ExprKind::Path segments => { kind = 1; }
+        ExprKind::SelfValue => { kind = 1; }
+        ExprKind::Field (receiver, name) => { kind = 1; }
+        ExprKind::TupleField (receiver, index) => { kind = 1; }
+        ExprKind::Index (receiver, index) => { kind = 1; }
+        default => {}
+    }
+    if kind == 2 {
+        fail(borrow c, "this cannot be assigned to", copy target.span);
+    }
+    if kind != 1 {
+        return;
+    }
+    // What a raw pointer leads to can always be written; `unsafe` covers it.
+    if through_ptr(ref c, ref target) {
+        return;
+    }
+    String name = root_local(ref c, ref target);
+    if (ref name).len() == 0 {
+        return;
+    }
+    Ty local = local_type(ref c, ref name);
+    if is_borrow(ref local) || (local_mutable(ref c, ref name) && !is_ref(ref local)) {
+        return;
+    }
+    if is_ref(ref local) {
+        fail(borrow c, ref format "`{name}` is a `ref`, so nothing can be changed through it: it would have to be a `borrow`", copy target.span);
+    } else {
+        fail(borrow c, ref format "cannot change `{name}`: it is not declared `mut`", copy target.span);
+    }
+}
+
+// ----- interfaces and generics -----
+
+// Whether `ty` implements `interface`.
+bool implements(ref Checker c, ref Module module, ref Ty given, ref str interface_name) {
+    Ty ty = concrete(strip(ref given));
+    switch by ty {
+        Ty::Unknown => { return true; }
+        Ty::Never => { return true; }
+        Ty::NoneLit => { return true; }
+        // A generic parameter implements what its bounds say, and what those require.
+        Ty::Param param => {
+            int at = bounds_index(ref c.bounds, ref param);
+            if at < 0 {
+                return false;
+            }
+            for (int i in 0..(ref c.bounds.interfaces[at]).len()) {
+                ref String bound = ref c.bounds.interfaces[at][i];
+                if (ref bound).equals(ref interface_name) {
+                    return true;
+                }
+                mut List<String> seen = new List<String>();
+                if requires(ref c, ref module, ref bound, ref interface_name, borrow seen) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        default => {}
+    }
+    if interface_name == "Deepcopy" {
+        return deep_copyable(ref c, ref ty);
+    }
+    String key = key_of(ref ty);
+    return (ref key).len() > 0 && has_impl(ref c, ref key, ref interface_name);
+}
+
+// Whether implementing `interface` requires implementing `wanted` as well.
+bool requires(ref Checker c, ref Module module, ref str interface_name, ref str wanted, borrow List<String> seen) {
+    if !see(borrow seen, ref interface_name) {
+        return false;
+    }
+    int item = index_of(ref c.interfaces, ref interface_name);
+    if item < 0 {
+        return false;
+    }
+    ref InterfaceDecl decl = interface_at(ref module, copy item);
+    for (int i in 0..(ref decl.supers).len()) {
+        switch by decl.supers[i].kind {
+            TypeKind::Path path => {
+                if (ref path.segments[0]).equals(ref wanted) || requires(ref c, ref module, ref path.segments[0], ref wanted, borrow seen) {
+                    return true;
+                }
+            }
+            default => {}
+        }
+    }
+    return false;
+}
+
+// The generic parameters of the `type` or enum with a name and what they must
+// implement. False if there is no such type.
+bool generics_of(ref Checker c, ref Module module, ref str name, borrow Bounds bounds, borrow List<String> names) {
+    int struct_item = index_of(ref c.structs, ref name);
+    if struct_item >= 0 {
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        add_bounds(borrow bounds, ref decl.generics);
+        List<String> found = type_param_names(ref decl.generics);
+        for (int i in 0..(ref found).len()) {
+            (borrow names).push(new String(ref found[i]));
+        }
+        return true;
+    }
+    int enum_item = index_of(ref c.enums, ref name);
+    if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        add_bounds(borrow bounds, ref decl.generics);
+        List<String> found = type_param_names(ref decl.generics);
+        for (int i in 0..(ref found).len()) {
+            (borrow names).push(new String(ref found[i]));
+        }
+        return true;
+    }
+    return false;
+}
+
+void type_bounds_each(borrow Checker c, ref Module module, ref List<Ty> items, copy Span span) {
+    for (int i in 0..(ref items).len()) {
+        type_bounds(borrow c, ref module, ref items[i], copy span);
+    }
+}
+
+// Checks the bounds of generic types used in `ty`: `Sorted<T: Ordered>` needs an
+// ordered `T`.
+void type_bounds(borrow Checker c, ref Module module, ref Ty ty, copy Span span) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            mut Bounds bounds = no_bounds();
+            mut List<String> names = new List<String>();
+            if generics_of(ref c, ref module, ref name, borrow bounds, borrow names) && (ref names).len() == (ref args).len() {
+                for (int i in 0..(ref names).len()) {
+                    int at = bounds_index(ref bounds, ref names[i]);
+                    if at < 0 {
+                        continue;
+                    }
+                    for (int k in 0..(ref bounds.interfaces[at]).len()) {
+                        ref String wanted = ref bounds.interfaces[at][k];
+                        if !implements(ref c, ref module, ref args[i], ref wanted) {
+                            ref String param = ref names[i];
+                            Ty shown = concrete(ref args[i]);
+                            fail(borrow c, ref format "`{name}` needs `{param}` to implement `{wanted}`, but `{shown}` does not", copy span);
+                        }
+                    }
+                }
+            }
+            type_bounds_each(borrow c, ref module, ref args, copy span);
+        }
+        Ty::Failable inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Heap inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Ptr inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Slice inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Ref inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Borrow inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Range inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Array (inner, length) => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::Errorable (value, wrong) => {
+            type_bounds(borrow c, ref module, ref value, copy span);
+            type_bounds(borrow c, ref module, ref wrong, copy span);
+        }
+        Ty::Tuple items => { type_bounds_each(borrow c, ref module, ref items, copy span); }
+        Ty::Dynamic items => { type_bounds_each(borrow c, ref module, ref items, copy span); }
+        default => {}
+    }
+}
+
+// Checks a parameter's passing mode against its type.
+void param_mode(borrow Checker c, ref Module module, copy Mode passing, ref Ty ty, copy Span span) {
+    Ty value = stripped(ref ty);
+    if passing == Mode::Copy {
+        if !can_copy(ref c, ref module, ref value) {
+            fail(borrow c, ref format "a `{value}` owns a resource and cannot be passed by `copy`: use `ref`, `move` or `deep`", copy span);
+        }
+        needs_copy(borrow c, ref value);
+        return;
+    }
+    if passing == Mode::Deep && !deep_copyable(ref c, ref value) {
+        mut String hint = new String("");
+        switch by value {
+            Ty::Param name => { hint = format ": add the bound `{name}: Deepcopy`"; }
+            default => {}
+        }
+        fail(borrow c, ref format "a `{value}` cannot be passed by `deep`: it does not implement `Deepcopy`{hint}", copy span);
+    }
+}
+
+// Whether a function is known to copy values of one of its generic parameters.
+bool copies(ref Checker c, copy int function_id, ref str param) {
+    for (int i in 0..(ref c.copy_fns).len()) {
+        if c.copy_fns[i] == function_id && (ref c.copy_params[i]).equals(ref param) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Notes that a function copies values of a generic parameter. False if that was known.
+bool note_copies(borrow Checker c, copy int function_id, ref str param) {
+    if copies(ref c, copy function_id, ref param) {
+        return false;
+    }
+    (borrow c.copy_fns).push(copy function_id);
+    (borrow c.copy_params).push(new String(ref param));
+    return true;
+}
+
+// Remembers that the current function copies values of the generic parameters in
+// `ty`. Whether the real types can be copied is checked where the function is called.
+void needs_copy(borrow Checker c, ref Ty ty) {
+    mut List<String> params = new List<String>();
+    params_in(ref ty, borrow params);
+    for (int i in 0..(ref params).len()) {
+        note_copies(borrow c, copy c.current_fn, ref params[i]);
+    }
+}
+
+// Checks every call of a generic function that copies its generic parameters.
+void finish_generics(borrow Checker c, ref Module module) {
+    List<CallRecord> calls = replace(borrow c.calls, new List<CallRecord>());
+    // A generic function that calls another one with its own parameter inherits the need.
+    while true {
+        mut bool changed = false;
+        for (int i in 0..(ref calls).len()) {
+            ref CallRecord record = ref calls[i];
+            for (int k in 0..(ref record.map.names).len()) {
+                if copies(ref c, copy record.callee, ref record.map.names[k]) {
+                    mut List<String> inner = new List<String>();
+                    params_in(ref record.map.types[k], borrow inner);
+                    for (int n in 0..(ref inner).len()) {
+                        if note_copies(borrow c, copy record.caller, ref inner[n]) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (int i in 0..(ref calls).len()) {
+        ref CallRecord record = ref calls[i];
+        List<int> order = sorted_names(ref record.map.names);
+        for (int k in 0..(ref order).len()) {
+            ref String param = ref record.map.names[order[k]];
+            ref Ty arg = ref record.map.types[order[k]];
+            if copies(ref c, copy record.callee, ref param) && !can_copy(ref c, ref module, ref arg) {
+                ref String what = ref record.what;
+                Ty shown = concrete(ref arg);
+                fail(borrow c, ref format "{what} copies its `{param}`, but a `{shown}` owns a resource and cannot be copied", copy record.span);
+            }
+        }
+    }
+}
+
+// The parts of a method that an implementation must repeat exactly.
+Shape shape_of(ref FnDecl decl, ref List<String> tparams, ref Ty self_ty, ref TyMap map) {
+    mut bool has_self = false;
+    mut Mode self_mode = Mode::Move;
+    mut List<Mode> modes = new List<Mode>();
+    mut List<Ty> params = new List<Ty>();
+    for (int i in 0..(ref decl.params).len()) {
+        switch by decl.params[i].kind {
+            ParamKind::SelfParam => {
+                has_self = true;
+                self_mode = copy decl.params[i].passing;
+            }
+            ParamKind::Named (ty, name) => {
+                (borrow modes).push(copy decl.params[i].passing);
+                (borrow params).push(subst(ref lower(ref ty, ref tparams, true, ref self_ty), ref map));
+            }
+        }
+    }
+    Ty ret = subst(ref lower(ref decl.ret.ty, ref tparams, true, ref self_ty), ref map);
+    return new Shape(copy has_self, copy self_mode, move modes, move params, copy decl.ret.passing, move ret);
+}
+
+bool same_shape(ref Shape a, ref Shape b) {
+    if a.has_self != b.has_self || (a.has_self && a.self_mode != b.self_mode) || a.ret_mode != b.ret_mode || a.ret != b.ret {
+        return false;
+    }
+    if (ref a.params).len() != (ref b.params).len() {
+        return false;
+    }
+    for (int i in 0..(ref a.params).len()) {
+        if a.modes[i] != b.modes[i] || a.params[i] != b.params[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// How a method with this shape is declared.
+String describe_shape(ref Shape shape, ref str name) {
+    mut String out = new String("");
+    if shape.ret_mode != Mode::Move {
+        (borrow out).push_str(mode_word(copy shape.ret_mode));
+        (borrow out).push_str(" ");
+    }
+    show_type(ref shape.ret, borrow out);
+    (borrow out).push_str(" ");
+    (borrow out).push_str(ref name);
+    (borrow out).push_str("(");
+    mut bool first = true;
+    if shape.has_self {
+        (borrow out).push_str(mode_word(copy shape.self_mode));
+        (borrow out).push_str(" self");
+        first = false;
+    }
+    for (int i in 0..(ref shape.params).len()) {
+        if !first {
+            (borrow out).push_str(", ");
+        }
+        first = false;
+        (borrow out).push_str(mode_word(copy shape.modes[i]));
+        (borrow out).push_str(" ");
+        show_type(ref shape.params[i], borrow out);
+    }
+    (borrow out).push_str(")");
+    return out;
+}
+
+// The shape of a method of a built-in interface.
+Shape own_shape(copy bool has_self, copy Mode self_mode, move List<Mode> modes, move List<Ty> params, move Ty ret) {
+    return new Shape(copy has_self, copy self_mode, move modes, move params, Mode::Move, move ret);
+}
+
+// Checks `extend T with I`: required interfaces, method signatures, and `auto`.
+void conformance(borrow Checker c, ref Module module, ref ExtendDecl ext, ref Ty self_ty, ref List<String> ext_tparams) {
+    mut bool is_path = false;
+    switch by ext.implements {
+        some interface_type => {
+            switch by interface_type.kind {
+                TypeKind::Path path => { is_path = true; }
+                default => {}
+            }
+        }
+        none => {}
+    }
+    if !is_path {
+        return;
+    }
+    switch by ext.implements {
+        some interface_type => {
+            switch by interface_type.kind {
+                TypeKind::Path path => { conform(borrow c, ref module, ref ext, ref path, copy interface_type.span, ref self_ty, ref ext_tparams); }
+                default => {}
+            }
+        }
+        none => {}
+    }
+}
+
+void conform(borrow Checker c, ref Module module, ref ExtendDecl ext, ref TypePath path, copy Span span, ref Ty self_ty, ref List<String> ext_tparams) {
+    ref String name = ref path.segments[0];
+    String key = key_of(ref self_ty);
+    if (ref key).len() == 0 {
+        return;
+    }
+    List<Ty> args = lower_each(ref path.generics, ref ext_tparams, true, ref self_ty);
+    c.bounds = bounds_of(ref ext.generics);
+
+    mut List<String> expected_names = new List<String>();
+    mut List<Shape> expected = new List<Shape>();
+    mut bool all_have_bodies = false;
+    int item = index_of(ref c.interfaces, ref name);
+    if item >= 0 {
+        ref InterfaceDecl decl = interface_at(ref module, copy item);
+        List<String> tparams = type_param_names(ref decl.generics);
+        mut TyMap map = no_types();
+        for (int i in 0..(ref tparams).len()) {
+            if i < (ref args).len() {
+                map_set(borrow map, ref tparams[i], deep args[i]);
+            }
+        }
+        all_have_bodies = true;
+        for (int i in 0..(ref decl.methods).len()) {
+            ref FnDecl method = ref decl.methods[i];
+            if (ref method.generics).len() == 0 {
+                (borrow expected_names).push(new String(ref method.name));
+                (borrow expected).push(shape_of(ref method, ref tparams, ref self_ty, ref map));
+            }
+            bool has_body = switch by method.body {
+                some => true,
+                none => false,
+            };
+            if !has_body {
+                all_have_bodies = false;
+            }
+        }
+        for (int i in 0..(ref decl.supers).len()) {
+            switch by decl.supers[i].kind {
+                TypeKind::Path sup_path => {
+                    ref String required = ref sup_path.segments[0];
+                    if !has_impl(ref c, ref key, ref required) {
+                        fail(borrow c, ref format "`{name}` requires `{required}`: add `extend {self_ty} with {required}`", copy ext.target.span);
+                    }
+                }
+                default => {}
+            }
+        }
+    } else if (ref name).equals("Drop") {
+        (borrow expected_names).push(new String("drop"));
+        (borrow expected).push(own_shape(true, Mode::Borrow, new List<Mode>(), new List<Ty>(), void_ty()));
+    } else if (ref name).equals("Deepcopy") {
+        (borrow expected_names).push(new String("deepcopy"));
+        (borrow expected).push(own_shape(true, Mode::Ref, new List<Mode>(), new List<Ty>(), deep self_ty));
+    } else if (ref name).equals("From") {
+        mut List<Mode> modes = new List<Mode>();
+        (borrow modes).push(Mode::Move);
+        mut List<Ty> params = new List<Ty>();
+        if (ref args).len() > 0 {
+            (borrow params).push(deep args[0]);
+        } else {
+            (borrow params).push(Ty::Unknown);
+        }
+        (borrow expected_names).push(new String("from"));
+        (borrow expected).push(own_shape(false, Mode::Move, move modes, move params, deep self_ty));
+    }
+
+    if ext.is_auto {
+        check_auto(borrow c, ref module, ref name, ref args, ref self_ty, copy all_have_bodies, copy span);
+        return;
+    }
+    for (int i in 0..(ref ext.methods).len()) {
+        ref FnDecl method = ref ext.methods[i];
+        mut int at = -1;
+        for (int k in 0..(ref expected_names).len()) {
+            if at < 0 && expected_names[k] == method.name {
+                at = copy k;
+            }
+        }
+        if at < 0 {
+            continue;
+        }
+        mut List<String> tparams = new List<String>();
+        for (int k in 0..(ref ext_tparams).len()) {
+            (borrow tparams).push(new String(ref ext_tparams[k]));
+        }
+        List<String> own = type_param_names(ref method.generics);
+        for (int k in 0..(ref own).len()) {
+            (borrow tparams).push(new String(ref own[k]));
+        }
+        Shape found = shape_of(ref method, ref tparams, ref self_ty, no_types());
+        if !same_shape(ref found, ref expected[at]) {
+            ref String method_name = ref method.name;
+            String wanted = describe_shape(ref expected[at], ref method_name);
+            fail(borrow c, ref format "`{method_name}` does not match the interface `{name}`: it must be declared `{wanted}`", copy method.span);
+        }
+    }
+}
+
+// Checks that `extend T with I auto;` can be generated.
+void check_auto(borrow Checker c, ref Module module, ref str interface_name, ref List<Ty> args, ref Ty self_ty, copy bool all_have_bodies, copy Span span) {
+    mut String type_name = new String("");
+    switch by self_ty {
+        Ty::Named (name, type_args) => { type_name = new String(ref name); }
+        default => {}
+    }
+    if (ref type_name).len() == 0 {
+        if index_of(ref c.interfaces, ref interface_name) < 0 {
+            fail(borrow c, ref format "`{interface_name}` can only be generated for a `type` or an `enum`", copy span);
+        }
+        return;
+    }
+    if interface_name == "Deepcopy" {
+        // What every part that has to be deep-copied is, and its type.
+        mut List<String> whats = new List<String>();
+        mut List<Ty> parts = new List<Ty>();
+        int struct_item = index_of(ref c.structs, ref type_name);
+        int enum_item = index_of(ref c.enums, ref type_name);
+        if struct_item >= 0 {
+            ref TypeDecl decl = struct_at(ref module, copy struct_item);
+            List<String> tparams = type_param_names(ref decl.generics);
+            TyMap map = struct_map(ref decl, ref self_ty);
+            for (int i in 0..(ref decl.fields).len()) {
+                ref String field = ref decl.fields[i].name;
+                (borrow whats).push(format "field `{field}`");
+                (borrow parts).push(subst(ref lower(ref decl.fields[i].ty, ref tparams, false, Ty::Unknown), ref map));
+            }
+        } else if enum_item >= 0 {
+            ref EnumDecl decl = enum_at(ref module, copy enum_item);
+            List<String> tparams = type_param_names(ref decl.generics);
+            for (int i in 0..(ref decl.variants).len()) {
+                for (int k in 0..(ref decl.variants[i].payload).len()) {
+                    ref String variant = ref decl.variants[i].name;
+                    (borrow whats).push(format "variant `{variant}`");
+                    (borrow parts).push(lower(ref decl.variants[i].payload[k], ref tparams, false, Ty::Unknown));
+                }
+            }
+        }
+        for (int i in 0..(ref parts).len()) {
+            if !deep_copyable(ref c, ref parts[i]) {
+                ref String what = ref whats[i];
+                ref Ty part = ref parts[i];
+                fail(borrow c, ref format "`Deepcopy` cannot be generated for `{type_name}`: its {what} is a `{part}`, which cannot be deep-copied; write `deepcopy` by hand", copy span);
+            }
+        }
+        return;
+    }
+    if interface_name == "Drop" {
+        return;
+    }
+    if interface_name == "From" {
+        mut Ty source = Ty::Unknown;
+        if (ref args).len() > 0 {
+            source = deep args[0];
+        }
+        mut int carriers = 0;
+        int enum_item = index_of(ref c.enums, ref type_name);
+        if enum_item >= 0 {
+            ref EnumDecl decl = enum_at(ref module, copy enum_item);
+            List<String> tparams = type_param_names(ref decl.generics);
+            for (int i in 0..(ref decl.variants).len()) {
+                if (ref decl.variants[i].payload).len() == 1 && lower(ref decl.variants[i].payload[0], ref tparams, false, Ty::Unknown) == source {
+                    carriers += 1;
+                }
+            }
+        }
+        if carriers != 1 {
+            fail(borrow c, ref format "`From<{source}>` can only be generated for an enum with exactly one variant that carries just a `{source}`; write `from` by hand", copy span);
+        }
+        return;
+    }
+    if !all_have_bodies {
+        fail(borrow c, ref format "`auto` needs every method of `{interface_name}` to have a body in the interface", copy span);
+    }
+}
+
+// ----- method calls -----
+
+// What a method call resolves to.
+enum Method {
+    (Sig, TyMap) Found,
+    // The receiver's type is not known well enough; the result is unknown.
+    Opaque,
+}
+
+// Where a method of an interface is declared: the declaration of the interface in
+// the module, and which of its methods it is. No interface (-1) if there is none.
+type MethodAt {
+    int item;
+    int index;
+}
+
+// Finds a method of an interface, searching the interfaces it requires as well.
+MethodAt interface_method(ref Checker c, ref Module module, ref str interface_name, ref str name, borrow List<String> seen) {
+    if !see(borrow seen, ref interface_name) {
+        return new MethodAt(-1, 0);
+    }
+    int item = index_of(ref c.interfaces, ref interface_name);
+    if item < 0 {
+        return new MethodAt(-1, 0);
+    }
+    ref InterfaceDecl decl = interface_at(ref module, copy item);
+    for (int i in 0..(ref decl.methods).len()) {
+        if (ref decl.methods[i].name).equals(ref name) {
+            return new MethodAt(copy item, copy i);
+        }
+    }
+    for (int i in 0..(ref decl.supers).len()) {
+        switch by decl.supers[i].kind {
+            TypeKind::Path path => {
+                MethodAt found = interface_method(ref c, ref module, ref path.segments[0], ref name, borrow seen);
+                if found.item >= 0 {
+                    return found;
+                }
+            }
+            default => {}
+        }
+    }
+    return new MethodAt(-1, 0);
+}
+
+// The signature of an interface method, with `Self` standing for `self_ty`.
+Sig interface_sig(ref Checker c, ref Module module, copy MethodAt at, ref Ty self_ty) {
+    ref InterfaceDecl decl = interface_at(ref module, copy at.item);
+    Owner owner = new Owner(type_param_names(ref decl.generics), no_bounds(), deep self_ty);
+    return sig_of(ref decl.methods[at.index], c.first_fn[at.item] + at.index, false, true, ref owner);
+}
+
+Method find_method(borrow Checker c, ref Module module, ref Ty given, ref str name, copy Span span) {
+    // A `heap<T>` has the methods of the `T` it holds.
+    mut Ty recv = stripped(ref given);
+    switch by strip(ref given) {
+        Ty::Heap inner => { recv = stripped(ref inner); }
+        default => {}
+    }
+    if is_unknown(ref recv) {
+        return Method::Opaque;
+    }
+    // Arrays and slices know their length.
+    bool is_sequence = switch by recv {
+        Ty::Array (inner, length) => true,
+        Ty::Slice inner => true,
+        default => false,
+    };
+    if is_sequence && name == "len" {
+        return Method::Found(new Sig(new List<String>(), 0, true, Mode::Ref, new List<Ty>(), int_ty(), false, false, 0, no_bounds()), no_types());
+    }
+
+    // A generic parameter only has the methods of its interfaces.
+    mut String param = new String("");
+    switch by recv {
+        Ty::Param found => { param = new String(ref found); }
+        default => {}
+    }
+    if (ref param).len() > 0 {
+        mut List<String> bounds = new List<String>();
+        int at = bounds_index(ref c.bounds, ref param);
+        if at >= 0 {
+            bounds = deep c.bounds.interfaces[at];
+        }
+        for (int i in 0..(ref bounds).len()) {
+            mut List<String> seen = new List<String>();
+            MethodAt found = interface_method(ref c, ref module, ref bounds[i], ref name, borrow seen);
+            if found.item >= 0 {
+                return Method::Found(interface_sig(ref c, ref module, copy found, ref recv), no_types());
+            }
+        }
+        // Built-in interfaces have no declaration to look at.
+        for (int i in 0..(ref bounds).len()) {
+            if index_of(ref c.interfaces, ref bounds[i]) < 0 {
+                return Method::Opaque;
+            }
+        }
+        fail(borrow c, ref format "`{param}` has no method `{name}`: only methods of its interfaces can be called on a generic parameter", copy span);
+        return Method::Opaque;
+    }
+
+    // A value of an interface has the methods of the interface. Which code runs is
+    // only known while the program runs, so the method cannot depend on the type
+    // behind the value.
+    mut String interface_name = new String("");
+    switch by recv {
+        Ty::Named (found, args) => {
+            if index_of(ref c.interfaces, ref found) >= 0 {
+                interface_name = new String(ref found);
+            }
+        }
+        default => {}
+    }
+    if (ref interface_name).len() > 0 {
+        mut List<String> seen = new List<String>();
+        MethodAt found = interface_method(ref c, ref module, ref interface_name, ref name, borrow seen);
+        if found.item < 0 {
+            fail(borrow c, ref format "the interface `{interface_name}` has no method `{name}`", copy span);
+            return Method::Opaque;
+        }
+        Sig sig = interface_sig(ref c, ref module, copy found, ref recv);
+        mut bool uses_self = mentions(ref sig.ret, ref recv);
+        for (int i in 0..(ref sig.params).len()) {
+            if mentions(ref sig.params[i], ref recv) {
+                uses_self = true;
+            }
+        }
+        bool elsewhere = !(ref interface_at(ref module, copy found.item).name).equals(ref interface_name);
+        if sig.own > 0 || uses_self || elsewhere {
+            fail(borrow c, ref format "`{name}` cannot be called on a value of the interface `{interface_name}`: it has generic parameters, uses `Self`, or comes from another interface", copy span);
+            return Method::Opaque;
+        }
+        return Method::Found(move sig, no_types());
+    }
+
+    String key = key_of(ref recv);
+    if (ref key).len() == 0 {
+        // A pointer, a tuple, a `T?`: these have no methods at all.
+        bool silent = is_never(ref recv) || is_none_lit(ref recv) || is_int_lit(ref recv) || is_float_lit(ref recv);
+        if !silent {
+            fail(borrow c, ref format "a `{recv}` has no method named `{name}`", copy span);
+        }
+        return Method::Opaque;
+    }
+    int id = method_named(ref c, ref module, ref key, ref name);
+    if id > 0 {
+        if method_hidden(ref c, ref module, copy id) {
+            fail(borrow c, ref format "the method `{name}` of `{key}` is private to its file: declare it `public` to use it here", copy span);
+        }
+        Sig sig = sig_for(ref c, ref module, copy id);
+        mut TyMap map = no_types();
+        int owner = copy c.fn_ats[id - 1].owner;
+        if owner >= 0 {
+            map = unknown_map(ref c.owners[owner].generics);
+            bind(ref c.owners[owner].self_ty, ref recv, borrow map);
+        }
+        return Method::Found(move sig, move map);
+    }
+
+    // A method the interface itself provides a body for.
+    mut List<String> implemented = new List<String>();
+    for (int i in 0..(ref c.impl_keys).len()) {
+        if c.impl_keys[i] == key {
+            (borrow implemented).push(new String(ref c.impl_interfaces[i]));
+        }
+    }
+    List<int> order = sorted_names(ref implemented);
+    for (int i in 0..(ref order).len()) {
+        mut List<String> seen = new List<String>();
+        MethodAt found = interface_method(ref c, ref module, ref implemented[order[i]], ref name, borrow seen);
+        if found.item >= 0 {
+            return Method::Found(interface_sig(ref c, ref module, copy found, ref recv), no_types());
+        }
+    }
+
+    if is_declared(ref c, ref key) {
+        fail(borrow c, ref format "`{key}` has no method named `{name}`", copy span);
+    } else if is_primitive(ref recv) {
+        fail(borrow c, ref format "a `{recv}` has no method named `{name}`", copy span);
+    }
+    return Method::Opaque;
+}
+
+Ty method_call(borrow Checker c, ref Module module, ref Expr receiver, ref str name, ref List<Expr> args, copy Span span) {
+    Ty receiver_ty = infer(borrow c, ref module, ref receiver);
+    switch by find_method(borrow c, ref module, ref receiver_ty, ref name, copy span) {
+        Method::Found (sig, map) => {
+            // How the receiver is written, if it has a mode in front.
+            mut bool by_value = false;
+            switch by receiver.kind {
+                ExprKind::Passed (passing, inner) => { by_value = passing == Mode::Move || passing == Mode::Copy || passing == Mode::Deep; }
+                default => {}
+            }
+            if !sig.has_self {
+                Ty shown = stripped(ref receiver_ty);
+                fail(borrow c, ref format "`{name}` has no `self` parameter: call it as `{shown}::{name}(...)`", copy span);
+            } else if sig.self_mode == Mode::Borrow && is_ref(ref receiver_ty) {
+                fail(borrow c, ref format "`{name}` changes its receiver, so it must be passed with `borrow`, not `ref`", copy receiver.span);
+            } else if (sig.self_mode == Mode::Ref || sig.self_mode == Mode::Borrow) && by_value {
+                str word = mode_word(copy sig.self_mode);
+                fail(borrow c, ref format "`{name}` takes its receiver by `{word}`", copy receiver.span);
+            }
+            return call(borrow c, ref module, ref sig, move map, ref args, ref format "`{name}`", copy span);
+        }
+        Method::Opaque => {}
+    }
+    infer_each(borrow c, ref module, ref args);
+    return Ty::Unknown;
+}
+
+// ----- switch -----
+
+// The enum that a value of this type is: the declaration of the module that declares
+// it, or -1. Its generic arguments are added to `args`, and the variants the value
+// can hold to `possible`.
+int enum_of(ref Checker c, ref Module module, ref Ty ty, borrow List<Ty> args, borrow List<String> possible) {
+    switch by ty {
+        Ty::Named (name, type_args) => {
+            int item = index_of(ref c.enums, ref name);
+            if item < 0 {
+                return -1;
+            }
+            for (int i in 0..(ref type_args).len()) {
+                (borrow args).push(deep type_args[i]);
+            }
+            ref EnumDecl decl = enum_at(ref module, copy item);
+            for (int i in 0..(ref decl.variants).len()) {
+                (borrow possible).push(new String(ref decl.variants[i].name));
+            }
+            return item;
+        }
+        Ty::Variant (name, variant) => {
+            int item = index_of(ref c.enums, ref name);
+            if item < 0 {
+                return -1;
+            }
+            ref EnumDecl decl = enum_at(ref module, copy item);
+            for (int i in 0..(ref decl.variants).len()) {
+                if decl.variants[i].name == variant {
+                    (borrow possible).push(new String(ref decl.variants[i].name));
+                }
+            }
+            return item;
+        }
+        Ty::Dynamic options => {
+            String key = key_of(ref ty);
+            int item = index_of(ref c.enums, ref key);
+            if (ref key).len() == 0 || item < 0 {
+                return -1;
+            }
+            mut bool whole = false;
+            for (int i in 0..(ref options).len()) {
+                switch by options[i] {
+                    Ty::Named (name, type_args) => { whole = true; }
+                    default => {}
+                }
+            }
+            ref EnumDecl decl = enum_at(ref module, copy item);
+            for (int i in 0..(ref decl.variants).len()) {
+                mut bool listed = copy whole;
+                for (int k in 0..(ref options).len()) {
+                    switch by options[k] {
+                        Ty::Variant (name, variant) => {
+                            if variant == decl.variants[i].name {
+                                listed = true;
+                            }
+                        }
+                        default => {}
+                    }
+                }
+                if listed {
+                    (borrow possible).push(new String(ref decl.variants[i].name));
+                }
+            }
+            return item;
+        }
+        default => {}
+    }
+    return -1;
+}
+
+// The value a pattern is matched with: what is behind a `heap<T>` is matched as the
+// `T` it holds.
+Ty matched_value(ref Ty expected) {
+    switch by strip(ref expected) {
+        Ty::Heap inner => { return stripped(ref inner); }
+        default => {}
+    }
+    return stripped(ref expected);
+}
+
+str outcome_word(copy Outcome outcome) {
+    return switch by outcome {
+        Outcome::Some => "some",
+        Outcome::None => "none",
+        Outcome::Ok => "ok",
+        Outcome::Error => "error",
+    };
+}
+
+// Checks a pattern against the type of the value it is matched with, and declares
+// the names it gives to the parts of that value.
+void check_pattern(borrow Checker c, ref Module module, ref Pattern pattern, ref Ty expected) {
+    Ty value = matched_value(ref expected);
+    switch by pattern.kind {
+        PatternKind::Default => {}
+        PatternKind::Binding name => {
+            if !(ref name).equals("_") {
+                Ty ty = stripped(ref expected);
+                // A name is a reference to what it names inside the value: a `borrow`
+                // under `switch by borrow`. Where the value was handed over, the name
+                // has the value itself.
+                if c.naming == Naming::View {
+                    declare(borrow c, ref name, Ty::Ref(heap move ty), false);
+                } else if c.naming == Naming::Change {
+                    declare(borrow c, ref name, Ty::Borrow(heap move ty), false);
+                } else {
+                    declare(borrow c, ref name, move ty, false);
+                }
+            }
+        }
+        PatternKind::Literal literal => {
+            Ty literal_ty = infer(borrow c, ref module, ref literal);
+            mut List<Ty> args = new List<Ty>();
+            mut List<String> possible = new List<String>();
+            if enum_of(ref c, ref module, ref value, borrow args, borrow possible) >= 0 {
+                fail(borrow c, ref format "expected a variant of `{value}`, like `{value}::Name`", copy pattern.span);
+            } else {
+                coerce(borrow c, ref module, ref value, ref literal_ty, copy pattern.span);
+            }
+        }
+        PatternKind::Variant (path, parts) => {
+            String enum_name = type_name(ref c, ref path.segments[0]);
+            mut String variant_name = new String("");
+            if (ref path.segments).len() > 1 {
+                variant_name = new String(ref path.segments[1]);
+            }
+            mut List<Ty> args = new List<Ty>();
+            mut List<String> possible = new List<String>();
+            int found = enum_of(ref c, ref module, ref value, borrow args, borrow possible);
+            if found >= 0 {
+                ref String declared = ref enum_at(ref module, copy found).name;
+                if !(ref declared).equals(ref enum_name) {
+                    fail(borrow c, ref format "this is a variant of `{enum_name}`, but the value is a `{declared}`", copy pattern.span);
+                }
+            } else if !is_unknown(ref value) {
+                fail(borrow c, ref format "a `{value}` is not an enum, so it has no variants to match", copy pattern.span);
+            }
+            // The parts are matched with what the variant carries.
+            int item = index_of(ref c.enums, ref enum_name);
+            if item < 0 {
+                return;
+            }
+            ref EnumDecl decl = enum_at(ref module, copy item);
+            int variant = variant_index(ref decl, ref variant_name);
+            if variant < 0 {
+                return;
+            }
+            List<String> tparams = type_param_names(ref decl.generics);
+            mut TyMap map = unknown_map(ref tparams);
+            if (ref args).len() == (ref tparams).len() {
+                for (int i in 0..(ref tparams).len()) {
+                    map_set(borrow map, ref tparams[i], deep args[i]);
+                }
+            }
+            ref List<Type> payload = ref decl.variants[variant].payload;
+            if (ref parts).len() == (ref payload).len() {
+                for (int i in 0..(ref parts).len()) {
+                    Ty ty = subst(ref lower(ref payload[i], ref tparams, false, Ty::Unknown), ref map);
+                    check_pattern(borrow c, ref module, ref parts[i], ref ty);
+                }
+            }
+        }
+        PatternKind::Case (outcome, inner) => {
+            // The type of the value this case carries, if it carries one.
+            mut Ty carried = Ty::Unknown;
+            mut bool carries = true;
+            str word = outcome_word(copy outcome);
+            switch by value {
+                Ty::Failable held => {
+                    if outcome == Outcome::Some {
+                        carried = same(ref held);
+                    } else if outcome == Outcome::None {
+                        carries = false;
+                    } else {
+                        fail(borrow c, ref format "a `{value}` is matched with `some` and `none`", copy pattern.span);
+                    }
+                }
+                Ty::Errorable (held, wrong) => {
+                    if outcome == Outcome::Ok {
+                        carried = same(ref held);
+                    } else if outcome == Outcome::Error {
+                        carried = same(ref wrong);
+                    } else {
+                        fail(borrow c, ref format "a `{value}` is matched with `ok` and `error`", copy pattern.span);
+                    }
+                }
+                Ty::Unknown => {}
+                default => {
+                    fail(borrow c, ref format "`{word}` matches a `T?` or `T!`, but the value is a `{value}`", copy pattern.span);
+                }
+            }
+            switch by inner {
+                some part => {
+                    if carries && !is_void(ref carried) {
+                        check_pattern(borrow c, ref module, ref part, ref carried);
+                    } else {
+                        fail(borrow c, ref format "`{word}` carries no value here, so there is nothing to match", copy pattern.span);
+                    }
+                }
+                none => {}
+            }
+        }
+    }
+}
+
+// Whether an expression is a value that nothing keeps: the result of a call, a new
+// value, the value of a block. A variable or a part of one is not.
+bool is_temporary(ref Expr expr) {
+    return switch by expr.kind {
+        ExprKind::Path segments => (ref segments).len() > 1,
+        ExprKind::SelfValue => false,
+        ExprKind::Field (receiver, name) => false,
+        ExprKind::TupleField (receiver, index) => false,
+        ExprKind::Index (receiver, index) => false,
+        ExprKind::Passed (passing, inner) => false,
+        ExprKind::Unary (op, inner) => op != UnOp::Deref,
+        default => true,
+    };
+}
+
+// Whether a pattern takes whatever is there.
+bool takes_all(ref Pattern pattern) {
+    return switch by pattern.kind {
+        PatternKind::Binding name => true,
+        PatternKind::Default => true,
+        default => false,
+    };
+}
+
+// One of the cases a value can be in.
+enum Case {
+    (String, String) Variant,
+    Outcome Result,
+    bool Bool,
+}
+
+extend Case with Deepcopy auto;
+
+String case_shown(ref Case found) {
+    switch by found {
+        Case::Variant (name, variant) => { return format "{name}::{variant}"; }
+        Case::Result outcome => { return new String(outcome_word(copy outcome)); }
+        Case::Bool value => {
+            if value {
+                return new String("true");
+            }
+            return new String("false");
+        }
+    }
+    return new String("");
+}
+
+// A pattern names its variant without the enum's internal name, so only the variant counts.
+bool same_case(ref Case asked, ref Case found) {
+    switch by asked {
+        Case::Variant (name, variant) => {
+            switch by found {
+                Case::Variant (other, other_variant) => { return variant == other_variant; }
+                default => {}
+            }
+            return false;
+        }
+        default => {}
+    }
+    return asked == found;
+}
+
+// A pattern as the check for missing cases sees it: the case it asks for, if it asks
+// for one, and the patterns for what the case carries.
+type PatNode {
+    // Whether it takes whatever is there.
+    bool all;
+    // Whether it asks for a case. A pattern that asks for one value of an endless
+    // type, like a number, does neither.
+    bool asks;
+    Case wanted;
+    List<int> parts;
+}
+
+// Adds a pattern and the ones inside it to the patterns the check looks at. Gives
+// where it is among them.
+int add_pattern(borrow List<PatNode> nodes, ref Pattern pattern) {
+    switch by pattern.kind {
+        PatternKind::Variant (path, parts) => {
+            mut List<int> inside = new List<int>();
+            for (int i in 0..(ref parts).len()) {
+                (borrow inside).push(add_pattern(borrow nodes, ref parts[i]));
+            }
+            ref String variant = ref path.segments[(ref path.segments).len() - 1];
+            (borrow nodes).push(new PatNode(false, true, Case::Variant(new String(""), new String(ref variant)), move inside));
+        }
+        PatternKind::Case (outcome, inner) => {
+            mut List<int> inside = new List<int>();
+            switch by inner {
+                some part => { (borrow inside).push(add_pattern(borrow nodes, ref part)); }
+                none => {}
+            }
+            (borrow nodes).push(new PatNode(false, true, Case::Result(copy outcome), move inside));
+        }
+        PatternKind::Literal literal => {
+            mut bool is_bool = false;
+            mut bool value = false;
+            switch by literal.kind {
+                ExprKind::Bool found => {
+                    is_bool = true;
+                    value = copy found;
+                }
+                default => {}
+            }
+            (borrow nodes).push(new PatNode(false, copy is_bool, Case::Bool(copy value), new List<int>()));
+        }
+        default => { (borrow nodes).push(new PatNode(true, false, Case::Bool(false), new List<int>())); }
+    }
+    return (ref nodes).len() - 1;
+}
+
+// The rows that can match a value in `found`, with the first pattern of each replaced
+// by the patterns for the `arity` things the case carries. A pattern that is -1
+// matches anything.
+List<List<int>> narrow(ref List<PatNode> nodes, ref List<List<int>> rows, ref Case found, copy int arity) {
+    mut List<List<int>> out = new List<List<int>>();
+    for (int i in 0..(ref rows).len()) {
+        ref List<int> row = ref rows[i];
+        mut List<int> narrowed = new List<int>();
+        int first = copy row[0];
+        mut bool any = first < 0;
+        if first >= 0 {
+            if nodes[first].all {
+                any = true;
+            } else if nodes[first].asks && same_case(ref nodes[first].wanted, ref found) {
+                // Leaving the parts out ignores what the case carries.
+                if (ref nodes[first].parts).len() == arity {
+                    for (int k in 0..arity) {
+                        (borrow narrowed).push(copy nodes[first].parts[k]);
+                    }
+                } else {
+                    any = true;
+                }
+            } else {
+                continue;
+            }
+        }
+        if any {
+            for (int k in 0..arity) {
+                (borrow narrowed).push(-1);
+            }
+        }
+        for (int k in 1..(ref row).len()) {
+            (borrow narrowed).push(copy row[k]);
+        }
+        (borrow out).push(move narrowed);
+    }
+    return out;
+}
+
+// The cases a value of this type can be in, each with the types of what it carries.
+// False for a type without a fixed list of cases, like a number.
+bool cases_of(ref Checker c, ref Module module, ref Ty ty, borrow List<Case> cases, borrow List<List<Ty>> carried) {
+    Ty value = matched_value(ref ty);
+    switch by value {
+        Ty::Primitive prim => {
+            if prim == Prim::Bool {
+                (borrow cases).push(Case::Bool(true));
+                (borrow carried).push(new List<Ty>());
+                (borrow cases).push(Case::Bool(false));
+                (borrow carried).push(new List<Ty>());
+                return true;
+            }
+        }
+        Ty::Failable held => {
+            mut List<Ty> some_carried = new List<Ty>();
+            (borrow some_carried).push(same(ref held));
+            (borrow cases).push(Case::Result(Outcome::Some));
+            (borrow carried).push(move some_carried);
+            (borrow cases).push(Case::Result(Outcome::None));
+            (borrow carried).push(new List<Ty>());
+            return true;
+        }
+        Ty::Errorable (held, wrong) => {
+            mut List<Ty> ok_carried = new List<Ty>();
+            if !is_void(ref held) {
+                (borrow ok_carried).push(same(ref held));
+            }
+            mut List<Ty> error_carried = new List<Ty>();
+            (borrow error_carried).push(same(ref wrong));
+            (borrow cases).push(Case::Result(Outcome::Ok));
+            (borrow carried).push(move ok_carried);
+            (borrow cases).push(Case::Result(Outcome::Error));
+            (borrow carried).push(move error_carried);
+            return true;
+        }
+        default => {}
+    }
+    mut List<Ty> args = new List<Ty>();
+    mut List<String> possible = new List<String>();
+    int item = enum_of(ref c, ref module, ref value, borrow args, borrow possible);
+    if item < 0 {
+        return false;
+    }
+    ref EnumDecl decl = enum_at(ref module, copy item);
+    List<String> tparams = type_param_names(ref decl.generics);
+    mut TyMap map = unknown_map(ref tparams);
+    if (ref args).len() == (ref tparams).len() {
+        for (int i in 0..(ref tparams).len()) {
+            map_set(borrow map, ref tparams[i], deep args[i]);
+        }
+    }
+    for (int i in 0..(ref decl.variants).len()) {
+        if !has_text(ref possible, ref decl.variants[i].name) {
+            continue;
+        }
+        mut List<Ty> held = new List<Ty>();
+        for (int k in 0..(ref decl.variants[i].payload).len()) {
+            (borrow held).push(subst(ref lower(ref decl.variants[i].payload[k], ref tparams, false, Ty::Unknown), ref map));
+        }
+        (borrow cases).push(Case::Variant(new String(ref decl.name), new String(ref decl.variants[i].name)));
+        (borrow carried).push(move held);
+    }
+    return true;
+}
+
+// Whether the rows of patterns, taken together, match every combination of values of
+// the given types. Each row has one pattern per type; -1 matches anything.
+bool covers(ref Checker c, ref Module module, ref List<PatNode> nodes, ref List<List<int>> rows, ref List<Ty> types) {
+    if (ref types).len() == 0 {
+        return (ref rows).len() > 0;
+    }
+    mut List<Ty> rest = new List<Ty>();
+    for (int i in 1..(ref types).len()) {
+        (borrow rest).push(deep types[i]);
+    }
+    // Only look at the cases of the first type if some row tells them apart.
+    mut bool tells_apart = false;
+    for (int i in 0..(ref rows).len()) {
+        if rows[i][0] >= 0 && nodes[rows[i][0]].asks {
+            tells_apart = true;
+        }
+    }
+    mut List<Case> cases = new List<Case>();
+    mut List<List<Ty>> carried = new List<List<Ty>>();
+    if tells_apart && cases_of(ref c, ref module, ref types[0], borrow cases, borrow carried) {
+        for (int i in 0..(ref cases).len()) {
+            mut List<Ty> next = deep carried[i];
+            for (int k in 0..(ref rest).len()) {
+                (borrow next).push(deep rest[k]);
+            }
+            if !covers(ref c, ref module, ref nodes, ref narrow(ref nodes, ref rows, ref cases[i], (ref carried[i]).len()), ref next) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // What remains are the rows that take any value here.
+    mut List<List<int>> open = new List<List<int>>();
+    for (int i in 0..(ref rows).len()) {
+        if rows[i][0] < 0 || nodes[rows[i][0]].all {
+            mut List<int> row = new List<int>();
+            for (int k in 1..(ref rows[i]).len()) {
+                (borrow row).push(copy rows[i][k]);
+            }
+            (borrow open).push(move row);
+        }
+    }
+    return covers(ref c, ref module, ref nodes, ref open, ref rest);
+}
+
+Ty check_switch(borrow Checker c, ref Module module, ref Expr subject, ref List<Arm> arms, copy Span span) {
+    Ty written_ty = infer(borrow c, ref module, ref subject);
+    Ty subject_ty = stripped(ref written_ty);
+    Ty value = matched_value(ref subject_ty);
+    mut List<Ty> case_args = new List<Ty>();
+    mut List<String> possible = new List<String>();
+    int cases_item = enum_of(ref c, ref module, ref value, borrow case_args, borrow possible);
+
+    // How the names in the arms have what they name.
+    bool is_referred = is_reference(ref written_ty);
+    // A type with its own `drop` is released whole, so nothing is taken out of it.
+    bool whole = switch by value {
+        Ty::Named (name, args) => has_impl(ref c, ref name, "Drop"),
+        default => false,
+    };
+    mut Naming naming = Naming::View;
+    mut bool by_move = false;
+    mut bool by_borrow = false;
+    switch by subject.kind {
+        ExprKind::Passed (passing, inner) => {
+            by_borrow = passing == Mode::Borrow;
+            by_move = passing == Mode::Move;
+        }
+        default => {}
+    }
+    if by_borrow {
+        naming = Naming::Change;
+    } else if by_move && !is_referred {
+        if whole {
+            fail(borrow c, ref format "a `{value}` has its own `drop`, which needs the whole value, so nothing can be taken out of it: switch over `ref` of it", copy subject.span);
+        } else {
+            naming = Naming::Own;
+        }
+    } else if is_temporary(ref subject) && !is_referred && !whole {
+        naming = Naming::Own;
+    }
+    if naming != Naming::View {
+        (borrow c.info.switches).insert(copy subject.span, copy naming);
+    }
+    Naming outer_naming = copy c.naming;
+
+    mut List<String> covered = new List<String>();
+    mut List<Outcome> outcomes = new List<Outcome>();
+    mut bool has_default = false;
+    mut Ty result = Ty::Never;
+
+    for (int i in 0..(ref arms).len()) {
+        ref Pattern pattern = ref arms[i].pattern;
+        (borrow c.scopes).push(new List<Local>());
+        switch by pattern.kind {
+            PatternKind::Default => {
+                if has_default {
+                    fail(borrow c, "there is already an arm that takes everything else", copy pattern.span);
+                }
+                has_default = true;
+            }
+            PatternKind::Binding name => {
+                if has_default {
+                    fail(borrow c, "there is already an arm that takes everything else", copy pattern.span);
+                }
+                has_default = true;
+            }
+            PatternKind::Literal literal => {}
+            PatternKind::Variant (path, parts) => {
+                String enum_name = type_name(ref c, ref path.segments[0]);
+                mut String variant_name = new String("");
+                if (ref path.segments).len() > 1 {
+                    variant_name = new String(ref path.segments[1]);
+                }
+                if cases_item >= 0 && (ref enum_at(ref module, copy cases_item).name).equals(ref enum_name) {
+                    mut bool all_taken = true;
+                    for (int k in 0..(ref parts).len()) {
+                        if !takes_all(ref parts[k]) {
+                            all_taken = false;
+                        }
+                    }
+                    if !has_text(ref possible, ref variant_name) {
+                        fail(borrow c, ref format "the value can never be `{enum_name}::{variant_name}` here", copy pattern.span);
+                    } else if has_text(ref covered, ref variant_name) {
+                        fail(borrow c, ref format "`{enum_name}::{variant_name}` is already handled above", copy pattern.span);
+                    } else if all_taken && variant_index(enum_at(ref module, copy cases_item), ref variant_name) >= 0 {
+                        (borrow covered).push(new String(ref variant_name));
+                    }
+                }
+            }
+            PatternKind::Case (outcome, inner) => {
+                mut bool handled = false;
+                for (int k in 0..(ref outcomes).len()) {
+                    if outcomes[k] == outcome {
+                        handled = true;
+                    }
+                }
+                mut bool all_taken = true;
+                switch by inner {
+                    some part => { all_taken = takes_all(ref part); }
+                    none => {}
+                }
+                if handled {
+                    str word = outcome_word(copy outcome);
+                    fail(borrow c, ref format "`{word}` is already handled above", copy pattern.span);
+                } else if all_taken {
+                    (borrow outcomes).push(copy outcome);
+                }
+            }
+        }
+        c.naming = copy naming;
+        check_pattern(borrow c, ref module, ref pattern, ref subject_ty);
+        c.naming = copy outer_naming;
+        Ty body = infer(borrow c, ref module, ref arms[i].body);
+        // Arms of different types are fine as long as the value is not used.
+        result = switch by unify(ref result, ref body) {
+            some common => common,
+            none => void_ty(),
+        };
+        (borrow c.scopes).remove((ref c.scopes).len() - 1);
+    }
+
+    if has_default {
+        return result;
+    }
+    // Every case the value can be in must be taken by some arm, also where an arm
+    // looks further into what its case carries.
+    mut List<PatNode> nodes = new List<PatNode>();
+    mut List<List<int>> rows = new List<List<int>>();
+    for (int i in 0..(ref arms).len()) {
+        mut List<int> row = new List<int>();
+        (borrow row).push(add_pattern(borrow nodes, ref arms[i].pattern));
+        (borrow rows).push(move row);
+    }
+    mut List<Case> cases = new List<Case>();
+    mut List<List<Ty>> carried = new List<List<Ty>>();
+    if cases_of(ref c, ref module, ref value, borrow cases, borrow carried) {
+        mut String missing = new String("");
+        mut int missing_count = 0;
+        mut bool partly = false;
+        for (int i in 0..(ref cases).len()) {
+            List<List<int>> narrowed = narrow(ref nodes, ref rows, ref cases[i], (ref carried[i]).len());
+            if !covers(ref c, ref module, ref nodes, ref narrowed, ref carried[i]) {
+                if missing_count > 0 {
+                    (borrow missing).push_str(", ");
+                }
+                String shown = case_shown(ref cases[i]);
+                (borrow missing).push_str(ref format "`{shown}`");
+                missing_count += 1;
+                if (ref narrowed).len() > 0 {
+                    partly = true;
+                }
+            }
+        }
+        if missing_count > 0 {
+            str hint = if partly { "; some arms only take part of a case"; } else { ""; };
+            str them = if missing_count == 1 { "it"; } else { "them"; };
+            fail(borrow c, ref format "not every case is handled: missing {missing}; add {them} or a `default` arm{hint}", copy span);
+        }
+    } else if !is_unknown(ref value) {
+        fail(borrow c, ref format "a `switch by` over a `{value}` cannot list every value: add a `default` arm", copy span);
+    }
+    return result;
+}

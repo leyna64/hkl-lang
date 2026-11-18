@@ -1,0 +1,2 @@
+enum E { Error Wrapped, Other } extend E with From<Error> auto; int! g() { return 1; } int!E f() { int x = g()?; return x; }
+import std::io; import std::list; import std::string;

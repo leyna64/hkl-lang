@@ -1,0 +1,2 @@
+List<int> f(ref List<int> xs) { return deep xs; }
+import std::io; import std::list; import std::string;

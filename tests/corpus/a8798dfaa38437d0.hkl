@@ -1,0 +1,4 @@
+import std::map; type Point { int x; } int main() { Map<Point, int> m = new Map<Point, int>(); return 0; }
+import std::io;
+import std::list;
+import std::string;

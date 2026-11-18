@@ -1,0 +1,2 @@
+int f() { mut String s = new String("a"); function<int()> g = function int() with (ref s) { return (ref s).len(); }; String t = move s; return g(); }
+import std::io; import std::list; import std::string;

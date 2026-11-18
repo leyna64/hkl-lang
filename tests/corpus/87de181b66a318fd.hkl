@@ -1,0 +1,1 @@
+import std::io; int main() { int a = 1; println(ref format "{a}"); return 0; }

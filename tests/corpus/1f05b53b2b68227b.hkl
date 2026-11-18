@@ -1,0 +1,2 @@
+enum E { Error Wrapped } extend E with From<Error> { E from(ref Error e) { return E::Wrapped(Error::NotFound); } }
+import std::io; import std::list; import std::string;

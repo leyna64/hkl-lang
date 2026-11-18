@@ -307,6 +307,11 @@ public ref Ty strip(ref Ty ty) {
     return ty;
 }
 
+// A copy of a type. A type behind a `heap` is copied without the `heap`.
+public Ty same(ref Ty ty) {
+    return deep ty;
+}
+
 // A copy of the type behind any number of `ref` and `borrow`.
 public Ty stripped(ref Ty ty) {
     return deep strip(ref ty);

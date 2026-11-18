@@ -1,0 +1,2 @@
+const int a = 1; int main() { int a = 2; return a; }
+import std::io; import std::list; import std::string;

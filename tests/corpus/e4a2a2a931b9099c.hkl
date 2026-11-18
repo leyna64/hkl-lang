@@ -1,0 +1,25 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        type Person { String name; Res badge; int age; }
+        type Team { Person lead; Res room; }
+        Person person(copy int id) { return new Person(new String("Ada"), new Res(copy id), 36); }
+        Person? maybe(copy int id) { return person(copy id); }
+        Team team() { return new Team(person(30), new Res(31)); }
+        (Res, Res) pair() { return (new Res(40), new Res(41)); }
+        int badge_of(move Res badge) { return badge.id; }
+        Res? through_check() { Res badge = maybe(50)?.badge; return move badge; }
+int main() {
+
+        String name = person(1).name; show(100);
+        println((ref name).as_str());
+        Res badge = person(2).badge; show(200);
+        show(copy person(3).age); show(300);
+        show(badge_of(person(4).badge)); show(400);
+        String lead = team().lead.name; show(500);
+        Res second = pair().1; show(600);
+        switch by through_check() { some found => { show(copy found.id); } none => { } } show(700);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

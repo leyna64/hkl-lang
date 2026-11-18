@@ -1,0 +1,66 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Vec2 { int x; int y; }
+        enum Shape { int Circle, Vec2 Rect, Empty }
+        enum Maybe<T> { T Just, Nothing }
+        enum Tree { int Leaf, (heap<Tree>, heap<Tree>) Branch }
+        enum Token { int Number, char Symbol, str Word }
+        int describe(ref Maybe<Shape> value) {
+            return switch by value {
+                Maybe::Just Shape::Circle 0 => 1,
+                Maybe::Just Shape::Circle r => r * 10,
+                Maybe::Just Shape::Rect size => size.x * size.y,
+                Maybe::Just Shape::Empty => 2,
+                Maybe::Nothing => 3,
+            };
+        }
+        int depth(ref Tree tree) {
+            return switch by tree {
+                Tree::Leaf _ => 0,
+                Tree::Branch (Tree::Leaf a, Tree::Leaf b) => 1,
+                Tree::Branch (left, right) => {
+                    int l = depth(ref left);
+                    int r = depth(ref right);
+                    if l > r { l + 1; } else { r + 1; };
+                }
+            };
+        }
+        int kind(ref Token token) {
+            return switch by token {
+                Token::Number 0 => 10,
+                Token::Number n => n,
+                Token::Symbol '+' => 20,
+                Token::Symbol other => 21,
+                Token::Word "if" => 30,
+                Token::Word word => (ref word).len(),
+            };
+        }
+        int? half(copy int n) { if n % 2 == 1 { return none; } return n / 2; }
+        Shape! build(copy int n) { if n < 0 { return Error::InvalidArgument; } if n == 0 { return Shape::Empty; } return Shape::Circle(copy n); }
+        int outcome(copy int n) {
+            return switch by build(copy n) {
+                ok Shape::Circle r => r,
+                ok Shape::Empty => 0,
+                ok other => -5,
+                error Error::InvalidArgument => -1,
+                error why => -2,
+            };
+        }
+int main() {
+
+        show(describe(Maybe::Just(Shape::Circle(0)))); show(describe(Maybe::Just(Shape::Circle(4))));
+        show(describe(Maybe::Just(Shape::Rect(new Vec2(3, 5))))); show(describe(Maybe::Just(Shape::Empty))); show(describe(Maybe::Nothing));
+        Tree small = Tree::Branch(heap Tree::Leaf(1), heap Tree::Leaf(2));
+        Tree big = Tree::Branch(heap Tree::Branch(heap Tree::Leaf(1), heap Tree::Leaf(2)), heap Tree::Leaf(3));
+        show(depth(Tree::Leaf(9))); show(depth(ref small)); show(depth(ref big));
+        show(kind(Token::Number(0))); show(kind(Token::Number(7))); show(kind(Token::Symbol('+'))); show(kind(Token::Symbol('-')));
+        show(kind(Token::Word("if"))); show(kind(Token::Word("while")));
+        show(switch by half(8) { some 4 => 100, some other => other, none => -1, });
+        show(switch by half(6) { some 4 => 100, some other => other, none => -1, });
+        show(switch by half(7) { some 4 => 100, some other => other, none => -1, });
+        show(outcome(5)); show(outcome(0)); show(outcome(-3));
+        int n = 42;
+        show(switch by n { 0 => 0, 1 => 1, rest => rest * 2, });
+return 0;
+}
+
+import std::io; import std::list; import std::string;

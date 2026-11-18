@@ -1,0 +1,1 @@
+import std::string; type P { int x; } int main() { P p = new P(1); String s = format "{p}"; return 0; }

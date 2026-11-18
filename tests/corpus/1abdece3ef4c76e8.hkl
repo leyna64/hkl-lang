@@ -1,0 +1,2 @@
+void f() { int32[3] small = [1, 2, 3]; float[2] halves = [0.5, 1]; }
+import std::io; import std::list; import std::string;

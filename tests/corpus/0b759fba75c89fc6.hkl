@@ -1,0 +1,2 @@
+int f(ref List<int> xs) { mut int sum = 0; for (int x in ref xs) { sum += x; } return sum + xs[0]; }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,6 @@
+import std::io; import std::string;
+        int main(copy str[] args) {
+            for (str arg in ref args[1..(ref args).len()]) { println(ref arg); }
+            return (ref args).len();
+        }
+import std::list;

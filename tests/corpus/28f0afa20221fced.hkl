@@ -1,0 +1,19 @@
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        show(7 / 2); show(7 % 3); show(1 << 10); show(-5 + 2 * 3);
+        show((0xFF & 0x0F) | 0x30); show(6 ^ 3);
+        int32 small = 40000; int big = copy small; show(big * big);
+        float half = 0.5; show((half * 10.0) as int);
+        char letter = 'a'; show(letter as int);
+        mut int total = 0;
+        for (int i in 0..5) { if i == 2 { continue; } if i == 4 { break; } total += i; }
+        show(copy total);
+        int picked = if total > 3 { 100; } else { 200; };
+        show(copy picked);
+        bool both = total > 0 && picked == 100; bool either = total > 100 || picked == 100;
+        show(both as int); show(either as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

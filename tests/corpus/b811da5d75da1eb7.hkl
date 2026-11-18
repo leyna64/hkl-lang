@@ -1,0 +1,41 @@
+import std::map;
+
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        void held() {
+            mut Map<int, Res> owned = new Map<int, Res>();
+            (borrow owned).insert(1, new Res(1)); (borrow owned).insert(2, new Res(2));
+            (borrow owned).insert(1, new Res(3));
+            show(copy owned[1].id);
+        }
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        mut Map<int, int> squares = new Map<int, int>();
+        show((ref squares).is_empty() as int); show((ref squares).contains(3) as int);
+        for (int i in 0..100) { (borrow squares).insert(copy i, i * i); }
+        show((ref squares).len()); show(copy squares[7]); show(copy squares[99]);
+        show((ref squares).contains(50) as int); show((ref squares).contains(100) as int);
+        (borrow squares).insert(7, -1);
+        show(copy squares[7]); show((ref squares).len());
+        squares[8] = 800; show(copy squares[8]);
+
+        mut Map<String, int> ages = new Map<String, int>();
+        (borrow ages).insert(new String("ada"), 36); (borrow ages).insert(new String("bob"), 41);
+        (borrow ages).insert(new String("ada"), 37);
+        String who = new String("ada");
+        show(copy ages[who]); show((ref ages).len());
+        show((ref ages).contains(new String("cy")) as int);
+        for (int i in 0..(ref ages).len()) { print((ref (ref ages).key_at(copy i)).as_str()); print("="); show(copy (ref ages).value_at(copy i)); }
+
+        mut Map<str, List<int>> groups = new Map<str, List<int>>();
+        (borrow groups).insert("even", new List<int>()); (borrow groups).insert("odd", new List<int>());
+        for (int i in 0..6) { if i % 2 == 0 { (borrow groups["even"]).push(copy i); } else { (borrow groups["odd"]).push(copy i); } }
+        show((ref groups["even"]).len()); show(copy groups["odd"][2]);
+        held(); show(1000);
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

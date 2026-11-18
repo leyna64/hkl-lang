@@ -1,0 +1,27 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Box<T> { T value; int id; }
+        extend<T> Box<T> with Drop { void drop(borrow self) { show(copy self.id); } }
+        Box<T> make<T>(move T value, copy int id) { return new Box<T>(move value, copy id); }
+        void boxes() { Box<int> a = new Box<int>(1, 10); Box<bool> b = make(true, 20); Box<Box<int>> c = make(make(5, 30), 40); }
+        interface Named {
+            str name(ref self);
+            void greet(ref self) { print("hello "); println((ref self).name()); }
+        }
+        type Cat { }
+        type Dog { }
+        extend Cat with Named { str name(ref self) { return "cat"; } }
+        extend Dog with Named {
+            str name(ref self) { return "dog"; }
+            void greet(ref self) { println("woof"); }
+        }
+        void welcome<T: Named>(ref T guest) { (ref guest).greet(); }
+int main() {
+
+        boxes();
+        Cat cat = new Cat(); Dog dog = new Dog();
+        (ref cat).greet(); (ref dog).greet();
+        welcome(ref cat); welcome(ref dog);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

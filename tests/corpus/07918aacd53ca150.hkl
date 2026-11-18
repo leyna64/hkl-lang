@@ -1,0 +1,2 @@
+const int8 a = 200; int main() { return 0; }
+import std::io; import std::list; import std::string;

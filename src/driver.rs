@@ -136,6 +136,15 @@ pub fn check_files(main: &Path) -> (SourceMap, Result<Checked, Vec<Diag>>) {
 /// Checks a program whose main file is given as text. It can import the standard
 /// library, and modules from the current directory.
 pub fn check_text(name: &str, text: &str) -> (SourceMap, Result<Checked, Vec<Diag>>) {
+    // `HKL_SAVE_PROGRAMS=dir` keeps a copy of every program that is checked this way.
+    // The tests of the compiler written in hkl get their programs from there.
+    if let Ok(dir) = std::env::var("HKL_SAVE_PROGRAMS") {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(Path::new(&dir).join(format!("{:016x}.hkl", hasher.finish())), text);
+    }
     load(name.to_string(), text.to_string(), PathBuf::from("."))
 }
 

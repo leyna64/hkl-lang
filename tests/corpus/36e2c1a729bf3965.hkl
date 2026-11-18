@@ -1,0 +1,2 @@
+type Box<T> { T value; } extend<T> Box<T> { copy T get(ref self) { return self.value; } } int main() { Box<String> b = new Box<String>(new String("x")); String s = (ref b).get(); return 0; }
+import std::io; import std::list; import std::string;

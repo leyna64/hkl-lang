@@ -1,0 +1,1 @@
+type T { int a; } extend T { int f(ref self) { for field in self { } return 0; } } int main() { return 0; }

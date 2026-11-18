@@ -1,0 +1,5 @@
+import std::string;
+int main() {
+    String s = format "abc {missing}";
+    return 0;
+}

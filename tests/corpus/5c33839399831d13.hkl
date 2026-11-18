@@ -1,0 +1,2 @@
+type Wrap { String text; } extend Wrap { str text(ref self) { return (ref self.text).as_str(); } ref String inner(ref self) { return self.text; } }
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+interface Named { str name(ref self); } type Cat { } extend Cat with Named auto;
+import std::io; import std::list; import std::string;

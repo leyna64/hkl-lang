@@ -1,0 +1,2 @@
+enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(copy int n) { return switch by n { a => 1, b => 2, }; }
+import std::io; import std::list; import std::string;

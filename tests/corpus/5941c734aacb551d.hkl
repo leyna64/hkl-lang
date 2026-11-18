@@ -1,0 +1,17 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        int sum(ref int[] values) { mut int total = 0; for (int v in ref values) { total += v; } return total; }
+int main() {
+
+        int[6] xs = [1, 2, 3, 4, 5, 6];
+        show(sum(xs[1..4])); show(sum(xs[0..0])); show(sum(xs[0..6]));
+        int[] middle = xs[2..5];
+        show((ref middle).len()); show(copy middle[0]); show(sum(middle[1..3]));
+        str text = "hello world";
+        println(text[0..5]); println(text[6..11]);
+        show(text[4] as int); show(text[6..11].len());
+        str word = text[6..11];
+        show((word == "world") as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

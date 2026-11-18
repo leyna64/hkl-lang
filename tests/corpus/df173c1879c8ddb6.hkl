@@ -1,0 +1,2 @@
+void f(ref int[] xs, ref int[4] ys) { int a = (ref xs).len(); int b = (ref ys).len(); }
+import std::io; import std::list; import std::string;

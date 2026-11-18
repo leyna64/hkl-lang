@@ -1,0 +1,16 @@
+import std::io; import std::map; import std::string;
+        int main() {
+            mut Map<int, String> names = new Map<int, String>();
+            (borrow names).insert(3, new String("three"));
+            (borrow names).insert(1, new String("one"));
+            (borrow names).insert(2, new String("two"));
+            (borrow names).remove(1);
+            mut int sum = 0;
+            for (Entry<int, String> entry in (ref names).entries()) {
+                println(ref format "{entry.key} is {entry.value}");
+                sum += entry.key;
+            }
+            print_int(copy sum); println("");
+            return 0;
+        }
+import std::list;

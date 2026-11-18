@@ -1,0 +1,2 @@
+void f() { String s = new String("a"); str view = (ref s).as_str(); String t = move s; println(ref view); }
+import std::io; import std::list; import std::string;

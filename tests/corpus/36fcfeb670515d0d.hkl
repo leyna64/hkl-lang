@@ -1,0 +1,2 @@
+str f() { String s = new String("a"); return (ref s).as_str(); }
+import std::io; import std::list; import std::string;

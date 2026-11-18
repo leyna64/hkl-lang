@@ -1,0 +1,57 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        const int width = 2;
+        const int height = width * 2 - 1;
+        const int cells = width * height;
+        const int8 small = -5;
+        const float half = 1 / 2.0;
+        const bool wide = width > 3;
+        const char mark = 'x';
+        const str greeting = "hi";
+        const int mask = 0xF0 | 0b1010;
+
+        type Grid = int[cells];
+        type Compare = function<bool(ref int, ref int)>;
+        type Pair<T> = (T, T);
+        type Maybe<T> = T?;
+        type Numbers = List<int>;
+        enum Shape { int Circle, Empty }
+        type Figure = Shape;
+
+        bool descending(ref int a, ref int b) { return a > b; }
+        int total(ref Grid grid) {
+            mut int sum = 0;
+            for (int cell in ref grid) { sum += cell; }
+            return sum;
+        }
+        Pair<int> swap(copy Pair<int> pair) { return (pair.1, pair.0); }
+        Maybe<int> first_over(ref Numbers numbers, copy int limit) {
+            for (int n in ref numbers) { if n > limit { return n; } }
+            return none;
+        }
+        int size(ref Figure figure) {
+            return switch by figure { Figure::Circle r => r, Figure::Empty => 0, };
+        }
+int main() {
+
+        show(copy width); show(height); show(cells); show(small as int); show((half * 10.0) as int);
+        show(wide as int); show(mark as int); show((ref greeting).len()); show(mask);
+        mut Grid grid = [0, 0, 0, 0, 0, 0];
+        show((ref grid).len());
+        for (int i in 0..cells) { grid[i] = copy i; }
+        show(total(ref grid));
+        int[width] row = [1, 2];
+        show(copy row[width - 1]);
+
+        mut Numbers numbers = new Numbers();
+        for (int i in 0..5) { (borrow numbers).push(i * 3); }
+        Compare order = descending;
+        (borrow numbers).sort_by(copy order);
+        show(copy numbers[0]);
+        Pair<int> swapped = swap((1, 2));
+        show(copy swapped.0);
+        show(switch by first_over(ref numbers, 7) { some n => n, none => -1, });
+        show(size(Figure::Circle(9))); show(size(Shape::Empty));
+return 0;
+}
+
+import std::io; import std::list; import std::string;

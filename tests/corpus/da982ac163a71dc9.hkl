@@ -1,0 +1,16 @@
+
+type Res { int id; }
+extend Res with Drop { void drop(borrow self) { } }
+type Point { int x; int y; }
+void take(move Res r) { }
+void look(ref Res r) { }
+void change(borrow Res r) { r.id += 1; }
+void both(borrow Res a, ref Res b) { }
+void two(ref Res a, ref Res b) { }
+void swap_ids(borrow Res a, borrow Res b) { }
+int id_of(ref Res r) { return r.id; }
+ type Pair { Res a; Res b; int n; } type Team { List<Res> members; Res lead; }
+        extend Team {
+            void rename(borrow self) { ref Res lead = ref self.lead; (borrow self.members).push(new Res(id_of(ref lead))); look(ref lead); }
+        } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); borrow Res x = borrow q.a; Pair moved = move q; change(borrow x); }
+import std::io; import std::list; import std::string;

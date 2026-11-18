@@ -1,0 +1,2 @@
+enum K { String Name, None } ref String f() { K k = K::Name(new String("x")); switch by k { K::Name t => { return t; } K::None => {} } return f(); }
+import std::io; import std::list; import std::string;

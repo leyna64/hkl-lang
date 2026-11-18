@@ -1,0 +1,36 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Pair<A, B> { A first; B second; }
+        extend<A, B> Pair<A, B> {
+            copy B get_second(ref self) { return self.second; }
+            Pair<B, A> swap(ref self) { return new Pair<B, A>(copy self.second, copy self.first); }
+            Pair<A, C> with_second<C>(ref self, copy C other) { return new Pair<A, C>(copy self.first, copy other); }
+        }
+        enum Maybe<T> { T Just, Nothing }
+        extend<T> Maybe<T> {
+            T or_else(ref self, copy T fallback) {
+                return switch by self { Maybe::Just value => copy value, Maybe::Nothing => fallback, };
+            }
+            bool is_just(ref self) { return switch by self { Maybe::Just => true, Maybe::Nothing => false, }; }
+        }
+        T first_of<T, U>(ref Pair<T, U> pair) { return copy pair.first; }
+        Maybe<T> wrap<T>(copy T value, copy bool keep) { if keep { return Maybe::Just(copy value); } return Maybe::Nothing; }
+int main() {
+
+        Pair<int, bool> p = new Pair<int, bool>(7, true);
+        Pair<bool, int> q = (ref p).swap();
+        show(first_of(ref p)); show(copy q.second); show((ref p).get_second() as int);
+        Pair<int, char> r = (ref p).with_second('x');
+        show(r.second as int);
+        Maybe<int> five = Maybe::Just(5);
+        Maybe<int> nothing = Maybe::Nothing;
+        show((ref five).or_else(1)); show((ref nothing).or_else(1));
+        show((ref five).is_just() as int); show((ref nothing).is_just() as int);
+        Maybe<float> half = wrap(0.5, true);
+        show(((ref half).or_else(0.0) * 10.0) as int);
+        Maybe<Pair<int, int>> nested = Maybe::Just(new Pair<int, int>(3, 4));
+        Pair<int, int> inner = (ref nested).or_else(new Pair<int, int>(0, 0));
+        show(inner.first * inner.second);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

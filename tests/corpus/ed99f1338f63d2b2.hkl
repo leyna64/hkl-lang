@@ -1,0 +1,2 @@
+const int negative = -2; int main() { int[negative] xs; return 0; }
+import std::io; import std::list; import std::string;

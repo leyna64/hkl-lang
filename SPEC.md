@@ -1021,7 +1021,9 @@ The built-in declarations and the standard library are described under "Modules 
    lexer, the syntax tree and the parser, and reading the files of a program and
    linking them into one module (`hklc linked file.hkl`), and name resolution
    (`hklc resolved file.hkl`), and putting constants, aliases, `format` and `auto` in
-   (`hklc expanded file.hkl`). Next: the type checker.
+   (`hklc expanded file.hkl`), and the type checker (`hklc typed file.hkl`). Next: the
+   borrow checker, then code generation. `tests/corpus` holds every program the
+   tests of the Rust compiler check; both compilers must agree on all of them.
    The compiler written in hkl reads the standard library from the directory that
    `HKL_STD` names, or from `std`. It does not change a tree in place: a stage that
    changes names writes the tree anew.

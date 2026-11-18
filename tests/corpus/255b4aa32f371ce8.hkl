@@ -1,0 +1,7 @@
+
+int main() {
+int a = 5; print_int(-a); int8 b = -127; print_int((-b) as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

@@ -781,3 +781,137 @@ int main() { return 0; }
         assert!(said.starts_with("module"), "{name} does not get to this stage:\n{said}");
     }
 }
+
+/// Every program the tests of the compiler written in Rust check, as collected in
+/// `tests/corpus`. To collect them anew, remove the directory and run all tests with
+/// `HKL_SAVE_PROGRAMS` set to its path.
+fn corpus() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    hkl_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus"), &mut files);
+    files.sort();
+    assert!(files.len() > 400, "found only {} programs in tests/corpus", files.len());
+    files
+}
+
+#[test]
+fn every_stage_agrees_on_the_corpus() {
+    for file in corpus() {
+        for command in ["tree", "linked"] {
+            agree(command, &file);
+        }
+        for command in ["resolved", "expanded", "typed"] {
+            agree_or_silent(command, &file);
+        }
+    }
+}
+
+#[test]
+fn the_type_checkers_agree_on_every_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler"] {
+        hkl_files(&root.join(dir), &mut files);
+    }
+    for file in &files {
+        agree("typed", file);
+    }
+}
+
+#[test]
+fn the_type_checkers_agree_on_hard_cases() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "rare_messages",
+            &[(
+                "main.hkl",
+                "import std::list;
+import std::string;
+type P { int x; int y; }
+extend P { int get(ref self) { return self.x; } void set(borrow self, copy int v) { self.x = copy v; } }
+extern \"C\" { int printf(copy ptr<uint8> text, ...); }
+extend int with Drop auto;
+void f(borrow P p, ref P r) {
+    (int, int) pair = (1, 2);
+    int a = copy pair.5;
+    int b = copy p.x.0;
+    int c = ~1.5;
+    int d = copy pair.z;
+    str s = \"abc\";
+    uint8 e = copy s[true];
+    unsafe { printf(str_start(\"x\"), copy s, copy pair, 1, 2.5, true, 'c'); }
+    1 + 2 = 3;
+    -a = 4;
+    (move p).get();
+    (copy r).set(1);
+    borrow P q = ref r;
+    (ref r).set(2);
+    (borrow p).nothing();
+}
+int main() { return 0; }
+",
+            )],
+        ),
+        (
+            "private_parts",
+            &[
+                ("main.hkl", "import a;\nint main() { T t = T::open(); T u = T::make(); T v = new T(1); U w = new U(2); int n = t.x + w.y; return (ref t).hidden() + (ref t).shown(); }"),
+                ("a.hkl", "public type T { int x; }\npublic type U { public int y; }\nextend T { T make() { return T { x = 1; }; } int hidden(ref self) { return self.x; } public int shown(ref self) { return (ref self).hidden(); } public T open() { return T::make(); } }"),
+            ],
+        ),
+        (
+            "switch_names",
+            &[(
+                "main.hkl",
+                "import std::list;
+import std::string;
+enum Kind { String Name, (int, List<String>) Call, heap<Kind>? Maybe, None }
+enum Whole { String Text, Nothing }
+extend Whole with Drop { void drop(borrow self) { } }
+String make() { return new String(\"x\"); }
+Kind!String build() { return Kind::None; }
+void take(move String s) { }
+void look(ref String s) { }
+ref String first(ref Kind k, ref String other) {
+    switch by k { Kind::Name text => { return text; } Kind::Call (n, args) => { return args[0]; } default => {} }
+    return other;
+}
+void change(borrow Kind k) {
+    switch by borrow k {
+        Kind::Name text => { text = make(); (borrow text).push_str(\"!\"); }
+        Kind::Call (n, args) => { n = n + 1; (borrow args).push(make()); }
+        Kind::Maybe some inner => { change(borrow inner); }
+        default => {}
+    }
+}
+void own(move Kind k, move Whole w) {
+    switch by move k {
+        Kind::Name text => { take(move text); }
+        Kind::Call (n, args) => { List<String> mine = move args; }
+        Kind::Maybe some inner => { own(Kind::None, Whole::Nothing); }
+        Kind::Maybe none => {}
+        Kind::None => {}
+    }
+    switch by build() { ok made => { own(move made, Whole::Nothing); } error why => { take(move why); } }
+    switch by move w { Whole::Text t => { look(ref t); } Whole::Nothing => {} }
+    switch by Whole::Text(make()) { Whole::Text t => { look(ref t); } Whole::Nothing => {} }
+    String kept = switch by build() { ok made => make(), error why => why, };
+}
+void wrong(move Kind k) {
+    switch by k { Kind::Name text => { text = make(); take(move text); } default => {} }
+    switch by ref k { Kind::Name text => { take(copy text); } default => {} }
+}
+int main() { return 0; }
+",
+            )],
+        ),
+    ];
+    for (name, files) in cases {
+        let dir = program_files(name, files);
+        for (path, _) in files.iter() {
+            agree_or_silent("typed", &dir.join(path));
+        }
+        // The first file must really get as far as the type checker.
+        let said = said(Path::new(env!("CARGO_BIN_EXE_hklc")), "typed", &dir.join(files[0].0));
+        assert!(said.lines().any(|line| line.starts_with("type ")), "{name} does not get to the type checker:\n{said}");
+    }
+}

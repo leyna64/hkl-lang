@@ -1,0 +1,2 @@
+int main() { println("start"); int big = 4611686018427387904; int twice = big * 4; println("end"); return 0; }
+import std::io; import std::list; import std::string;

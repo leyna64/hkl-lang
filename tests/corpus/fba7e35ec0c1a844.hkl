@@ -1,0 +1,28 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Node { int value; heap<Node>? next; }
+        extend Node {
+            int sum(ref self) {
+                return switch by self.next { some rest => self.value + (ref rest).sum(), none => self.value, };
+            }
+        }
+        enum Tree { int Leaf, (heap<Tree>, heap<Tree>) Branch }
+        int total(ref Tree tree) {
+            return switch by tree { Tree::Leaf n => n, Tree::Branch (left, right) => total(ref left) + total(ref right), };
+        }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        void boxed() { heap<Res> one = heap new Res(1); heap<Res> two = heap new Res(2); show(copy one.id); heap<Res> moved = move one; }
+int main() {
+
+        Node list = new Node(1, heap new Node(2, heap new Node(3, none)));
+        show((ref list).sum());
+        Tree tree = Tree::Branch(heap Tree::Leaf(4), heap Tree::Branch(heap Tree::Leaf(5), heap Tree::Leaf(6)));
+        show(total(ref tree));
+        mut heap<int> counter = heap 41;
+        *counter += 1;
+        show(*counter);
+        boxed();
+return 0;
+}
+
+import std::io; import std::list; import std::string;

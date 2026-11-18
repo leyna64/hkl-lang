@@ -1,0 +1,26 @@
+import std::text;
+
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        show(starts_with("hello world", "hello") as int); show(starts_with("hello", "world") as int); show(starts_with("hi", "hello") as int);
+        show(ends_with("hello world", "world") as int); show(ends_with("hello", "hell") as int);
+        show(switch by find("hello world", "o w") { some at => at, none => -1, });
+        show(switch by find("hello", "xyz") { some at => at, none => -1, });
+        show(contains("hello", "ell") as int); show(contains("hello", "elx") as int);
+        print("["); print(trim("  padded \t\n")); println("]");
+        print("["); print(trim("   ")); println("]");
+        List<str> parts = split("a,bb,,ccc", 44);
+        show((ref parts).len());
+        for (str part in ref parts) { print("<"); print(ref part); println(">"); }
+        String joined = join(ref parts, " | ");
+        println((ref joined).as_str());
+        String both = concat("left", "right"); println((ref both).as_str());
+        String owned = "view".to_string(); println((ref owned).as_str());
+        show(is_digit(55) as int); show(is_letter(55) as int); show(is_letter(104) as int); show(is_space(32) as int);
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

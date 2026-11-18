@@ -1,0 +1,28 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Vec2 { int x; int y; }
+        enum Shape { int Circle, Vec2 Rect, Empty }
+        type Tagged { int id; str label; }
+        extend Tagged with Equal { bool equal(ref self, ref Tagged other) { return self.id == other.id; } }
+int main() {
+
+        Vec2 a = new Vec2(1, 2); Vec2 b = new Vec2(1, 2); Vec2 c = new Vec2(1, 3);
+        show((a == b) as int); show((a == c) as int); show((a != c) as int);
+        Shape s = Shape::Rect(new Vec2(1, 2));
+        show((s == Shape::Rect(copy a)) as int); show((s == Shape::Circle(1)) as int); show((Shape::Empty == Shape::Empty) as int);
+        // `Tagged` decides for itself: only the id counts.
+        show((new Tagged(1, "one") == new Tagged(1, "uno")) as int);
+        int[3] xs = [1, 2, 3]; int[3] ys = [1, 2, 3]; int[3] zs = [1, 2, 4];
+        show((xs == ys) as int); show((xs == zs) as int);
+        String hello = new String("hello"); String same = new String("hello"); String other = new String("world");
+        show((hello == same) as int); show((hello == other) as int);
+        mut List<int> first = new List<int>(); mut List<int> second = new List<int>();
+        (borrow first).push(1); (borrow second).push(1);
+        show((first == second) as int);
+        (borrow second).push(2);
+        show((first == second) as int);
+        int? some = 3; int? nothing = none;
+        show((some == nothing) as int); show((some == 3) as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

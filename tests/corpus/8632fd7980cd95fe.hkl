@@ -1,0 +1,2 @@
+String f(ref str a, ref str b) { mut String out = new String(a[0..1]); (borrow out).push_str(ref b); return out; }
+import std::io; import std::list; import std::string;

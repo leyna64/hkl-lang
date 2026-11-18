@@ -1,0 +1,2 @@
+void f() { mut String s = new String("a"); str view = (ref s).as_str(); println(ref view); (borrow s).push_str("b"); }
+import std::io; import std::list; import std::string;

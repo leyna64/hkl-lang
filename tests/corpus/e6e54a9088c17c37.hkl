@@ -1,0 +1,2 @@
+int f() { mut function<int()> last = function int() { return 0; }; for (int i in 0..3) { last = function int() with (copy i) { return i; }; } return last(); }
+import std::io; import std::list; import std::string;

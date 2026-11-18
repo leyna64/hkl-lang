@@ -1,0 +1,13 @@
+import std::io; int main() {
+        mut int count = 0;
+        while true {
+            switch by read_line() {
+                some line => { count += 1; print_int(copy count); print(": "); println((ref line).as_str()); }
+                none => { break; }
+            }
+        }
+        eprintln("done");
+        return 0;
+    }
+import std::list;
+import std::string;

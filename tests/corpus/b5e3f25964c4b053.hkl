@@ -1,0 +1,2 @@
+T f<T>(ref T a, ref T b) { return a + b; }
+import std::io; import std::list; import std::string;

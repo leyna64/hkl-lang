@@ -15,6 +15,7 @@ const USAGE: &str = "usage:
   hklc linked <file.hkl>            print the tree of a program with all its modules put together
   hklc resolved <file.hkl>          print what name resolution says about a program
   hklc expanded <file.hkl>          print the tree with constants, aliases, `format` and `auto` put in
+  hklc typed <file.hkl>             print what the type checker says about a program
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -323,6 +324,65 @@ fn main() -> ExitCode {
                         out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
                     }
                 }
+            }
+            print!("{out}");
+            true
+        }
+        ("typed", []) => {
+            let (_, result) = driver::link_files(Path::new(file));
+            let mut out = String::new();
+            let say = |diags: &[hklc::diag::Diag]| {
+                let mut text = String::new();
+                for diag in diags.iter().filter(|d| !d.is_warning) {
+                    text.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                }
+                text
+            };
+            match result {
+                Ok(mut module) => {
+                    let (diags, modes) = hklc::resolve::resolve_modes(&module);
+                    let mut wrong = say(&diags);
+                    if wrong.is_empty() {
+                        wrong = say(&hklc::expand::expand(&mut module));
+                    }
+                    if !wrong.is_empty() {
+                        out.push_str(&wrong);
+                    } else {
+                        let (mut diags, info) = hklc::typeck::check_types(&module, &modes);
+                        hklc::expand::relocate(&module, &mut diags);
+                        diags.sort_by_key(|d| d.span.start);
+                        out.push_str(&say(&diags));
+                        let mut lines: Vec<(u32, u32, u8, String)> = Vec::new();
+                        for (span, ty) in &info.types {
+                            lines.push((span.start, span.end, 0, format!("type {}..{} {ty}", span.start, span.end)));
+                        }
+                        for (span, map) in &info.call_maps {
+                            let mut bound: Vec<String> = map.iter().map(|(name, ty)| format!("{name}={ty}")).collect();
+                            bound.sort();
+                            lines.push((span.start, span.end, 1, format!("call {}..{} {}", span.start, span.end, bound.join(" "))));
+                        }
+                        for span in &info.copy_moves {
+                            lines.push((span.start, span.end, 2, format!("copy {}..{}", span.start, span.end)));
+                        }
+                        for span in &info.iterations {
+                            lines.push((span.start, span.end, 3, format!("iter {}..{}", span.start, span.end)));
+                        }
+                        for (span, naming) in &info.switches {
+                            let how = match naming {
+                                hklc::typeck::Naming::View => "view",
+                                hklc::typeck::Naming::Change => "change",
+                                hklc::typeck::Naming::Own => "own",
+                            };
+                            lines.push((span.start, span.end, 4, format!("switch {}..{} {how}", span.start, span.end)));
+                        }
+                        lines.sort();
+                        for (_, _, _, line) in lines {
+                            out.push_str(&line);
+                            out.push('\n');
+                        }
+                    }
+                }
+                Err(diags) => out.push_str(&say(&diags)),
             }
             print!("{out}");
             true

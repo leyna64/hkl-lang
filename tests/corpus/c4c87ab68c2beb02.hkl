@@ -1,0 +1,53 @@
+import std::io; import std::string; import std::list;
+        type Countdown { int left; }
+        extend Countdown {
+            public int? next(borrow self) {
+                if self.left == 0 { return none; }
+                self.left -= 1;
+                return self.left + 1;
+            }
+        }
+        type Words { String text; int at; }
+        extend Words {
+            public String? next(borrow self) {
+                str all = (ref self.text).as_str();
+                int size = (ref all).len();
+                while self.at < size && (ref all).byte(copy self.at) == 32 { self.at += 1; }
+                if self.at >= size { return none; }
+                int start = copy self.at;
+                while self.at < size && (ref all).byte(copy self.at) != 32 { self.at += 1; }
+                return new String(ref all[start..self.at]);
+            }
+        }
+        type Evens<T> { List<T> items; int at; }
+        extend<T> Evens<T> {
+            public T? next(borrow self) {
+                if self.at >= (ref self.items).len() { return none; }
+                self.at += 2;
+                return copy self.items[self.at - 2];
+            }
+        }
+        int main() {
+            mut Countdown c = new Countdown(3);
+            for (int n in borrow c) { print_int(copy n); print(" "); }
+            println("");
+            // The loop is over, so the countdown can be used again; it is used up.
+            for (int n in borrow c) { print_int(copy n); }
+            mut List<String> kept = new List<String>();
+            for (String word in new Words(new String("  the quick  brown fox "), 0)) {
+                if (ref word).len() == 3 { (borrow kept).push(move word); } else { println(ref word); }
+            }
+            println(ref format "{(ref kept).len()} kept, first {kept[0]}");
+            mut Words more = new Words(new String("a b c d"), 0);
+            for (String word in borrow more) {
+                if (ref word).as_str() == "b" { continue; }
+                if (ref word).as_str() == "d" { break; }
+                print(ref word);
+            }
+            println("");
+            mut List<int> numbers = new List<int>();
+            for (int i in 0..5) { (borrow numbers).push(i * 10); }
+            for (int n in new Evens<int>(move numbers, 0)) { print_int(copy n); print(" "); }
+            println("");
+            return 0;
+        }

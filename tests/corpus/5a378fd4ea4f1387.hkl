@@ -1,0 +1,2 @@
+int! main() { println("before"); int x = fail()?; println("after"); return 0; } int! fail() { return Error::NotFound; }
+import std::io; import std::list; import std::string;

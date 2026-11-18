@@ -1,0 +1,2 @@
+void keep<T: Deepcopy>(deep T value) { } void f() { String s = new String("a"); keep(deep s); }
+import std::io; import std::list; import std::string;

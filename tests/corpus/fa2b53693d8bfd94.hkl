@@ -1,0 +1,2 @@
+T dup<T>(ref T value) { return copy value; } T twice<T>(ref T value) { return dup(ref value); }  void f() { String s = new String("a"); String t = twice(ref s); }
+import std::io; import std::list; import std::string;

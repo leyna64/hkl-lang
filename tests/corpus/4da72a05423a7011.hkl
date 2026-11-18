@@ -1,0 +1,4 @@
+import std::map; int main() { mut Map<int, int> m = new Map<int, int>(); (borrow m).insert(1, 1); println("before"); int x = copy m[2]; println("after"); return 0; }
+import std::io;
+import std::list;
+import std::string;

@@ -1,0 +1,2 @@
+void f() { return 1; }
+import std::io; import std::list; import std::string;

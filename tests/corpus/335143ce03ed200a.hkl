@@ -1,0 +1,1 @@
+int main(copy int n) { return n; }

@@ -1,0 +1,2 @@
+enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void f(move E e) { switch by move e { E::Name n => { take(move n); } E::None => {} } switch by e { default => {} } }
+import std::io; import std::list; import std::string;

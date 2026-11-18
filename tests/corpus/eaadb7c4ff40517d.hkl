@@ -1,0 +1,2 @@
+function<int()> f(copy int n) { function<int()> g = function int() with (copy n) { return n; }; return g; }
+import std::io; import std::list; import std::string;

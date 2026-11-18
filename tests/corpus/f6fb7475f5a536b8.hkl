@@ -1,0 +1,2 @@
+type Node { int value; Node next; }
+import std::io; import std::list; import std::string;

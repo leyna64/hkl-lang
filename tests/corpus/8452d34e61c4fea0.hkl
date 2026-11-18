@@ -1,0 +1,2 @@
+ bool f<T: Ordered>(ref T a) { return (ref a).bigger(ref a); }
+import std::io; import std::list; import std::string;

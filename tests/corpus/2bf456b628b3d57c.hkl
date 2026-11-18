@@ -1,0 +1,2 @@
+T pick<T>(move T a, move T b, copy bool first) { if first { return a; } return b; } int main() { String s = pick(new String("a"), new String("b"), true); return pick(1, 2, false); }
+import std::io; import std::list; import std::string;

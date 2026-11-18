@@ -1,0 +1,2 @@
+int main() { unsafe { ptr<uint8> kept = hkl_mem_alloc(8); hkl_mem_free(copy kept); } println("done"); return 0; }
+import std::io; import std::list; import std::string;

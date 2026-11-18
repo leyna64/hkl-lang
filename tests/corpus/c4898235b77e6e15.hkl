@@ -1,0 +1,70 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        int apply(copy function<int(copy int)> f, copy int x) { return f(copy x); }
+        int twice(copy int x) { return x * 2; }
+        void each(ref List<int> items, copy function<void(copy int)> action) { for (int item in ref items) { action(copy item); } }
+        List<int> keep(ref List<int> items, copy function<bool(copy int)> wanted) {
+            mut List<int> out = new List<int>();
+            for (int item in ref items) { if wanted(copy item) { (borrow out).push(copy item); } }
+            return out;
+        }
+        type Counter { int count; }
+        extend Counter {
+            public void add_all(borrow self, ref List<int> items) {
+                each(ref items, function void(copy int x) with (borrow self) { self.count += x; });
+            }
+        }
+        T pick<T>(ref List<T> items, copy function<bool(ref T, ref T)> better) {
+            mut int best = 0;
+            for (int i in 0..(ref items).len()) { if better(ref items[i], ref items[best]) { best = copy i; } }
+            return copy items[best];
+        }
+        int largest_below<T>(ref List<int> items, copy int limit, copy T unused) {
+            return pick(ref items, function bool(ref int a, ref int b) with (copy limit) { return a < limit && (a > b || b >= limit); });
+        }
+int main() {
+
+        int n = 10;
+        function<int(copy int)> add_n = function int(copy int x) with (copy n) { return x + n; };
+        show(add_n(5)); show(apply(copy add_n, 1)); show(apply(twice, 4));
+        show(apply(function int(copy int x) { return x * x; }, 9));
+
+        mut int total = 0;
+        function<void(copy int)> add = function void(copy int x) with (borrow total) { total += x; };
+        add(3); add(4);
+        show(copy total);
+
+        mut List<int> numbers = new List<int>();
+        for (int i in 0..8) { (borrow numbers).push(copy i); }
+        mut int sum = 0;
+        each(ref numbers, function void(copy int x) with (borrow sum) { sum += x; });
+        show(copy sum);
+        int limit = 5;
+        List<int> small = keep(ref numbers, function bool(copy int x) with (copy limit) { return x < limit; });
+        show((ref small).len());
+        (borrow numbers).sort_by(function bool(ref int a, ref int b) { return a > b; });
+        show(copy numbers[0]);
+
+        mut Counter counter = new Counter(100);
+        (borrow counter).add_all(ref numbers);
+        show(copy counter.count);
+
+        // A closure that reads through a reference, and one that makes another.
+        String name = new String("hkl");
+        function<int()> length = function int() with (ref name) { return (ref name).len(); };
+        show(length());
+        function<int(copy int)> shifted = function int(copy int x) with (copy add_n) { return add_n(copy x) + 1; };
+        show(shifted(1));
+        show(largest_below(ref numbers, 6, true));
+
+        // One made in a loop sees the values of that round.
+        mut int acc = 0;
+        for (int i in 0..4) {
+            function<int()> scaled = function int() with (copy i, copy n) { return i * n; };
+            acc += scaled();
+        }
+        show(copy acc);
+        show((add_n == add_n) as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

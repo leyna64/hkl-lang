@@ -1,0 +1,36 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        int total(ref List<int> values) { mut int sum = 0; for (int v in ref values) { sum += v; } return sum; }
+        List<int> squares(copy int n) { mut List<int> out = new List<int>(); for (int i in 0..n) { (borrow out).push(i * i); } return out; }
+        void fill() {
+            mut List<Res> held = new List<Res>();
+            (borrow held).push(new Res(1)); (borrow held).push(new Res(2)); (borrow held).push(new Res(3));
+            show((ref held).len());
+            switch by (borrow held).pop() { some last => { show(copy last.id); } none => { show(0); } }
+            show(copy held[0].id);
+        }
+int main() {
+
+        mut List<int> xs = new List<int>();
+        show((ref xs).is_empty() as int);
+        for (int i in 0..10) { (borrow xs).push(i + 1); }
+        show((ref xs).len()); show(xs[0] + xs[9]); show(total(ref xs));
+        xs[4] = 500;
+        show(copy xs[4]);
+        switch by (borrow xs).pop() { some v => { show(copy v); } none => { show(-1); } }
+        show((ref xs).len());
+        List<int> sq = squares(5);
+        show(total(ref sq));
+        List<int> cloned = deep xs;
+        xs[0] = -7;
+        show(copy cloned[0]); show(copy xs[0]);
+        mut List<List<int>> nested = new List<List<int>>();
+        (borrow nested).push(squares(3)); (borrow nested).push(squares(4));
+        show(copy nested[1][3]);
+        fill();
+        show(1000);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

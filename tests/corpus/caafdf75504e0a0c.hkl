@@ -1,0 +1,2 @@
+const int8 a = 3; int main() { int8 b = a; bool c = a; return 0; }
+import std::io; import std::list; import std::string;

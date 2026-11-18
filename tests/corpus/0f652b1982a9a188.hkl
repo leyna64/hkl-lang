@@ -1,0 +1,23 @@
+import std::text;
+
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+        println((ref int_to_text(0)).as_str()); println((ref int_to_text(12345)).as_str()); println((ref int_to_text(-7)).as_str());
+        println((ref int_to_text(9223372036854775807)).as_str()); println((ref int_to_text(-9223372036854775807 - 1)).as_str());
+        println((ref float_to_text(2.5)).as_str());
+        int or_zero = switch by parse_int("42") { some n => n, none => 0, }; show(copy or_zero);
+        show(switch by parse_int("-17") { some n => n, none => 0, });
+        show(switch by parse_int("-9223372036854775808") { some n => (n + 1), none => 0, });
+        show(switch by parse_int("9223372036854775807") { some n => (n - 9223372036854775800), none => 0, });
+        show(switch by parse_int("9223372036854775808") { some n => 1, none => -1, });
+        show(switch by parse_int("12a") { some n => 1, none => -1, });
+        show(switch by parse_int("") { some n => 1, none => -1, });
+        show(switch by parse_int("-") { some n => 1, none => -1, });
+        mut String line = new String("n="); (borrow line).push_int(-250); println((ref line).as_str());
+return 0;
+}
+
+import std::io;
+import std::list;
+import std::string;

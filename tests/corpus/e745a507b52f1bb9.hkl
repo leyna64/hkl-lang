@@ -1,0 +1,23 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        String greeting(ref str name) { mut String out = new String("hello, "); (borrow out).push_str(ref name); (borrow out).push_str("!"); return out; }
+        type Person { String name; int age; }
+int main() {
+
+        show("abc".len()); show("".is_empty() as int); show("abc".byte(1) as int);
+        String hello = greeting("hkl");
+        println((ref hello).as_str());
+        show((ref hello).len());
+        show((ref hello).equals("hello, hkl!") as int); show((ref hello).equals("other") as int);
+        mut String copied = deep hello;
+        (borrow copied).push_str(" again");
+        println((ref copied).as_str()); println((ref hello).as_str());
+        Person person = new Person(new String("Ada"), 36);
+        print((ref person.name).as_str()); show(copy person.age);
+        mut List<String> words = new List<String>();
+        (borrow words).push(new String("one")); (borrow words).push(new String("two"));
+        for (String word in ref words) { println((ref word).as_str()); }
+        show((ref words).len());
+return 0;
+}
+
+import std::io; import std::list; import std::string;

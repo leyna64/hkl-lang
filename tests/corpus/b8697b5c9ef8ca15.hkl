@@ -1,0 +1,2 @@
+void f() { mut List<str> names = new List<str>(); { String s = new String("a"); (borrow names).push((ref s).as_str()); } }
+import std::io; import std::list; import std::string;

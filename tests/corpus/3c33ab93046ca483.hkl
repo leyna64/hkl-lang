@@ -1,0 +1,28 @@
+void show(copy int value) { print_int(copy value); println(""); }
+        int sum(ref int[] values) { mut int total = 0; for (int v in ref values) { total += v; } return total; }
+        int last(ref int[] values) { return values[(ref values).len() - 1]; }
+        int[3] triple(copy int n) { return [n, n * 2, n * 3]; }
+        type Grid { int[4] cells; }
+int main() {
+
+        mut int[5] xs = [1, 2, 3, 4, 5];
+        show(xs[0] + xs[4]); show((ref xs).len());
+        xs[2] = 30;
+        show(sum(ref xs)); show(last(ref xs));
+        int[5] copied = copy xs;
+        xs[0] = 100;
+        show(copy copied[0]); show(copy xs[0]);
+        int32[3] small = [7, 8, 9];
+        mut int total = 0;
+        for (int32 v in ref small) { total += v as int; }
+        show(copy total);
+        int[3] made = triple(4);
+        show(copy made[2]);
+        mut Grid grid = new Grid([0, 0, 0, 0]);
+        grid.cells[3] = 9;
+        show(grid.cells[3] + grid.cells[0]);
+        for (int i in 0..(ref made).len()) { show(copy made[i]); }
+return 0;
+}
+
+import std::io; import std::list; import std::string;

@@ -1,0 +1,2 @@
+int main() { println("start"); mut int32 a = 2147483647; a += 1; println("end"); return 0; }
+import std::io; import std::list; import std::string;

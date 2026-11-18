@@ -1,0 +1,14 @@
+
+type Vec2 { float32 x; float32 y; }
+enum Shape { float32 Circle, Vec2 Rect, Empty, (float32, float32) Ellipse }
+type Account { int balance; }
+extend Account {
+    void deposit(borrow self, copy int amount) { self.balance += amount; }
+    copy int get(ref self) { return self.balance; }
+    Account open() { return Account { balance = 0; }; }
+}
+type Buffer { ptr<uint8> data; }
+extend Buffer with Drop { void drop(borrow self) { } }
+int add(copy int a, copy int b) { return a + b; }
+ void f() { int n = 3; int x = copy n[0]; }
+import std::io; import std::list; import std::string;

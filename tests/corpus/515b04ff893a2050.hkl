@@ -1,0 +1,21 @@
+void show(copy int value) { print_int(copy value); println(""); } 
+type Money { int cents; }
+extend Money with Equal { bool equal(ref self, ref Money other) { return self.cents == other.cents; } }
+extend Money with Ordered { bool less(ref self, ref Money other) { return self.cents < other.cents; } }
+T max<T: Ordered>(copy T a, copy T b) { return if (ref a).less(ref b) { b; } else { a; }; }
+T max3<T: Ordered>(copy T a, copy T b, copy T c) { return max(max(copy a, copy b), copy c); }
+bool same<T: Equal>(ref T a, ref T b) { return (ref a).equal(ref b); }
+
+int main() {
+
+        show(max(3, 9)); show(max3(4, 8, 6)); show(max::<int>(-1, -2));
+        Money rich = max(new Money(500), new Money(200));
+        show(copy rich.cents);
+        Money richest = max3(new Money(1), new Money(3), new Money(2));
+        show(copy richest.cents);
+        show(same(ref rich, ref richest) as int); show(same(ref rich, ref rich) as int);
+        int32 small = max3(1, 2, 3) as int32; show(small as int);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

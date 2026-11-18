@@ -97,7 +97,7 @@ enum Found {
 const int is_global = -1;
 // A `const`. It is a value, not a place: it needs no passing mode.
 const int is_const = -2;
-const int is_unknown = -3;
+const int no_meaning = -3;
 
 type Resolver {
     Map<String, int> types;
@@ -493,7 +493,7 @@ void declare_value(borrow Resolver r, ref str name, copy int meaning, copy Span 
 int value_of(ref Resolver r, ref str name) {
     String key = new String(ref name);
     if !(ref r.values).contains(ref key) {
-        return is_unknown;
+        return no_meaning;
     }
     int meaning = (ref r.values).at(ref key);
     return meaning;
@@ -1594,7 +1594,7 @@ void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
         if (ref name).equals("self") {
             has_self = true;
         } else if !is_local(ref r, ref name) {
-            if value_of(ref r, ref name) != is_unknown {
+            if value_of(ref r, ref name) != no_meaning {
                 fail(borrow r, ref format "`{name}` is not a local variable: the closure can use it without capturing it", copy capture.span);
             } else {
                 fail(borrow r, ref format "cannot find `{name}`", copy capture.span);
@@ -1740,7 +1740,7 @@ int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span
             }
             return meaning;
         }
-        if meaning == is_unknown {
+        if meaning == no_meaning {
             if has_name(ref r.outer_locals, ref first) {
                 fail(borrow r, ref format "`{first}` belongs to the function around this closure: capture it, as in `with (copy {first})` or `with (ref {first})`", copy span);
             } else {
