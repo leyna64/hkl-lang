@@ -4,12 +4,14 @@ use std::process::{Command, ExitCode};
 use hklc::diag::Diag;
 use hklc::codegen::Options;
 use hklc::driver::{self, SourceMap};
+use hklc::dump::hex_bytes;
 use hklc::token::{FormatPiece, Tok, Token};
 use hklc::{lexer, parser};
 
 const USAGE: &str = "usage:
   hklc lex <file.hkl>               print the tokens
   hklc tokens <file.hkl>            print the tokens, one per line, in a fixed form
+  hklc tree <file.hkl>              print the syntax tree of one file in a fixed form
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -151,14 +153,6 @@ const SHARED_LIBC: &[&str] = if cfg!(windows) {
     &[]
 };
 
-/// The bytes of a text as hex digits, or `-` for an empty text.
-fn hex_bytes(text: &str) -> String {
-    if text.is_empty() {
-        return "-".to_string();
-    }
-    text.bytes().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Writes one line per token: where it is, what kind it is, and its text or value. The
 /// compiler written in hkl prints the same, which is how the two are kept in step.
 fn dump_tokens(tokens: &[Token], src: &str, indent: &str, out: &mut String) {
@@ -263,6 +257,12 @@ fn main() -> ExitCode {
                 Err(diag) => out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg)),
             }
             print!("{out}");
+            true
+        }
+        ("tree", []) => {
+            let Some((source, _)) = read(file) else { return ExitCode::from(2) };
+            let (module, diags) = parser::parse_all_at(&source, 0);
+            print!("{}", hklc::dump::tree(&module, &diags));
             true
         }
         ("parse", []) => {

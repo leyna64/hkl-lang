@@ -4,6 +4,7 @@ pub mod ast;
 pub mod borrowck;
 pub mod codegen;
 pub mod diag;
+pub mod dump;
 pub mod driver;
 pub mod expand;
 pub mod lexer;

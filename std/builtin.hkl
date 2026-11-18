@@ -551,6 +551,11 @@ public bool on_windows() {
     return false;
 }
 
+// Whether the program is built for macOS.
+public bool on_macos() {
+    return false;
+}
+
 // ----- the runtime -----
 //
 // What every program needs while it runs. The compiler calls some of these by name:

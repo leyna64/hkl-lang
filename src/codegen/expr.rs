@@ -1198,6 +1198,7 @@ impl<'a> Gen<'a> {
                         return immediate(self.def(format!("{how} i64 {}, {}", ops[0], ops[1])), ret);
                     }
                     ("on_windows", 0) => return immediate(cfg!(windows).to_string(), Ty::Prim(PrimTy::Bool)),
+                    ("on_macos", 0) => return immediate(cfg!(target_os = "macos").to_string(), Ty::Prim(PrimTy::Bool)),
                     _ => {}
                 }
                 let _ = int;

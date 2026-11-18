@@ -198,7 +198,7 @@ impl Tok {
             Tok::Kw(k) => return format!("`{}`", k.as_str()),
             Tok::Prim(p) => return format!("`{}`", p.as_str()),
             Tok::Int(v) => return format!("`{v}`"),
-            Tok::Float(v) => return format!("`{v}`"),
+            Tok::Float(_) => return "a number".to_string(),
             Tok::Str(_) => return "a string".to_string(),
             Tok::FormatStr(_) => return "a text to format".to_string(),
             Tok::Char(_) => return "a character".to_string(),
