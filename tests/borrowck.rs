@@ -374,3 +374,35 @@ fn a_variable_used_as_a_value_is_handed_on() {
     );
     ok(&format!("{DECLS} Res f(move Res a) {{ return a; }} int g(ref Point p) {{ return p.x; }}"));
 }
+
+// ----- parts of a value -----
+
+#[test]
+fn borrows_are_kept_per_field() {
+    let decls = "type Pair { Res a; Res b; int n; } type Team { List<Res> members; Res lead; }
+        extend Team {
+            void rename(borrow self) { ref Res lead = ref self.lead; (borrow self.members).push(new Res(id_of(ref lead))); look(ref lead); }
+        }";
+    let bad = "extend Team { void broken(borrow self) { ref Res first = ref self.members[0]; (borrow self.members).push(new Res(1)); look(ref first); } }";
+    // Two fields of one value can be borrowed side by side.
+    ok(&format!("{DECLS} {decls} void f(move Pair p) {{ mut Pair q = move p; borrow Res x = borrow q.a; ref Res y = ref q.b; change(borrow x); look(ref y); q.n = 3; change(borrow x); }}"));
+    ok(&format!("{DECLS} {decls} void f() {{ mut Pair q = new Pair(new Res(1), new Res(2), 0); both(borrow q.a, ref q.b); swap_ids(borrow q.a, borrow q.b); }}"));
+    ok(&format!("{DECLS} {decls} void f() {{ mut (Res, Res) t = (new Res(1), new Res(2)); borrow Res x = borrow t.0; look(ref t.1); change(borrow x); }}"));
+    // The same field, or the whole value, is still in the way.
+    let errors_of = |code: &str| errors(&format!("{DECLS} {decls} void f() {{ mut Pair q = new Pair(new Res(1), new Res(2), 0); {code} }}"));
+    let found = errors_of("borrow Res x = borrow q.a; look(ref q.a); change(borrow x);");
+    assert!(found.iter().any(|e| e.contains("`q` cannot be used here: `x` has borrowed it for changing")), "{found:#?}");
+    let found = errors_of("borrow Res x = borrow q.a; Pair moved = move q; change(borrow x);");
+    assert!(found.iter().any(|e| e.contains("`q` cannot be moved: `x` still refers to it")), "{found:#?}");
+    let found = errors_of("ref Res x = ref q.a; q.a = new Res(5); look(ref x);");
+    assert!(found.iter().any(|e| e.contains("`q` cannot be changed here: `x` still refers to it")), "{found:#?}");
+    let found = errors_of("ref Res x = ref q.a; borrow Pair whole = borrow q; look(ref x); change(borrow whole.b);");
+    assert!(found.iter().any(|e| e.contains("`q` cannot be borrowed for changing: `x` still refers to it")), "{found:#?}");
+    let found = errors_of("swap_ids(borrow q.a, borrow q.a);");
+    assert!(found.iter().any(|e| e.contains("`q` is used twice in one call, and one of the uses changes it")), "{found:#?}");
+    // The fields of `self` count the same way; elements of one list do not.
+    ok(&format!("{DECLS} {decls}"));
+    let found = errors(&format!("{DECLS} {decls} {bad}"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("cannot be borrowed for changing: `first` still refers to it"), "{found:#?}");
+}

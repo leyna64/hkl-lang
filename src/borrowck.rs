@@ -44,6 +44,7 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
         globals: HashSet::new(),
         discard: false,
         loop_depths: Vec::new(),
+        parts: vec![Vec::new()],
     };
     for item in &module.items {
         match &item.kind {
@@ -86,6 +87,9 @@ struct Loan {
     on: usize,
     /// Whether the reference may change the variable (`borrow`) or only read it (`ref`).
     mutable: bool,
+    /// The part of the variable that is borrowed: an index into the list of paths.
+    /// 0 is the whole variable.
+    part: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -169,6 +173,9 @@ struct Checker<'a> {
     discard: bool,
     /// For every loop around the current point: how deep its body is nested.
     loop_depths: Vec<usize>,
+    /// The parts of variables that loans are on: each is the fields that lead to it.
+    /// The first one is empty and stands for a whole variable.
+    parts: Vec<Vec<String>>,
 }
 
 /// The names a pattern gives to parts of the value it matches.
@@ -381,6 +388,41 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The part of its variable that a place is: the fields that lead to it. An element
+    /// of an array or a list counts as the whole array or list.
+    fn part_of(&mut self, place: &Expr) -> u32 {
+        fn steps(place: &Expr, out: &mut Vec<String>) {
+            match &place.kind {
+                ExprKind::Field { recv, name } => {
+                    steps(recv, out);
+                    out.push(name.clone());
+                }
+                ExprKind::TupleField { recv, index } => {
+                    steps(recv, out);
+                    out.push(index.to_string());
+                }
+                ExprKind::Index { recv, .. } | ExprKind::Mode { expr: recv, .. } => steps(recv, out),
+                _ => {}
+            }
+        }
+        let mut path = Vec::new();
+        steps(place, &mut path);
+        match self.parts.iter().position(|known| *known == path) {
+            Some(index) => index as u32,
+            None => {
+                self.parts.push(path);
+                self.parts.len() as u32 - 1
+            }
+        }
+    }
+
+    /// Whether two parts of one variable have something in common: one is inside the
+    /// other, or they are the same.
+    fn overlap(&self, a: u32, b: u32) -> bool {
+        let (a, b) = (&self.parts[a as usize], &self.parts[b as usize]);
+        a.iter().zip(b).all(|(x, y)| x == y)
+    }
+
     /// Whether the loans a variable holds still matter at `pos`: it is in scope and
     /// will be used again.
     fn alive(&self, id: usize, pos: u32) -> bool {
@@ -391,14 +433,14 @@ impl<'a> Checker<'a> {
 
     /// Finds a variable that holds a loan on `on` which forbids the intended use.
     /// With `exclusive`, any loan is in the way; otherwise only a `borrow`.
-    fn blocker(&self, on: usize, exclusive: bool, pos: u32) -> Option<&str> {
+    fn blocker(&self, on: usize, part: u32, exclusive: bool, pos: u32) -> Option<&str> {
         self.vars.iter().enumerate().find_map(|(holder, var)| {
             // A reference handed in by the caller holds a loan on itself: that marks
             // where it comes from, and is not a borrow of the variable.
             if holder == on || !self.alive(holder, pos) {
                 return None;
             }
-            var.holds.iter().any(|l| l.on == on && (exclusive || l.mutable)).then_some(var.name.as_str())
+            var.holds.iter().any(|l| l.on == on && self.overlap(l.part, part) && (exclusive || l.mutable)).then_some(var.name.as_str())
         })
     }
 
@@ -415,10 +457,10 @@ impl<'a> Checker<'a> {
         self.vars[id].state = State::Set;
     }
 
-    /// Reads a variable and returns the loans its value carries.
-    fn read(&mut self, id: usize, span: Span) -> Vec<Loan> {
+    /// Reads a part of a variable and returns the loans its value carries.
+    fn read(&mut self, id: usize, part: u32, span: Span) -> Vec<Loan> {
         self.check_set(id, span);
-        if let Some(holder) = self.blocker(id, false, span.start) {
+        if let Some(holder) = self.blocker(id, part, false, span.start) {
             let msg = format!(
                 "`{}` cannot be used here: `{holder}` has borrowed it for changing and is still in use",
                 self.vars[id].name
@@ -524,7 +566,7 @@ impl<'a> Checker<'a> {
             let id = self.declare(name, State::Set, kind, Vec::new());
             if kind != Kind::Value {
                 self.vars[id].from_caller = true;
-                self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut }];
+                self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut, part: 0 }];
             }
         }
         self.discard = true;
@@ -693,12 +735,20 @@ impl<'a> Checker<'a> {
     fn origin(&mut self, place: &Expr, span: Span) -> Vec<Loan> {
         self.place_parts(place);
         let Some(id) = self.root(place) else { return Vec::new() };
-        let holds = self.read(id, span);
+        let part = self.part_of(place);
+        let holds = self.read(id, part, span);
         match self.vars[id].kind {
             // A reference to something reached through a reference points where that one does.
-            Kind::Shared | Kind::Mut => holds,
-            Kind::Value => vec![Loan { on: id, mutable: false }],
+            Kind::Shared | Kind::Mut => self.narrowed(holds, id, part),
+            Kind::Value => vec![Loan { on: id, mutable: false, part }],
         }
+    }
+
+    /// For a place reached through a reference: the loan that stands for what the
+    /// reference points at is narrowed to the part that is used, so that `self.a` and
+    /// `self.b` can be borrowed side by side.
+    fn narrowed(&self, loans: Vec<Loan>, id: usize, part: u32) -> Vec<Loan> {
+        loans.into_iter().map(|loan| if loan.on == id && loan.part == 0 { Loan { part, ..loan } } else { loan }).collect()
     }
 
     /// `mode place`: applies a passing mode and returns the loans the result carries.
@@ -721,51 +771,55 @@ impl<'a> Checker<'a> {
             let mut loans = self.expr(place);
             if matches!(mode, Mode::Ref | Mode::Borrow) && !self.is_view(place) {
                 let temp = self.temp_var();
-                loans.push(Loan { on: temp, mutable: mode == Mode::Borrow });
+                loans.push(Loan { on: temp, mutable: mode == Mode::Borrow, part: 0 });
             }
             return loans;
         };
         let name = self.vars[id].name.clone();
+        let part = self.part_of(place);
         match mode {
             Mode::Copy => {
-                let loans = self.read(id, span);
+                let loans = self.read(id, part, span);
                 self.carried(place, loans)
             }
             Mode::Deep => {
-                self.read(id, span);
+                self.read(id, part, span);
                 Vec::new()
             }
             Mode::Ref => {
-                let holds = self.read(id, span);
+                let holds = self.read(id, part, span);
                 match self.vars[id].kind {
                     Kind::Value => {
-                        let mut loans = vec![Loan { on: id, mutable: false }];
+                        let mut loans = vec![Loan { on: id, mutable: false, part }];
                         loans.extend(holds);
                         loans
                     }
                     // A `ref` made from a `borrow` only reads.
-                    _ => holds.into_iter().map(|loan| Loan { mutable: false, ..loan }).collect(),
+                    _ => self.narrowed(holds, id, part).into_iter().map(|loan| Loan { mutable: false, ..loan }).collect(),
                 }
             }
             Mode::Borrow => {
                 self.check_set(id, span);
-                if let Some(holder) = self.blocker(id, true, span.start) {
+                if let Some(holder) = self.blocker(id, part, true, span.start) {
                     let msg = format!("`{name}` cannot be borrowed for changing: `{holder}` still refers to it");
                     self.err(msg, span);
                 }
                 match self.vars[id].kind {
                     Kind::Value => {
-                        let mut loans = vec![Loan { on: id, mutable: true }];
+                        let mut loans = vec![Loan { on: id, mutable: true, part }];
                         loans.extend(self.vars[id].holds.clone());
                         loans
                     }
-                    _ => self.vars[id].holds.clone(),
+                    _ => {
+                        let holds = self.vars[id].holds.clone();
+                        self.narrowed(holds, id, part)
+                    }
                 }
             }
             Mode::Move => {
                 // Moving a value that can be copied is a copy: nothing is taken away.
                 let copies = self.info.copy_moves.contains(&span);
-                let holds = self.read(id, span);
+                let holds = self.read(id, part, span);
                 let holds = self.carried(place, holds);
                 if !is_whole_variable(place) {
                     if !copies {
@@ -785,7 +839,7 @@ impl<'a> Checker<'a> {
                     }
                     return holds;
                 }
-                if let Some(holder) = self.blocker(id, true, span.start) {
+                if let Some(holder) = self.blocker(id, 0, true, span.start) {
                     let msg = format!("`{name}` cannot be moved: `{holder}` still refers to it");
                     self.err(msg, span);
                 }
@@ -837,7 +891,8 @@ impl<'a> Checker<'a> {
                 self.place_parts(expr);
                 match self.root(expr) {
                     Some(id) => {
-                        let loans = self.read(id, expr.span);
+                        let part = self.part_of(expr);
+                        let loans = self.read(id, part, expr.span);
                         self.carried(expr, loans)
                     }
                     None => Vec::new(),
@@ -852,7 +907,8 @@ impl<'a> Checker<'a> {
                 self.place_parts(expr);
                 match self.root(expr) {
                     Some(id) => {
-                        let loans = self.read(id, expr.span);
+                        let part = self.part_of(expr);
+                        let loans = self.read(id, part, expr.span);
                         self.carried(expr, loans)
                     }
                     None => Vec::new(),
@@ -874,7 +930,7 @@ impl<'a> Checker<'a> {
                 let mut loans = self.call(false, &captures, expr);
                 if !captures.is_empty() {
                     let env = self.env_var();
-                    loans.push(Loan { on: env, mutable: false });
+                    loans.push(Loan { on: env, mutable: false, part: 0 });
                 }
                 self.closure_body(closure);
                 loans
@@ -1048,7 +1104,7 @@ impl<'a> Checker<'a> {
         };
         let Some(id) = (segments.len() == 1).then(|| self.lookup(&segments[0].name)).flatten() else { return Vec::new() };
         let name = self.vars[id].name.clone();
-        let held = self.read(id, callee.span);
+        let held = self.read(id, 0, callee.span);
         let pos = callee.span.start;
         for loan in &held {
             if loan.on == id {
@@ -1061,7 +1117,7 @@ impl<'a> Checker<'a> {
                 let in_the_way = holder != id
                     && holder != loan.on
                     && self.alive(holder, pos)
-                    && var.holds.iter().any(|l| l.on == loan.on && (loan.mutable || l.mutable));
+                    && var.holds.iter().any(|l| l.on == loan.on && self.overlap(l.part, loan.part) && (loan.mutable || l.mutable));
                 in_the_way.then(|| var.name.clone())
             });
             if let Some(other) = other {
@@ -1118,7 +1174,7 @@ impl<'a> Checker<'a> {
             let id = self.declare(name, State::Set, kind, Vec::new());
             if kind != Kind::Value {
                 self.vars[id].from_caller = true;
-                self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut }];
+                self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut, part: 0 }];
             }
         }
         self.discard = true;
@@ -1146,14 +1202,14 @@ impl<'a> Checker<'a> {
             let could_be_viewed = !matches!(self.info.types.get(&arg.span), Some(Ty::Prim(_) | Ty::IntLit | Ty::FloatLit) | None);
             if result_is_view && made_here && could_be_viewed {
                 let temp = self.temp_var();
-                loans.push(Loan { on: temp, mutable: false });
+                loans.push(Loan { on: temp, mutable: false, part: 0 });
             }
             groups.push(loans);
         }
 
         for j in 0..groups.len() {
             for i in 0..j {
-                let clash = groups[i].iter().find(|a| groups[j].iter().any(|b| a.on == b.on && (a.mutable || b.mutable)));
+                let clash = groups[i].iter().find(|a| groups[j].iter().any(|b| a.on == b.on && self.overlap(a.part, b.part) && (a.mutable || b.mutable)));
                 if let Some(loan) = clash {
                     let msg = format!(
                         "`{}` is used twice in one call, and one of the uses changes it",
@@ -1214,7 +1270,8 @@ impl<'a> Checker<'a> {
         if !rebinds {
             self.check_set(id, span);
         }
-        if let Some(holder) = self.blocker(id, true, span.start) {
+        let part = self.part_of(target);
+        if let Some(holder) = self.blocker(id, part, true, span.start) {
             let msg = format!("`{name}` cannot be changed here: `{holder}` still refers to it");
             self.err(msg, target.span);
         }
@@ -1238,7 +1295,8 @@ impl<'a> Checker<'a> {
             let loans = self.expr(subject);
             match self.root(place) {
                 Some(id) if self.vars[id].kind == Kind::Value => {
-                    let mut all = vec![Loan { on: id, mutable: false }];
+                    let part = self.part_of(place);
+                    let mut all = vec![Loan { on: id, mutable: false, part }];
                     all.extend(loans);
                     all
                 }

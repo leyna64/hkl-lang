@@ -281,7 +281,10 @@ How long references live:
 
 Limits:
 
-- Borrows are tracked per variable, not per field: borrowing `a.x` borrows all of `a`.
+- Borrows are tracked per field: `borrow a.x` and `ref a.y` can be held side by side,
+  and so can two fields of `self`. Borrowing a field is in the way of borrowing,
+  changing or moving the whole value, and the other way round. The elements of an
+  array or a list are not told apart: `xs[0]` and `xs[1]` count as all of `xs`.
 - What is behind a `ptr<T>` is not tracked. `unsafe` code is responsible for it.
 - A generic `T` is assumed not to be a reference when its uses are checked.
 
