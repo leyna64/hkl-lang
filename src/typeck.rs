@@ -64,6 +64,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         call_maps: HashMap::new(),
         copy_moves: HashSet::new(),
         iterations: HashSet::new(),
+        char_literals: HashMap::new(),
         file_starts: &module.file_starts,
         current_file: 0,
         impl_methods: HashSet::new(),
@@ -612,6 +613,8 @@ struct Checker<'a> {
     call_maps: HashMap<Span, HashMap<String, Ty>>,
     copy_moves: HashSet<Span>,
     iterations: HashSet<Span>,
+    /// The character literals of the program, by where they are written.
+    char_literals: HashMap<Span, char>,
     file_starts: &'a [u32],
     /// The file of the function being checked.
     current_file: usize,
@@ -1018,7 +1021,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A character written out, like `'a'`, can stand where a whole number is wanted:
+    /// it is then the number of the character. Whether the expression at `span` is
+    /// such a literal and `ty` a whole-number type. A character that does not fit the
+    /// type is reported; for the 8-bit types that is every character that is more
+    /// than one byte in a text.
+    fn char_as(&mut self, span: Span, ty: &Ty) -> bool {
+        let Some(c) = self.char_literals.get(&span).copied() else { return false };
+        // Next to a whole number that is written out: `'a' + 2`.
+        if *strip(ty) == Ty::IntLit {
+            return true;
+        }
+        let Ty::Prim(prim) = strip(ty) else { return false };
+        let Some((signed, bits)) = int_bits(*prim) else { return false };
+        let code = c as u64;
+        if bits == 8 && code >= 128 {
+            self.err(
+                format!("`{c}` is not a single byte: in a text it takes {} bytes, so it does not fit a `{}`", c.len_utf8(), prim.as_str()),
+                span,
+            );
+        } else if code >= 1u64 << (bits - signed as u16).min(63) {
+            self.err(format!("`{c}` does not fit a `{}`", prim.as_str()), span);
+        }
+        true
+    }
+
     fn coerce(&mut self, expected: &Ty, actual: &Ty, span: Span) {
+        if *actual == Ty::Prim(PrimTy::Char) && self.char_as(span, expected) {
+            return;
+        }
         // A value of any type that implements an interface can be used where a value
         // of the interface is wanted: `heap<Circle>` as `heap<Shape>`, `ref circle` as
         // `ref Shape`.
@@ -1214,7 +1245,10 @@ impl<'a> Checker<'a> {
             ExprKind::Int(_) => Ty::IntLit,
             ExprKind::Float(_) => Ty::FloatLit,
             ExprKind::Str(_) => Ty::Prim(PrimTy::Str),
-            ExprKind::Char(_) => Ty::Prim(PrimTy::Char),
+            ExprKind::Char(c) => {
+                self.char_literals.insert(expr.span, *c);
+                Ty::Prim(PrimTy::Char)
+            }
             ExprKind::Bool(_) => bool_ty(),
             ExprKind::None => Ty::NoneLit,
             ExprKind::SelfValue => self.local("self").map_or(Ty::Unknown, |l| l.ty.clone()),
@@ -1283,8 +1317,15 @@ impl<'a> Checker<'a> {
                 self.unary(*op, &ty, expr.span)
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                let left = self.infer(lhs);
-                let right = self.infer(rhs);
+                let mut left = self.infer(lhs);
+                let mut right = self.infer(rhs);
+                // `b == 'a'`, `b - '0'`: next to a whole number, a character written out
+                // is the number of that character.
+                if self.char_as(lhs.span, &right) {
+                    left = strip(&right).clone();
+                } else if self.char_as(rhs.span, &left) {
+                    right = strip(&left).clone();
+                }
                 self.binary(*op, &left, &right, expr.span)
             }
             ExprKind::Assign { op, target, value } => {

@@ -1596,3 +1596,53 @@ fn values_of_interfaces_are_checked() {
     // A reference to a local value cannot leave with the function.
     fails(&format!("{decls} ref Shape f() {{ Square q = new Square(1); ref Shape s = ref q; return s; }}"), "returns a reference to `q`");
 }
+
+#[test]
+fn a_character_written_out_can_be_a_number() {
+    let decls = format!(
+        "{SHOW}
+        const uint8 quote = '\"';
+        const int big = '😀';
+        bool is_digit(copy uint8 b) {{ return b >= '0' && b <= '9'; }}
+        int kind(copy uint8 b) {{
+            return switch by b {{ 'a' => 1, '\\n' => 2, '\\'' => 3, default => 0, }};
+        }}"
+    );
+    let body = "
+        str text = \"a1\\\"7\\n\";
+        mut int digits = 0;
+        mut int quotes = 0;
+        mut int kinds = 0;
+        for (int i in 0..(ref text).len()) {
+            uint8 b = (ref text).byte(copy i);
+            if is_digit(copy b) { digits += (b - '0') as int; }
+            if b == quote { quotes += 1; }
+            kinds += kind(copy b);
+        }
+        show(copy digits); show(copy quotes); show(copy kinds);
+        uint8 letter = 'x';
+        show(letter as int); show((letter + 1) as int);
+        int code = 'A'; show(copy code); show(copy big);
+        uint32 wide = 'é'; show(wide as int);
+        mut String out = new String(\"\");
+        (borrow out).push_byte('!'); (borrow out).push_byte('a' + 2);
+        str made = (ref out).as_str(); show((ref made).len()); show((ref made).byte(1) as int);
+        // A character is still a character where one is wanted.
+        char real = 'é'; show(real as int);
+        show(('a' == 'a') as int);";
+    let Some(text) = output("char_numbers", &decls, body) else { return };
+    assert_eq!(text, "8\n1\n3\n120\n121\n65\n128512\n233\n2\n99\n233\n1\n");
+
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    fails("int main() { uint8 b = 'é'; return 0; }", "`é` is not a single byte: in a text it takes 2 bytes, so it does not fit a `uint8`");
+    fails("int main() { uint16 b = '😀'; return 0; }", "`😀` does not fit a `uint16`");
+    fails("const uint8 b = 'é'; int main() { return 0; }", "`é` does not fit in a `uint8`");
+    fails("bool f(copy uint8 b) { return b == 'é'; }", "`é` is not a single byte");
+    // Only a character written out does this; a `char` value is not a number.
+    fails("int main() { char c = 'a'; uint8 b = copy c; return 0; }", "expected `uint8`, found `char`");
+    fails("int main() { char c = 'a'; float f = 'a'; return 0; }", "expected `float`, found `char`");
+}

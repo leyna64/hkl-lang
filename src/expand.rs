@@ -116,6 +116,16 @@ impl Expander {
                 }
                 Some(Value::Int(v))
             }
+            // A character written out can be the value of a whole-number constant: the
+            // number of the character. For a byte, that is a character of one byte.
+            (Value::Char(c), Some((lo, hi)), _) => {
+                let code = c as i128;
+                if code < lo || code > hi || (hi <= 255 && code >= 128) {
+                    self.err(format!("`{c}` does not fit in a `{}`", prim.as_str()), span);
+                    return None;
+                }
+                Some(Value::Int(code))
+            }
             (Value::Int(v), None, PrimTy::Float | PrimTy::Float32 | PrimTy::Float64) => Some(Value::Float(v as f64)),
             (Value::Float(v), None, PrimTy::Float | PrimTy::Float32 | PrimTy::Float64) => Some(Value::Float(v)),
             (Value::Bool(v), None, PrimTy::Bool) => Some(Value::Bool(v)),

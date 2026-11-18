@@ -39,6 +39,13 @@ Guiding rules:
 - Numeric literals adapt to the type they are used with.
 - Integer overflow traps in debug builds.
 
+- A character written out, like `'a'`, can stand where a whole number is wanted; it is
+  then the number of the character: `uint8 b = 'a';`, `b == '"'`, `b - '0'`,
+  `const uint8 quote = '"';`, and as a case of a `switch by` over a number. For the
+  8-bit types it has to be a character that is a single byte in a text, so `'é'` does
+  not fit a `uint8`. This is for working with the bytes of a text. A value of type
+  `char` is not a number; it is turned into one with `as`.
+
 ## Compound types
 
 - `String`: owned UTF-8 text. `str`: borrowed view.
