@@ -3,6 +3,7 @@
 //   hklc2 tokens <file.hkl>    print the tokens of a file
 //   hklc2 tree <file.hkl>      print the syntax tree of a file
 //   hklc2 linked <file.hkl>    print the tree of a program with all its modules
+//   hklc2 resolved <file.hkl>  print what name resolution says about a program
 //
 // What it prints is the same, line for line, as what the same command of the compiler
 // written in Rust prints, which is how the two are kept in step. The standard library
@@ -100,11 +101,19 @@ void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out
 }
 
 int! main(copy str[] args) {
-    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked") {
+    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked" && args[1] != "resolved") {
         eprintln("usage: hklc2 tokens <file.hkl>");
         eprintln("       hklc2 tree <file.hkl>");
         eprintln("       hklc2 linked <file.hkl>");
+        eprintln("       hklc2 resolved <file.hkl>");
         return 2;
+    }
+    if args[1] == "resolved" {
+        Loaded loaded = load(ref args[2]);
+        mut String text = new String("");
+        resolved(ref loaded, borrow text);
+        print(ref text);
+        return 0;
     }
     if args[1] == "linked" {
         Loaded loaded = load(ref args[2]);

@@ -13,6 +13,7 @@ const USAGE: &str = "usage:
   hklc tokens <file.hkl>            print the tokens, one per line, in a fixed form
   hklc tree <file.hkl>              print the syntax tree of one file in a fixed form
   hklc linked <file.hkl>            print the tree of a program with all its modules put together
+  hklc resolved <file.hkl>          print what name resolution says about a program
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -264,6 +265,38 @@ fn main() -> ExitCode {
             let (map, result) = driver::link_files(Path::new(file));
             let files: Vec<(String, u32)> = map.files.iter().map(|f| (f.name.clone(), f.start)).collect();
             print!("{}", hklc::dump::linked(&files, &result));
+            true
+        }
+        ("resolved", []) => {
+            let (_, result) = driver::link_files(Path::new(file));
+            let mut out = String::new();
+            match result {
+                Ok(module) => {
+                    let (diags, modes) = hklc::resolve::resolve_modes(&module);
+                    for diag in &diags {
+                        let kind = if diag.is_warning { "warning" } else { "error" };
+                        out.push_str(&format!("{kind} {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                    }
+                    let mut modes: Vec<_> = modes.into_iter().collect();
+                    modes.sort_by_key(|(span, _)| (span.start, span.end));
+                    for (span, mode) in modes {
+                        let word = match mode {
+                            hklc::ast::Mode::Copy => "copy",
+                            hklc::ast::Mode::Deep => "deep",
+                            hklc::ast::Mode::Ref => "ref",
+                            hklc::ast::Mode::Borrow => "borrow",
+                            hklc::ast::Mode::Move => "move",
+                        };
+                        out.push_str(&format!("mode {}..{} {word}\n", span.start, span.end));
+                    }
+                }
+                Err(diags) => {
+                    for diag in &diags {
+                        out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                    }
+                }
+            }
+            print!("{out}");
             true
         }
         ("tree", []) => {

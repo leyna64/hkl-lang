@@ -368,3 +368,165 @@ fn the_linkers_agree_on_hard_cases() {
         }
     }
 }
+
+#[test]
+fn the_resolvers_agree_on_every_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler"] {
+        hkl_files(&root.join(dir), &mut files);
+    }
+    for file in &files {
+        agree_or_silent("resolved", file);
+    }
+}
+
+/// Like `agree`, for a command that prints nothing when there is nothing to say.
+fn agree_or_silent(command: &str, file: &Path) {
+    let Some(hklc2) = hklc2() else { return };
+    let rust = said(Path::new(env!("CARGO_BIN_EXE_hklc")), command, file);
+    let hkl = said(hklc2, command, file);
+    if rust != hkl {
+        let line = rust.lines().zip(hkl.lines()).position(|(a, b)| a != b).unwrap_or(rust.lines().count().min(hkl.lines().count()));
+        panic!(
+            "`{command}` differs for {} at line {}:\n  rust: {}\n  hkl:  {}",
+            file.display(),
+            line + 1,
+            rust.lines().nth(line).unwrap_or("<nothing>"),
+            hkl.lines().nth(line).unwrap_or("<nothing>")
+        );
+    }
+}
+
+#[test]
+fn the_resolvers_agree_on_hard_cases() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "declarations",
+            &[(
+                "main.hkl",
+                "type A { int x; int x; }
+type A { int y; }
+enum E { One, One, int Two }
+int f() { return 1; }
+int f() { return 2; }
+int g = 1;
+const int g = 2;
+interface I { int m(ref self); int m(ref self); auto int nope(ref self) { return 1; } int n(ref self) { return 2; } }
+type G<T, T, a, a> { T x; }
+extend A { int f(ref self) { return 1; } int f(ref self) { return 2; } }
+extend (int, int) { }
+extend<T> T { int k(ref self) { return 1; } }
+extend A with I { int other(ref self) { return 1; } }
+extend A with Drop { }
+extend A with Drop { void drop(borrow self) {} void more(borrow self) {} }
+extend A with A { }
+extend A with Missing { }
+int h(ref self) { return 1; }
+extend A { int k(copy int a, ref self, copy int a) { return 1; } }
+ref<a> int l(ref<b> int x) { return x; }
+ref<a> int ll<a, b>(ref<b> int x, borrow<c> int y) { return x; }
+extend E with From<int> { E from(move int n) { return E::Two(n); } }
+extend int { int twice(ref self) { return Self::twice(ref self); } }
+",
+            )],
+        ),
+        (
+            "types",
+            &[(
+                "main.hkl",
+                "type A { int x; }
+type G<T, a> { T x; }
+enum E { One, int Two }
+interface I { int m(ref self); }
+const int n = 3;
+int size = 4;
+type Al<T> = (T, T);
+type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+type C<T> { T<int> a; T::X b; Self c; }
+type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+interface J: A + I + Missing + E::One { Self me(ref self); }
+void f<T: A + I, U: T, V: E::One>(copy T t) { }
+",
+            )],
+        ),
+        (
+            "expressions",
+            &[(
+                "main.hkl",
+                "import std::list;
+import std::string;
+import std::io;
+type P { int x; int y; }
+enum Sh { int Circle, (int, int) Rect, Empty }
+extend P {
+    P new(copy int x) { return P { x = copy x; y = 0; }; }
+    int get(ref self) { return self.x; }
+    P make() { return Self { x = 1; x = 2; z = 3; }; }
+    P other() { int v = 1; return P { x = v; y = copy v; }; }
+}
+type Q { int a; }
+int add(copy int a, ref int b) { return a + b; }
+void take(move String s) { }
+mut int counter = 0;
+const int limit = 3;
+extern \"C\" { int printf(copy ptr<uint8> text, ...); }
+int main() {
+    int a = 1; int a = 2; int limit = 4; int _ = 1; int _ = 2;
+    int b = a; int c = copy a; int d = counter; int e = limit; int g = d + a;
+    add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    nothing(); println(\"x\"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    printf(str_start(\"x\")); printf(str_start(\"x\"), a, 2); printf(); add; String s2 = new String(\"x\"); take(s2); take(copy s2); take(deep s2);
+    break; while true { continue; } for (int i in a) {} for (int i in ref a) { break; } for (int a in 0..3) { int a = 1; }
+    mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    mode ref (b) { mode copy (a) { add(a, b); add(b, a); a.x; b[0]; } }
+    a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    add(heap a, heap move a); [a, b]; (a, b); a as int; a?; -a; a..b; a[b]; [a; limit];
+    switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    for field in self {} type_name; variant_name;
+    String t = format \"{a} {nothing} {add(a, a)}\";
+    add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    add(heap function int() with (move a) { return a; }, 1);
+    add(function void() with (copy a) { self; break; }, 2);
+    return 0;
+}
+interface Auto {
+    int w(ref self);
+    auto int w(ref self) {
+        for f in self { for g in self { } (ref f.value).w(); take(f.value); take(f.name); take(move f.value); f.other; }
+        return type_name;
+    }
+}
+extend P with Auto auto;
+",
+            )],
+        ),
+        (
+            "without_imports",
+            &[("main.hkl", "int main() { List<int> xs = new List<int>(); String s = format \"{xs}\"; Map<int, int> m; println(\"x\"); print_int(1); read_line(); eprintln(\"y\"); return 0; }")],
+        ),
+        (
+            "reach",
+            &[
+                ("main.hkl", "import a::{f, T};\nimport b as bee;\nint main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }"),
+                ("a.hkl", "import c;\npublic type T { int x; }\npublic type U { int y; }\ntype Hidden { int z; }\npublic int f() { return deep_one(); }\npublic int g() { return 1; }\nint hidden() { return 2; }\npublic int h() { return 3; }\npublic const int limit = 3;\nint secret = 4;"),
+                ("b.hkl", "public int b1() { return 1; }"),
+                ("c.hkl", "public int deep_one() { return 1; }\npublic type Far { int q; }"),
+            ],
+        ),
+    ];
+    for (name, files) in cases {
+        let dir = program_files(name, files);
+        for (path, _) in files.iter() {
+            agree_or_silent("resolved", &dir.join(path));
+        }
+        // The first file must really get as far as name resolution, and find something.
+        let rust = said(Path::new(env!("CARGO_BIN_EXE_hklc")), "linked", &dir.join(files[0].0));
+        assert!(!rust.lines().any(|line| line.starts_with("error")), "{name} does not get to name resolution:\n{rust}");
+        let found = said(Path::new(env!("CARGO_BIN_EXE_hklc")), "resolved", &dir.join(files[0].0));
+        assert!(found.lines().count() > 3, "{name} has too little to say:\n{found}");
+    }
+}

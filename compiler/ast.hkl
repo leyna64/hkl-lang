@@ -8,10 +8,17 @@ import token;
 public type Diag {
     public String message;
     public Span span;
+    // A warning is reported but does not stop compilation.
+    public bool is_warning;
 }
 
+// An error.
 public Diag problem(ref str message, copy Span span) {
-    return new Diag(new String(ref message), copy span);
+    return new Diag(new String(ref message), copy span, false);
+}
+
+public Diag warning(ref str message, copy Span span) {
+    return new Diag(new String(ref message), copy span, true);
 }
 
 public type Module {
@@ -232,6 +239,7 @@ public type TypePath {
 }
 
 extend Mode with Deepcopy auto;
+extend FileImport with Deepcopy auto;
 extend Type with Deepcopy auto;
 extend TypeKind with Deepcopy auto;
 extend FunctionType with Deepcopy auto;

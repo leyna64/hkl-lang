@@ -1003,7 +1003,9 @@ The built-in declarations and the standard library are described under "Modules 
    every hkl file in the repository, on a list of hard cases, and on broken and
    damaged programs, and compares what they print line for line. Done so far: the
    lexer, the syntax tree and the parser, and reading the files of a program and
-   linking them into one module (`hklc linked file.hkl`). Next: name resolution.
+   linking them into one module (`hklc linked file.hkl`), and name resolution
+   (`hklc resolved file.hkl`). Next: putting constants, aliases, `format` and `auto`
+   in, then the type checker.
    The compiler written in hkl reads the standard library from the directory that
    `HKL_STD` names, or from `std`. It does not change a tree in place: a stage that
    changes names writes the tree anew.

@@ -7,6 +7,7 @@ import std::string;
 import ast;
 import hex;
 import load;
+import resolve;
 import token;
 
 // The tree of a module, then one line per error.
@@ -22,6 +23,52 @@ public void tree(ref Module module, ref List<Diag> diags, borrow String out) {
         put(borrow out, ref diags[i].message);
         put(borrow out, "\n");
     }
+}
+
+// What name resolution says about a program: its errors and warnings in source
+// order, and the modes that `mode` blocks give to variables.
+public void resolved(ref Loaded loaded, borrow String out) {
+    if (ref loaded.errors).len() > 0 {
+        for (int i in 0..(ref loaded.errors).len()) {
+            put(borrow out, "error ");
+            put_span(borrow out, copy loaded.errors[i].span);
+            put(borrow out, " ");
+            put(borrow out, ref loaded.errors[i].message);
+            put(borrow out, "\n");
+        }
+        return;
+    }
+    mut Resolved result = resolve(ref loaded.module);
+    for (int i in 0..(ref result.diags).len()) {
+        if result.diags[i].is_warning {
+            put(borrow out, "warning ");
+        } else {
+            put(borrow out, "error ");
+        }
+        put_span(borrow out, copy result.diags[i].span);
+        put(borrow out, " ");
+        put(borrow out, ref result.diags[i].message);
+        put(borrow out, "\n");
+    }
+    // By where they are.
+    for (int i in 1..(ref result.block_modes).len()) {
+        mut int at = copy i;
+        while at > 0 && comes_after(copy result.block_modes[at - 1].span, copy result.block_modes[at].span) {
+            (borrow result.block_modes).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    for (int i in 0..(ref result.block_modes).len()) {
+        put(borrow out, "mode ");
+        put_span(borrow out, copy result.block_modes[i].span);
+        put(borrow out, " ");
+        put(borrow out, mode_word(copy result.block_modes[i].passing));
+        put(borrow out, "\n");
+    }
+}
+
+bool comes_after(copy Span first, copy Span second) {
+    return first.start > second.start || (first.start == second.start && first.end > second.end);
 }
 
 // The files of a program, what each imports, and the tree of all of them put
