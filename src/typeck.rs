@@ -424,6 +424,17 @@ fn mode_word(mode: Mode) -> &'static str {
     }
 }
 
+/// The interface behind an arithmetic operator.
+fn operator_interface(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "Add",
+        BinOp::Sub => "Sub",
+        BinOp::Mul => "Mul",
+        BinOp::Div => "Div",
+        _ => "Rem",
+    }
+}
+
 fn op_word(op: BinOp) -> &'static str {
     match op {
         BinOp::Or => "||",
@@ -1846,6 +1857,8 @@ impl<'a> Checker<'a> {
         }
         match op {
             UnOp::Neg if is_number(&value) => value,
+            // Anything but a number is negated by the type itself.
+            UnOp::Neg if !matches!(value, Ty::Prim(_)) && self.implements(&value, "Neg") => value,
             UnOp::BitNot if is_int(&value) => value,
             UnOp::Not if value == bool_ty() => value,
             UnOp::Deref => match value {
@@ -1953,7 +1966,27 @@ impl<'a> Checker<'a> {
                 }
                 ty
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => self.numeric(op, &l, &r, span),
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                // Numbers, and what cannot be worked out at all, are handled here.
+                if matches!(l, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Unknown) {
+                    return self.numeric(op, &l, &r, span);
+                }
+                // Any other type works it out itself.
+                let interface = operator_interface(op);
+                if !assignable(&l, &r) {
+                    self.err(format!("`{}` needs the same type on both sides, found `{l}` and `{r}`", op_word(op)), span);
+                    return Ty::Unknown;
+                }
+                if !self.implements(&l, interface) {
+                    let msg = match &l {
+                        Ty::Param(name) => format!("`{name}` has no `{}` here: add the bound `{name}: {interface}`", op_word(op)),
+                        _ => format!("a `{l}` has no `{}`: implement `{interface}` for it", op_word(op)),
+                    };
+                    self.err(msg, span);
+                    return Ty::Unknown;
+                }
+                l
+            }
         }
     }
 

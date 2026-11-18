@@ -130,6 +130,29 @@ println(ref format "{name} has {(ref items).len()} items");
   `println(ref name)` and `println(ref format "...")` work without `as_str()`.
 - There are no widths or number formats yet: `{x}` writes the value in its usual form.
 
+## Operators on your own types
+
+```
+extend Vec2 with Add {
+    Vec2 add(ref self, ref Vec2 other) {
+        return new Vec2(self.x + other.x, self.y + other.y);
+    }
+}
+
+Vec2 c = a + b;
+c += a;
+```
+
+- `+`, `-`, `*`, `/` and `%` on a type of your own call the method of a built-in
+  interface: `Add.add`, `Sub.sub`, `Mul.mul`, `Div.div`, `Rem.rem`, each declared as
+  `Self name(ref self, ref Self other)`. Unary `-` calls `Neg.negate(ref self)`.
+- Both sides have the same type and the result has it too. Both sides are read, not
+  taken: `a + b` leaves `a` and `b` as they were.
+- `a += b` is `a = a + b`; the old value of `a` is released.
+- The numbers implement these interfaces, so generic code can ask for them:
+  `T sum<T: Add>(ref T a, ref T b) { return a + b; }` works for `int` and for `Vec2`.
+- `==` and `<` have their own interfaces, `Equal` and `Ordered`, described further down.
+
 ## Allocation
 
 The compiler never chooses the heap silently.

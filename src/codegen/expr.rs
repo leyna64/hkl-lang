@@ -164,6 +164,16 @@ impl<'a> Gen<'a> {
                 let ty = self.ty_of(expr);
                 let operand = self.operand(&value, span);
                 match op {
+                    UnOp::Neg if num(&ty).is_none() => {
+                        // Anything but a number is negated by the type itself.
+                        let Some(method) = self.find_method(&value.ty, "negate", &HashMap::new(), span) else {
+                            self.unsupported(&format!("`-` on a `{}`", value.ty), span);
+                            return nothing();
+                        };
+                        let (expected, ret) = self.signature(method.decl, method.self_ty.as_ref(), &method.map);
+                        let pointer = self.coerce(value, &expected[0], span);
+                        return self.emit_call(&format!("@{}", method.c), false, &expected, ret, vec![pointer], true, span);
+                    }
                     UnOp::Neg => {
                         let operand = self.convert(operand, &value.ty, &ty);
                         let ll = self.ll(&ty, span);
@@ -1192,9 +1202,32 @@ impl<'a> Gen<'a> {
             };
             return immediate(if op == BinOp::Ne { self.def(format!("xor i1 {same}, true")) } else { same }, ty);
         }
+        if num(&left.ty).is_none() && num(&right.ty).is_none() {
+            // Anything but a number is worked out by the type itself.
+            return self.operator(op, left, right, span);
+        }
         let (a, b) = (self.operand(&left, span), self.operand(&right, span));
         let (a, b) = (self.convert(a, &left.ty, &ty), self.convert(b, &right.ty, &ty));
         immediate(self.arithmetic(op, &ty, a, b, span), ty)
+    }
+
+    /// `left op right` on a type that implements the operator: a call of its method.
+    fn operator(&mut self, op: BinOp, left: Val, right: Val, span: Span) -> Val {
+        let name = match op {
+            BinOp::Add => "add",
+            BinOp::Sub => "sub",
+            BinOp::Mul => "mul",
+            BinOp::Div => "div",
+            _ => "rem",
+        };
+        let Some(method) = self.find_method(&left.ty, name, &HashMap::new(), span) else {
+            self.unsupported(&format!("this operator on a `{}`", left.ty), span);
+            return nothing();
+        };
+        let (expected, ret) = self.signature(method.decl, method.self_ty.as_ref(), &method.map);
+        let a = self.coerce(left, &expected[0], span);
+        let b = self.coerce(right, &expected[1], span);
+        self.emit_call(&format!("@{}", method.c), false, &expected, ret, vec![a, b], true, span)
     }
 
     fn assign(&mut self, op: Option<BinOp>, target: &'a Expr, value: &'a Expr, span: Span) {
@@ -1205,6 +1238,14 @@ impl<'a> Gen<'a> {
         }
         let target_val = self.value(target);
         let ll = self.ll(&target_val.ty, span);
+        if let Some(op) = op.filter(|_| num(&target_val.ty).is_none()) {
+            // `a += b` on a type of its own: `a = a + b`, through the type's method.
+            let value = self.value(value);
+            let result = self.operator(op, target_val.clone(), value, span);
+            let new_value = self.coerce(result, &target_val.ty, span);
+            self.replace(target, &target_val, &new_value, span);
+            return;
+        }
         if let Some(op) = op {
             let value = self.value(value);
             let right = self.operand(&value, span);
@@ -1217,8 +1258,14 @@ impl<'a> Gen<'a> {
 
         let value_val = self.expr(value, true);
         let new_value = self.coerce(value_val, &target_val.ty, value.span);
+        self.replace(target, &target_val, &new_value, span);
+    }
+
+    /// Puts a new value into a place. The old value is released first.
+    fn replace(&mut self, target: &'a Expr, target_val: &Val, new_value: &str, span: Span) {
+        let ll = self.ll(&target_val.ty, span);
         if !self.droppable(&target_val.ty) || self.through_ptr(target) {
-            self.store(&ll, &new_value, &target_val.op);
+            self.store(&ll, new_value, &target_val.op);
             return;
         }
 
@@ -1236,12 +1283,12 @@ impl<'a> Gen<'a> {
                 self.when(&still, |g| {
                     g.call("void", &format!("@{f}"), &release);
                 });
-                self.store(&ll, &new_value, &target_val.op);
+                self.store(&ll, new_value, &target_val.op);
                 self.store("i1", "true", &live);
             }
             None => {
                 self.call("void", &format!("@{f}"), &release);
-                self.store(&ll, &new_value, &target_val.op);
+                self.store(&ll, new_value, &target_val.op);
             }
         }
     }

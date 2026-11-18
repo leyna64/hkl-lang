@@ -1294,3 +1294,58 @@ fn constants_and_aliases_are_checked() {
     fails("type Pair<T> = (T, T); int main() { Pair x = (1, 2); return 0; }", "`Pair` takes 1 generic argument, but 0 were given");
     fails("type Count = int; int main() { Count c = true; return 0; }", "expected `int`, found `bool`");
 }
+
+#[test]
+fn operators_on_types() {
+    let decls = format!(
+        "{SHOW}
+        type Vec2 {{ int x; int y; }}
+        extend Vec2 with Add {{ Vec2 add(ref self, ref Vec2 other) {{ return new Vec2(self.x + other.x, self.y + other.y); }} }}
+        extend Vec2 with Sub {{ Vec2 sub(ref self, ref Vec2 other) {{ return new Vec2(self.x - other.x, self.y - other.y); }} }}
+        extend Vec2 with Mul {{ Vec2 mul(ref self, ref Vec2 other) {{ return new Vec2(self.x * other.x, self.y * other.y); }} }}
+        extend Vec2 with Neg {{ Vec2 negate(ref self) {{ return new Vec2(-self.x, -self.y); }} }}
+        type Text {{ String value; }}
+        extend Text with Add {{
+            Text add(ref self, ref Text other) {{
+                mut String joined = new String((ref self.value).as_str());
+                (borrow joined).push_str((ref other.value).as_str());
+                return new Text(move joined);
+            }}
+        }}
+        T sum3<T: Add>(ref T a, ref T b, ref T c) {{ return a + b + c; }}
+        T scaled<T: Mul + Sub>(ref T a, ref T b) {{ return a * b - b; }}"
+    );
+    let body = "
+        Vec2 a = new Vec2(1, 2);
+        Vec2 b = new Vec2(10, 20);
+        mut Vec2 c = a + b;
+        show(copy c.x); show(copy c.y);
+        Vec2 d = a - b; show(copy d.x);
+        Vec2 e = -a; show(copy e.y);
+        Vec2 f = a + b * b; show(copy f.x);
+        c += a; c -= b; show(copy c.x); show(copy c.y);
+        Vec2 g = sum3(ref a, ref b, ref c); show(copy g.x);
+        show(sum3(1, 2, 3));
+        Vec2 h = scaled(ref a, ref b); show(copy h.y);
+        show(scaled(4, 5));
+        mut Text t = new Text(new String(\"ab\")) + new Text(new String(\"cd\"));
+        t += new Text(new String(\"!\"));
+        show((ref t.value).len());";
+    let Some(text) = output("operators", &decls, body) else { return };
+    assert_eq!(text, "11\n22\n-9\n-2\n101\n2\n4\n13\n6\n20\n15\n5\n");
+}
+
+#[test]
+fn operators_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "type Vec2 { int x; int y; } extend Vec2 with Add { Vec2 add(ref self, ref Vec2 other) { return new Vec2(self.x + other.x, self.y + other.y); } }";
+    fails(&format!("{decls} Vec2 f(ref Vec2 a, ref Vec2 b) {{ return a - b; }}"), "a `Vec2` has no `-`: implement `Sub` for it");
+    fails(&format!("{decls} Vec2 f(ref Vec2 a) {{ return a + 1; }}"), "`+` needs the same type on both sides, found `Vec2` and `whole number`");
+    fails(&format!("{decls} Vec2 f(ref Vec2 a) {{ return -a; }}"), "`-` needs a number, found `Vec2`");
+    fails("T f<T>(ref T a, ref T b) { return a + b; }", "`T` has no `+` here: add the bound `T: Add`");
+    fails(&format!("{decls} bool f(ref Vec2 a, ref Vec2 b) {{ return a + b; }}"), "expected `bool`, found `Vec2`");
+}

@@ -140,3 +140,357 @@ extend str {
         return unsafe { hkl_str_byte(ref self, copy index); };
     }
 }
+
+// ----- operators -----
+//
+// `a + b` on a type of your own calls its `add`, and so on for `-`, `*`, `/` and `%`;
+// `-a` calls `negate`. Both sides have the same type, and the result has it too. The
+// numbers implement these, so a generic function can ask for `T: Add`.
+
+public interface Add {
+    Self add(ref self, ref Self other);
+}
+
+public interface Sub {
+    Self sub(ref self, ref Self other);
+}
+
+public interface Mul {
+    Self mul(ref self, ref Self other);
+}
+
+public interface Div {
+    Self div(ref self, ref Self other);
+}
+
+public interface Rem {
+    Self rem(ref self, ref Self other);
+}
+
+public interface Neg {
+    Self negate(ref self);
+}
+
+extend int8 with Add {
+    int8 add(ref self, ref int8 other) {
+        return self + other;
+    }
+}
+
+extend int8 with Sub {
+    int8 sub(ref self, ref int8 other) {
+        return self - other;
+    }
+}
+
+extend int8 with Mul {
+    int8 mul(ref self, ref int8 other) {
+        return self * other;
+    }
+}
+
+extend int8 with Div {
+    int8 div(ref self, ref int8 other) {
+        return self / other;
+    }
+}
+
+extend int8 with Rem {
+    int8 rem(ref self, ref int8 other) {
+        return self % other;
+    }
+}
+
+extend int8 with Neg {
+    int8 negate(ref self) {
+        return -self;
+    }
+}
+
+extend int16 with Add {
+    int16 add(ref self, ref int16 other) {
+        return self + other;
+    }
+}
+
+extend int16 with Sub {
+    int16 sub(ref self, ref int16 other) {
+        return self - other;
+    }
+}
+
+extend int16 with Mul {
+    int16 mul(ref self, ref int16 other) {
+        return self * other;
+    }
+}
+
+extend int16 with Div {
+    int16 div(ref self, ref int16 other) {
+        return self / other;
+    }
+}
+
+extend int16 with Rem {
+    int16 rem(ref self, ref int16 other) {
+        return self % other;
+    }
+}
+
+extend int16 with Neg {
+    int16 negate(ref self) {
+        return -self;
+    }
+}
+
+extend int32 with Add {
+    int32 add(ref self, ref int32 other) {
+        return self + other;
+    }
+}
+
+extend int32 with Sub {
+    int32 sub(ref self, ref int32 other) {
+        return self - other;
+    }
+}
+
+extend int32 with Mul {
+    int32 mul(ref self, ref int32 other) {
+        return self * other;
+    }
+}
+
+extend int32 with Div {
+    int32 div(ref self, ref int32 other) {
+        return self / other;
+    }
+}
+
+extend int32 with Rem {
+    int32 rem(ref self, ref int32 other) {
+        return self % other;
+    }
+}
+
+extend int32 with Neg {
+    int32 negate(ref self) {
+        return -self;
+    }
+}
+
+extend int with Add {
+    int add(ref self, ref int other) {
+        return self + other;
+    }
+}
+
+extend int with Sub {
+    int sub(ref self, ref int other) {
+        return self - other;
+    }
+}
+
+extend int with Mul {
+    int mul(ref self, ref int other) {
+        return self * other;
+    }
+}
+
+extend int with Div {
+    int div(ref self, ref int other) {
+        return self / other;
+    }
+}
+
+extend int with Rem {
+    int rem(ref self, ref int other) {
+        return self % other;
+    }
+}
+
+extend int with Neg {
+    int negate(ref self) {
+        return -self;
+    }
+}
+
+extend uint8 with Add {
+    uint8 add(ref self, ref uint8 other) {
+        return self + other;
+    }
+}
+
+extend uint8 with Sub {
+    uint8 sub(ref self, ref uint8 other) {
+        return self - other;
+    }
+}
+
+extend uint8 with Mul {
+    uint8 mul(ref self, ref uint8 other) {
+        return self * other;
+    }
+}
+
+extend uint8 with Div {
+    uint8 div(ref self, ref uint8 other) {
+        return self / other;
+    }
+}
+
+extend uint8 with Rem {
+    uint8 rem(ref self, ref uint8 other) {
+        return self % other;
+    }
+}
+
+extend uint16 with Add {
+    uint16 add(ref self, ref uint16 other) {
+        return self + other;
+    }
+}
+
+extend uint16 with Sub {
+    uint16 sub(ref self, ref uint16 other) {
+        return self - other;
+    }
+}
+
+extend uint16 with Mul {
+    uint16 mul(ref self, ref uint16 other) {
+        return self * other;
+    }
+}
+
+extend uint16 with Div {
+    uint16 div(ref self, ref uint16 other) {
+        return self / other;
+    }
+}
+
+extend uint16 with Rem {
+    uint16 rem(ref self, ref uint16 other) {
+        return self % other;
+    }
+}
+
+extend uint32 with Add {
+    uint32 add(ref self, ref uint32 other) {
+        return self + other;
+    }
+}
+
+extend uint32 with Sub {
+    uint32 sub(ref self, ref uint32 other) {
+        return self - other;
+    }
+}
+
+extend uint32 with Mul {
+    uint32 mul(ref self, ref uint32 other) {
+        return self * other;
+    }
+}
+
+extend uint32 with Div {
+    uint32 div(ref self, ref uint32 other) {
+        return self / other;
+    }
+}
+
+extend uint32 with Rem {
+    uint32 rem(ref self, ref uint32 other) {
+        return self % other;
+    }
+}
+
+extend uint64 with Add {
+    uint64 add(ref self, ref uint64 other) {
+        return self + other;
+    }
+}
+
+extend uint64 with Sub {
+    uint64 sub(ref self, ref uint64 other) {
+        return self - other;
+    }
+}
+
+extend uint64 with Mul {
+    uint64 mul(ref self, ref uint64 other) {
+        return self * other;
+    }
+}
+
+extend uint64 with Div {
+    uint64 div(ref self, ref uint64 other) {
+        return self / other;
+    }
+}
+
+extend uint64 with Rem {
+    uint64 rem(ref self, ref uint64 other) {
+        return self % other;
+    }
+}
+
+extend float32 with Add {
+    float32 add(ref self, ref float32 other) {
+        return self + other;
+    }
+}
+
+extend float32 with Sub {
+    float32 sub(ref self, ref float32 other) {
+        return self - other;
+    }
+}
+
+extend float32 with Mul {
+    float32 mul(ref self, ref float32 other) {
+        return self * other;
+    }
+}
+
+extend float32 with Div {
+    float32 div(ref self, ref float32 other) {
+        return self / other;
+    }
+}
+
+extend float32 with Neg {
+    float32 negate(ref self) {
+        return -self;
+    }
+}
+
+extend float with Add {
+    float add(ref self, ref float other) {
+        return self + other;
+    }
+}
+
+extend float with Sub {
+    float sub(ref self, ref float other) {
+        return self - other;
+    }
+}
+
+extend float with Mul {
+    float mul(ref self, ref float other) {
+        return self * other;
+    }
+}
+
+extend float with Div {
+    float div(ref self, ref float other) {
+        return self / other;
+    }
+}
+
+extend float with Neg {
+    float negate(ref self) {
+        return -self;
+    }
+}
