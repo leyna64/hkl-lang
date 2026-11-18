@@ -157,6 +157,15 @@ void hkl_mem_free(uint8_t* data) {
     hkl_dealloc(data);
 }
 
+/* The command line, kept for `std::env`. */
+static int hkl_argc = 0;
+static char** hkl_argv = NULL;
+
+void hkl_set_args(int argc, char** argv) {
+    hkl_argc = argc;
+    hkl_argv = argv;
+}
+
 void hkl_main_failed(void) {
     fflush(stdout);
     fputs("hkl: main returned an error\n", stderr);

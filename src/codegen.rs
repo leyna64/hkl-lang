@@ -79,6 +79,7 @@ bool hkl_str_eq(hkl_str a, hkl_str b);
 void* hkl_alloc(int64_t size);
 void hkl_dealloc(void* p);
 void hkl_main_failed(void);
+void hkl_set_args(int argc, char** argv);
 int64_t hkl_index(int64_t i, int64_t len);
 void hkl_range(int64_t lo, int64_t hi, int64_t len);
 void hkl_overflow(void);
@@ -886,7 +887,11 @@ impl<'a> Gen<'a> {
                 }
                 ItemKind::Extern(block) => {
                     for f in &block.fns {
-                        self.prototype(f, &f.name, None, &none, true);
+                        // Several files may declare the same C function; it is declared once.
+                        let c_name = f.c_name.as_deref().unwrap_or(&f.name);
+                        if self.emitted.insert(format!("extern {c_name}")) {
+                            self.prototype(f, c_name, None, &none, true);
+                        }
                     }
                 }
                 ItemKind::Extend(ext) if type_param_names(&ext.generics).is_empty() => {
@@ -940,7 +945,7 @@ impl<'a> Gen<'a> {
                     String::new()
                 }
             };
-            self.code.push_str(&format!("int main(void) {{\n{call}}}\n"));
+            self.code.push_str(&format!("int main(int argc, char** argv) {{\n    hkl_set_args(argc, argv);\n{call}}}\n"));
         }
     }
 
@@ -2304,7 +2309,7 @@ impl<'a> Gen<'a> {
                 }
             }
             let c = if is_extern {
-                first.to_string()
+                decl.c_name.clone().unwrap_or_else(|| first.to_string())
             } else {
                 format!("hkl_f_{first}{}", self.suffix(&type_param_names(&decl.generics), &map, span))
             };

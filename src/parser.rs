@@ -22,7 +22,7 @@ pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
     while *parser.peek() != Tok::Eof {
         items.push(parser.item()?);
     }
-    Ok(Module { items, file_starts: vec![base as u32] })
+    Ok(Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), prelude_file: None })
 }
 
 struct RetSpec {
@@ -400,6 +400,7 @@ impl Parser {
             generics,
             params,
             body,
+            c_name: None,
             span: start.to(self.prev_span()),
         })
     }
