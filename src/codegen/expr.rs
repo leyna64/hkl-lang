@@ -677,7 +677,55 @@ impl<'a> Gen<'a> {
     }
 
     /// `for` over an array, a slice, or a type with `len` and `at` methods.
+    /// `for` over something with a `next` method: the loop takes values until `next`
+    /// gives `none`. Each value belongs to the round of the loop it came in.
+    fn for_next(&mut self, ty: &'a Type, var: &str, iter: &'a Expr, body: &'a Block) -> Val {
+        let span = iter.span;
+        let var_ty = self.lower_here(ty);
+        let source = self.expr(iter, true);
+        let Some(next) = self.find_method(&source.ty, "next", &HashMap::new(), span) else {
+            self.unsupported("this `for` loop", span);
+            return nothing();
+        };
+        let (expected, ret) = self.signature(next.decl, next.self_ty.as_ref(), &next.map);
+        let Ty::Failable(element) = ret.clone() else {
+            self.unsupported("this `for` loop", span);
+            return nothing();
+        };
+        let pointer = self.coerce(source, &expected[0], span);
+        let ret_ll = self.ll(&ret, span);
+        let slot = self.alloca(&ret_ll);
+        let p = self.p();
+        let (head, inside, end) = (self.fresh("for"), self.fresh("body"), self.fresh("end"));
+        self.start(&head);
+        let got = self.call(&ret_ll, &format!("@{}", next.c), &[(p.to_string(), pointer.clone())]);
+        self.store(&ret_ll, &got, &slot);
+        let answer = place(slot.clone(), ret.clone());
+        let has = self.part(&answer, 0, span);
+        let has = self.operand(&has, span);
+        self.cond_br(&has, &inside, &end);
+        self.start(&inside);
+        self.loops.push(Loop { depth: self.scopes.len(), next: head.clone(), end: end.clone() });
+        self.open_scope();
+        let value = self.part(&answer, 1, span);
+        let value = self.operand(&value, span);
+        let value = self.convert(value, &element, &var_ty);
+        let own = self.temp(&value, &var_ty, span);
+        self.dbg_variable(var, &own, &var_ty, span);
+        let live = if self.droppable(&var_ty) { Some(self.flag(true)) } else { None };
+        self.declare(Local { name: var.to_string(), c: own, ty: var_ty, live, heap: false, variant: None });
+        self.stmts(&body.stmts, None);
+        self.close_scope();
+        self.loops.pop();
+        self.br(&head);
+        self.start(&end);
+        nothing()
+    }
+
     fn for_each(&mut self, ty: &'a Type, var: &str, iter: &'a Expr, body: &'a Block) -> Val {
+        if self.info.iterations.contains(&iter.span) {
+            return self.for_next(ty, var, iter, body);
+        }
         let span = iter.span;
         let var_ty = self.lower_here(ty);
         let var_ll = self.ll(&var_ty, ty.span);

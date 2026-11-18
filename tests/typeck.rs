@@ -227,7 +227,7 @@ fn interface_methods_on_generic_parameters() {
 fn loops_and_indexing() {
     ok(&body("int[3] xs = [1, 2, 3]; mut int sum = 0; for (int x in ref xs) { sum += x; } for (int i in 0..3) { sum += xs[i]; }"));
     one_error(&body("int[3] xs = [1, 2, 3]; for (bool x in ref xs) { }"), "expected `bool`, found `int`");
-    one_error(&body("int n = 3; for (int x in copy n) { }"), "needs a range, an array or a list");
+    one_error(&body("int n = 3; for (int x in copy n) { }"), "needs a range, an array, a list, or something with a `next` method");
     one_error(&body("int[3] xs = [1, 2, 3]; int x = copy xs[true];"), "index must be a whole number");
     one_error(&body("int n = 3; int x = copy n[0];"), "cannot be indexed");
     one_error(&body("int[3] xs = [1, true, 3];"), "every element must have the same type");
@@ -393,7 +393,7 @@ fn indexing_uses_the_at_method() {
     one_error(&format!("{decls} void f() {{ Row row = new Row([1, 2, 3]); bool b = copy row[1]; }}"), "expected `bool`, found `int`");
     one_error(&format!("{decls} void f() {{ Row row = new Row([1, 2, 3]); row[0] = 5; }}"), "cannot change `row`");
     one_error(&format!("{decls} void f() {{ Plain p = new Plain(1); int x = copy p[0]; }}"), "a `Plain` cannot be indexed");
-    one_error(&format!("{decls} void f() {{ Plain p = new Plain(1); for (int x in ref p) {{ }} }}"), "needs a range, an array or a list");
+    one_error(&format!("{decls} void f() {{ Plain p = new Plain(1); for (int x in ref p) {{ }} }}"), "needs a range, an array, a list, or something with a `next` method");
 }
 
 #[test]

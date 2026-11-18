@@ -758,6 +758,13 @@ Rules that came with collections:
 - `value[i]` on a `type` calls its `at` method, which must return a reference:
   `ref T at(ref self, copy int index)`. It is used for reading and for `value[i] = x`.
 - `for (T x in ref value)` works on any `type` that has `len` and `at` methods.
+- `for (T x in borrow value)` works on any `type` that has a method
+  `T? next(borrow self)`: the loop takes values until `next` gives `none`. This is how
+  something hands out values that it works out as it goes, or that it gives away.
+  Each value belongs to the round of the loop it came in: it can be moved on, and is
+  released at the end of the round otherwise. The thing that hands them out is changed
+  by the loop, so it is passed with `borrow`, or made right there:
+  `for (String word in new Words(text)) { ... }`.
 - The loop variable and the names in a `switch by` arm are views: the collection or value
   keeps owning what they show.
 - An array passed where a slice is expected becomes a view of all its elements.

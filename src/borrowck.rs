@@ -1013,8 +1013,9 @@ impl<'a> Checker<'a> {
                 self.repeat(|c| {
                     c.open_scope();
                     let id = c.declare(var, State::Set, Kind::Value, loans.clone());
-                    // The collection stays borrowed for the whole loop.
-                    c.vars[id].view = !loans.is_empty();
+                    // The collection stays borrowed for the whole loop. What a `next`
+                    // method hands out belongs to the loop; anything else is a view.
+                    c.vars[id].view = !loans.is_empty() && !c.info.iterations.contains(&iter.span);
                     c.vars[id].alive_until = end;
                     c.discard = true;
                     c.block(body);

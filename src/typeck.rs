@@ -32,6 +32,8 @@ pub struct TypeInfo {
     pub call_maps: HashMap<Span, HashMap<String, Ty>>,
     /// The `move` expressions whose value can be copied. Such a move takes nothing away.
     pub copy_moves: HashSet<Span>,
+    /// The collections of the `for` loops that go through a `next` method.
+    pub iterations: HashSet<Span>,
 }
 
 /// Like `check`, and also returns what the code generator needs.
@@ -61,6 +63,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         types: HashMap::new(),
         call_maps: HashMap::new(),
         copy_moves: HashSet::new(),
+        iterations: HashSet::new(),
         file_starts: &module.file_starts,
         current_file: 0,
         impl_methods: HashSet::new(),
@@ -71,7 +74,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
     }
     c.finish_generics();
     c.diags.sort_by_key(|d| d.span.start);
-    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves })
+    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations })
 }
 
 // ----- types -----
@@ -594,6 +597,7 @@ struct Checker<'a> {
     types: HashMap<Span, Ty>,
     call_maps: HashMap<Span, HashMap<String, Ty>>,
     copy_moves: HashSet<Span>,
+    iterations: HashSet<Span>,
     file_starts: &'a [u32],
     /// The file of the function being checked.
     current_file: usize,
@@ -1331,11 +1335,21 @@ impl<'a> Checker<'a> {
                 let looped = looped.filter(|_| counted);
                 let element = match looped {
                     Some(element) => element,
-                    None => {
-                        let msg = format!("a `for` loop needs a range, an array or a list, found `{}`", strip(&iter_ty));
-                        self.err(msg, iter.span);
-                        Ty::Unknown
-                    }
+                    // Anything with a `next` method hands out its values one by one.
+                    None => match self.iterated(&iter_ty, iter.span) {
+                        Some(element) => {
+                            self.iterations.insert(iter.span);
+                            element
+                        }
+                        None => {
+                            let msg = format!(
+                                "a `for` loop needs a range, an array, a list, or something with a `next` method, found `{}`",
+                                strip(&iter_ty)
+                            );
+                            self.err(msg, iter.span);
+                            Ty::Unknown
+                        }
+                    },
                 };
                 self.coerce(&declared, &element, iter.span);
                 self.scopes.push(HashMap::new());
@@ -1781,6 +1795,32 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// What a `for` loop gets from something that has a method
+    /// `T? next(borrow self)`: the `T`. `None` if `ty` has no such method.
+    fn iterated(&mut self, ty: &Ty, span: Span) -> Option<Ty> {
+        let value = match strip(ty) {
+            Ty::Heap(inner) => strip(inner).clone(),
+            other => other.clone(),
+        };
+        let key = key_of(&value)?;
+        if !self.methods.get(&key).is_some_and(|m| m.iter().any(|f| f.decl.name == "next")) {
+            return None;
+        }
+        let Method::Found(sig, mut map) = self.find_method(ty, "next", span) else { return None };
+        for param in &sig.tparams {
+            map.entry(param.clone()).or_insert(Ty::Unknown);
+        }
+        if sig.self_mode != Some(Mode::Borrow) || !sig.params.is_empty() {
+            return None;
+        }
+        let Ty::Failable(element) = strip(&subst(&sig.ret, &map)).clone() else { return None };
+        // Taking a value out changes the thing that hands them out.
+        if matches!(ty, Ty::Ref(_)) {
+            self.err("a loop takes the values out of this one by one, which changes it: write `borrow` instead of `ref`", span);
+        }
+        Some(*element)
     }
 
     /// Whether a place is reached through a raw pointer, which the compiler does not track.

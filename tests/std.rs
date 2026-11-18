@@ -199,7 +199,7 @@ fn a_map_cannot_be_looped_over_directly() {
     let source = "import std::map; int main() { Map<int, int> m = new Map<int, int>(); for (int v in ref m) { } return 0; }";
     let (map, result) = driver::check_text("main.hkl", &with_std(source));
     let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
-    assert!(rendered[0].contains("a `for` loop needs a range, an array or a list"), "{rendered:#?}");
+    assert!(rendered[0].contains("a `for` loop needs a range, an array, a list, or something with a `next` method"), "{rendered:#?}");
 }
 
 #[test]
@@ -507,4 +507,85 @@ fn output_is_buffered_and_keeps_its_order() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3001, "{}", &text[..text.len().min(200)]);
     assert_eq!((lines[0], lines[1234], lines[2999], lines[3000]), ("line 0", "line 1234", "line 2999", "end"));
+}
+
+#[test]
+fn loops_over_a_next_method() {
+    let source = "import std::io; import std::string; import std::list;
+        type Countdown { int left; }
+        extend Countdown {
+            public int? next(borrow self) {
+                if self.left == 0 { return none; }
+                self.left -= 1;
+                return self.left + 1;
+            }
+        }
+        type Words { String text; int at; }
+        extend Words {
+            public String? next(borrow self) {
+                str all = (ref self.text).as_str();
+                int size = (ref all).len();
+                while self.at < size && (ref all).byte(copy self.at) == 32 { self.at += 1; }
+                if self.at >= size { return none; }
+                int start = copy self.at;
+                while self.at < size && (ref all).byte(copy self.at) != 32 { self.at += 1; }
+                return new String(ref all[start..self.at]);
+            }
+        }
+        type Evens<T> { List<T> items; int at; }
+        extend<T> Evens<T> {
+            public T? next(borrow self) {
+                if self.at >= (ref self.items).len() { return none; }
+                self.at += 2;
+                return copy self.items[self.at - 2];
+            }
+        }
+        int main() {
+            mut Countdown c = new Countdown(3);
+            for (int n in borrow c) { print_int(copy n); print(\" \"); }
+            println(\"\");
+            // The loop is over, so the countdown can be used again; it is used up.
+            for (int n in borrow c) { print_int(copy n); }
+            mut List<String> kept = new List<String>();
+            for (String word in new Words(new String(\"  the quick  brown fox \"), 0)) {
+                if (ref word).len() == 3 { (borrow kept).push(move word); } else { println(ref word); }
+            }
+            println(ref format \"{(ref kept).len()} kept, first {kept[0]}\");
+            mut Words more = new Words(new String(\"a b c d\"), 0);
+            for (String word in borrow more) {
+                if (ref word).as_str() == \"b\" { continue; }
+                if (ref word).as_str() == \"d\" { break; }
+                print(ref word);
+            }
+            println(\"\");
+            mut List<int> numbers = new List<int>();
+            for (int i in 0..5) { (borrow numbers).push(i * 10); }
+            for (int n in new Evens<int>(move numbers, 0)) { print_int(copy n); print(\" \"); }
+            println(\"\");
+            return 0;
+        }";
+    let Some((text, code)) = run_with("next_loops", source, &[]) else { return };
+    assert_eq!(code, 0);
+    assert_eq!(text, "3 2 1 \nquick\nbrown\n2 kept, first the\nac\n0 20 40 \n");
+}
+
+#[test]
+fn loops_over_next_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let (map, result) = driver::check_text("main.hkl", source);
+        let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
+        assert!(rendered.iter().any(|r| r.contains(text)), "expected {text:?} in {rendered:#?}");
+    };
+    let countdown = "type Countdown { int left; } extend Countdown { public int? next(borrow self) { if self.left == 0 { return none; } self.left -= 1; return self.left + 1; } }";
+    fails(&format!("{countdown} int main() {{ Countdown c = new Countdown(3); for (int n in ref c) {{ }} return 0; }}"), "write `borrow` instead of `ref`");
+    fails(&format!("{countdown} int main() {{ mut Countdown c = new Countdown(3); for (bool n in borrow c) {{ }} return 0; }}"), "expected `bool`, found `int`");
+    fails(
+        &format!("{countdown} int main() {{ mut Countdown c = new Countdown(3); for (int n in borrow c) {{ c.left = 9; }} return 0; }}"),
+        "`c` cannot be changed here",
+    );
+    fails("type Plain { int x; } int main() { Plain p = new Plain(1); for (int n in ref p) { } return 0; }", "or something with a `next` method, found `Plain`");
+    fails(
+        "type Odd { int x; } extend Odd { public int next(borrow self) { return 1; } } int main() { mut Odd o = new Odd(1); for (int n in borrow o) { } return 0; }",
+        "or something with a `next` method, found `Odd`",
+    );
 }
