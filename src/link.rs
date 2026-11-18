@@ -50,7 +50,7 @@ pub fn link(files: &mut [LinkFile], prelude: Option<usize>) -> Vec<Diag> {
         let mut scope: HashMap<String, Meaning> = HashMap::new();
         for name in &shared {
             if declared[index].contains_key(name) {
-                scope.insert(name.clone(), Meaning::One(internal(name, index)));
+                scope.insert(name.clone(), Meaning::One(internal(name, index, prelude)));
                 continue;
             }
             let mut sources: Vec<usize> = visible.iter().copied().filter(|v| declared[*v].get(name) == Some(&true)).collect();
@@ -58,7 +58,7 @@ pub fn link(files: &mut [LinkFile], prelude: Option<usize>) -> Vec<Diag> {
             match sources.as_slice() {
                 [] => {}
                 [only] => {
-                    scope.insert(name.clone(), Meaning::One(internal(name, *only)));
+                    scope.insert(name.clone(), Meaning::One(internal(name, *only, prelude)));
                 }
                 _ => {
                     scope.insert(name.clone(), Meaning::Ambiguous);
@@ -67,7 +67,7 @@ pub fn link(files: &mut [LinkFile], prelude: Option<usize>) -> Vec<Diag> {
         }
 
         let imports = files[index].imports.clone();
-        let mut linker = Linker { index, scope, imports, declared: &declared, shared: &shared, diags: &mut diags };
+        let mut linker = Linker { index, scope, imports, declared: &declared, shared: &shared, prelude, diags: &mut diags };
         for item in &mut files[index].items {
             linker.item(item);
         }
@@ -76,8 +76,10 @@ pub fn link(files: &mut [LinkFile], prelude: Option<usize>) -> Vec<Diag> {
 }
 
 /// The internal name of a declaration whose name is used by more than one file.
-fn internal(name: &str, file: usize) -> String {
-    format!("{name}__m{file}")
+/// The prelude keeps its names as they are: the compiler itself refers to some of them,
+/// such as `Error`, `Equal` and `Ordered`.
+fn internal(name: &str, file: usize, prelude: Option<usize>) -> String {
+    if Some(file) == prelude { name.to_string() } else { format!("{name}__m{file}") }
 }
 
 /// The names a file declares at module level that other declarations may share a
@@ -120,13 +122,14 @@ struct Linker<'a> {
     imports: Vec<(Vec<String>, usize)>,
     declared: &'a [HashMap<String, bool>],
     shared: &'a HashSet<String>,
+    prelude: Option<usize>,
     diags: &'a mut Vec<Diag>,
 }
 
 impl Linker<'_> {
     /// The name under which the rest of the compiler knows `name` of file `file`.
     fn name_in(&self, name: &str, file: usize) -> String {
-        if self.shared.contains(name) { internal(name, file) } else { name.to_string() }
+        if self.shared.contains(name) { internal(name, file, self.prelude) } else { name.to_string() }
     }
 
     /// The internal name of one of this file's own declarations.

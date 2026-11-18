@@ -34,6 +34,7 @@ fn run_with(name: &str, source: &str, args: &[&str]) -> Option<(String, i32)> {
         .arg(&runtime_path)
         .arg("-o")
         .arg(&exe)
+        .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
         .output()
         .unwrap();
     assert!(compiled.status.success(), "clang failed:\n{}", String::from_utf8_lossy(&compiled.stderr));
@@ -197,4 +198,187 @@ fn a_key_type_needs_a_hash() {
     let (map, result) = driver::check_text("main.hkl", source);
     let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
     assert!(rendered.iter().any(|r| r.contains("needs `K` to implement `Hash`, but `Point` does not")), "{rendered:#?}");
+}
+
+#[test]
+fn ordering_and_sorting() {
+    let decls = "
+        type Version { int major; int minor; }
+        extend Version with Ordered {
+            bool less(ref self, ref Version other) {
+                if self.major != other.major { return self.major < other.major; }
+                return self.minor < other.minor;
+            }
+        }
+        type Plain { int n; }";
+    let body = "
+        show((\"apple\" < \"banana\") as int); show((\"apple\" > \"banana\") as int); show((\"a\" <= \"a\") as int); show((\"ab\" >= \"abc\") as int);
+        String first = new String(\"pear\"); String second = new String(\"plum\");
+        show((first < second) as int); show((first >= second) as int);
+        Version old = new Version(1, 9); Version new_one = new Version(2, 0);
+        show((old < new_one) as int); show((old > new_one) as int); show((old <= old) as int);
+        show(min(3, 8)); show(max(3, 8)); show(clamp(15, 0, 10)); show(clamp(-4, 0, 10));
+        println(min(\"pear\", \"apple\"));
+        Version newest = max(copy old, copy new_one); show(copy newest.major);
+
+        mut List<int> numbers = new List<int>();
+        for (int i in 0..10) { (borrow numbers).push((i * 7 + 3) % 10); }
+        (borrow numbers).sort();
+        for (int n in ref numbers) { print_int(copy n); } println(\"\");
+        (borrow numbers).reverse();
+        for (int n in ref numbers) { print_int(copy n); } println(\"\");
+
+        mut List<String> words = new List<String>();
+        (borrow words).push(new String(\"pear\")); (borrow words).push(new String(\"fig\")); (borrow words).push(new String(\"apple\")); (borrow words).push(new String(\"plum\"));
+        (borrow words).sort();
+        for (String word in ref words) { print((ref word).as_str()); print(\" \"); } println(\"\");
+
+        mut List<Version> versions = new List<Version>();
+        (borrow versions).push(new Version(2, 1)); (borrow versions).push(new Version(1, 5)); (borrow versions).push(new Version(2, 0));
+        (borrow versions).sort();
+        for (Version v in ref versions) { print_int(copy v.major); print(\".\"); print_int(copy v.minor); print(\" \"); } println(\"\");";
+    let Some(text) = output("ordering", "import std::math;", decls, body) else { return };
+    assert_eq!(text, "1\n0\n1\n0\n1\n0\n1\n0\n1\n3\n8\n10\n0\napple\n2\n0123456789\n9876543210\napple fig pear plum \n1.5 2.0 2.1 \n");
+}
+
+#[test]
+fn a_type_without_an_order_cannot_be_compared_or_sorted() {
+    let fails = |source: &str, text: &str| {
+        let (map, result) = driver::check_text("main.hkl", source);
+        let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
+        assert!(rendered.iter().any(|r| r.contains(text)), "expected {text:?} in {rendered:#?}");
+    };
+    fails("type Plain { int n; } int main() { Plain a = new Plain(1); bool b = a < a; return 0; }", "a `Plain` has no order: implement `Ordered` for it to use `<`");
+    fails("type Plain { int n; } int main() { mut List<Plain> xs = new List<Plain>(); (borrow xs).sort(); return 0; }", "needs `T` to implement `Ordered`, but `Plain` does not");
+    fails("bool f<T>(ref T a, ref T b) { return a < b; } int main() { return 0; }", "add the bound `T: Ordered`");
+    fails("int main() { bool b = \"a\" < 1; return 0; }", "cannot be compared");
+}
+
+#[test]
+fn list_essentials() {
+    let decls = "
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        int sum(ref int[] values) { mut int total = 0; for (int v in ref values) { total += v; } return total; }
+        void line(ref List<int> xs) { for (int x in ref xs) { print_int(copy x); print(\" \"); } println(\"\"); }
+        void owned() {
+            mut List<Res> held = new List<Res>();
+            (borrow held).push(new Res(1)); (borrow held).push(new Res(2)); (borrow held).push(new Res(3));
+            Res taken = (borrow held).remove(1);
+            show(copy taken.id); show((ref held).len());
+            (borrow held).insert(0, new Res(4));
+            (borrow held).swap(0, 2);
+            show(copy held[0].id);
+        }";
+    let body = "
+        mut List<int> xs = new List<int>();
+        for (int i in 0..6) { (borrow xs).push(i * 10); }
+        (borrow xs).insert(0, -1); (borrow xs).insert(4, 25); (borrow xs).insert((ref xs).len(), 99);
+        line(ref xs);
+        show((borrow xs).remove(0)); show((borrow xs).remove(3)); show((borrow xs).remove((ref xs).len() - 1));
+        line(ref xs);
+        (borrow xs).swap(0, 5); line(ref xs);
+        show((ref xs).contains(30) as int); show((ref xs).contains(31) as int);
+        show(sum((ref xs).as_slice())); show(sum(xs[1..4])); show(sum(xs[0..0]));
+        int[] middle = xs[2..5];
+        show((ref middle).len()); show(copy middle[0]);
+        owned(); show(1000);";
+    let Some(text) = output("list_essentials", "", decls, body) else { return };
+    // `owned`: the list ends as [3, 1, 4] and is released last element first; the element
+    // that was taken out (2) was declared after the list, so it is released before it.
+    assert_eq!(text, "-1 0 10 20 25 30 40 50 99 \n-1\n25\n99\n0 10 20 30 40 50 \n50 10 20 30 40 0 \n1\n0\n150\n60\n0\n3\n20\n2\n2\n3\n-2\n-4\n-1\n-3\n1000\n");
+}
+
+#[test]
+fn characters() {
+    let body = "
+        mut String text = new String(\"\");
+        (borrow text).push_char('a'); (borrow text).push_char('\\u{e9}'); (borrow text).push_char('\\u{20ac}'); (borrow text).push_char('\\u{1f600}');
+        show((ref text).len());
+        List<char> letters = chars((ref text).as_str());
+        show((ref letters).len());
+        for (char c in ref letters) { show(c as int); }
+        mut String again = new String(\"\");
+        for (char c in ref letters) { (borrow again).push_char(copy c); }
+        show((text == again) as int);
+        println((ref to_upper(\"Hello, World 1\")).as_str()); println((ref to_lower(\"Hello, World 1\")).as_str());
+        (borrow text).clear(); show((ref text).len());";
+    let Some(text) = output("characters", "import std::text;", "", body) else { return };
+    assert_eq!(text, "10\n4\n97\n233\n8364\n128512\n1\nHELLO, WORLD 1\nhello, world 1\n0\n");
+}
+
+#[test]
+fn map_removal_and_keys() {
+    let decls = "
+        type Res { int id; }
+        extend Res with Drop { void drop(borrow self) { show(-self.id); } }
+        void owned() {
+            mut Map<int, Res> held = new Map<int, Res>();
+            (borrow held).insert(1, new Res(1)); (borrow held).insert(2, new Res(2)); (borrow held).insert(3, new Res(3));
+            switch by (borrow held).remove(2) { some taken => { show(copy taken.id); } none => { show(0); } }
+            show((ref held).len());
+            switch by (borrow held).remove(9) { some taken => { show(copy taken.id); } none => { show(0); } }
+        }";
+    let body = "
+        mut Map<int, int> squares = new Map<int, int>();
+        for (int i in 0..20) { (borrow squares).insert(copy i, i * i); }
+        for (int i in 0..20) { if i % 2 == 0 { (borrow squares).remove(copy i); } }
+        show((ref squares).len()); show((ref squares).contains(4) as int); show(copy squares[5]); show(copy squares[19]);
+        show(copy (ref squares).key_at(0));
+        (borrow squares).insert(4, 16); show(copy squares[4]);
+        (borrow squares).clear(); show((ref squares).len()); show((ref squares).contains(5) as int);
+        (borrow squares).insert(7, 49); show(copy squares[7]);
+        mut Map<char, bool> seen = new Map<char, bool>();
+        (borrow seen).insert('x', true); show((ref seen).contains('x') as int); show((ref seen).contains('y') as int);
+        mut Map<uint8, int> small = new Map<uint8, int>();
+        (borrow small).insert(200, 1); show(copy small[200]);
+        owned(); show(1000);";
+    let Some(text) = output("map_removal", "import std::map;", decls, body) else { return };
+    assert_eq!(text, "10\n0\n25\n361\n1\n16\n0\n0\n49\n1\n0\n1\n2\n-2\n2\n0\n-3\n-1\n1000\n");
+}
+
+#[test]
+fn math_time_and_assert() {
+    let body = "
+        show(abs(-5)); show(abs(5)); show((abs_float(-2.5) * 2.0) as int);
+        show(sqrt(144.0) as int); show(pow(2.0, 10.0) as int);
+        show(floor(2.7) as int); show(ceil(2.1) as int); show(round(2.5) as int); show(floor(-2.5) as int);
+        int before = now_ms(); show((before > 1600000000000) as int); show((cpu_ms() >= 0) as int);
+        assert(1 + 1 == 2, \"arithmetic works\"); show(1);
+        assert(1 + 1 == 3, \"arithmetic is broken\"); show(2);";
+    let source = format!("import std::math; import std::time;\nvoid show(copy int value) {{ print_int(copy value); println(\"\"); }}\nint main() {{\n{body}\nreturn 0;\n}}\n");
+    let Some((text, code)) = run_with("math", &source, &[]) else { return };
+    assert_eq!(text, "5\n5\n5\n12\n1024\n2\n3\n3\n-3\n1\n1\n1\n");
+    assert_eq!(code, 101);
+}
+
+#[test]
+fn reading_lines() {
+    let source = "import std::io; int main() {
+        mut int count = 0;
+        while true {
+            switch by read_line() {
+                some line => { count += 1; print_int(copy count); print(\": \"); println((ref line).as_str()); }
+                none => { break; }
+            }
+        }
+        eprintln(\"done\");
+        return 0;
+    }";
+    // Build through `run_with`, then run again with something to read.
+    let Some(_) = run_with("lines", source, &[]) else { return };
+    let exe = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("std/lines").join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let mut child = Command::new(&exe)
+        .env("HKL_LEAK_CHECK", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"first\r\nsecond line\n\nlast").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), "1: first\n2: second line\n3: \n4: last\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("done"));
+    assert_eq!(output.status.code(), Some(0));
 }

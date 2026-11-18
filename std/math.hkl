@@ -1,0 +1,56 @@
+// `std::math`: numbers.
+
+extern "C" {
+    float hkl_sqrt(copy float value);
+    float hkl_pow(copy float base, copy float exponent);
+    float hkl_floor(copy float value);
+    float hkl_ceil(copy float value);
+    float hkl_round(copy float value);
+}
+
+// The smaller of two values. Works for everything that has an order.
+public T min<T: Ordered>(copy T first, copy T second) {
+    return if second < first { second; } else { first; };
+}
+
+// The larger of two values.
+public T max<T: Ordered>(copy T first, copy T second) {
+    return if first < second { second; } else { first; };
+}
+
+// `value`, kept between `low` and `high`.
+public T clamp<T: Ordered>(copy T value, copy T low, copy T high) {
+    return max(min(copy value, copy high), copy low);
+}
+
+public int abs(copy int value) {
+    return if value < 0 { -value; } else { value; };
+}
+
+public float abs_float(copy float value) {
+    return if value < 0.0 { -value; } else { value; };
+}
+
+public float sqrt(copy float value) {
+    return unsafe { hkl_sqrt(copy value); };
+}
+
+// `base` raised to `exponent`.
+public float pow(copy float base, copy float exponent) {
+    return unsafe { hkl_pow(copy base, copy exponent); };
+}
+
+// The nearest whole number that is not larger.
+public float floor(copy float value) {
+    return unsafe { hkl_floor(copy value); };
+}
+
+// The nearest whole number that is not smaller.
+public float ceil(copy float value) {
+    return unsafe { hkl_ceil(copy value); };
+}
+
+// The nearest whole number; halves go away from zero.
+public float round(copy float value) {
+    return unsafe { hkl_round(copy value); };
+}

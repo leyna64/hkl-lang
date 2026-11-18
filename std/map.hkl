@@ -16,6 +16,60 @@ extend int with Hash {
     }
 }
 
+extend int8 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend int16 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend int32 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend uint8 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend uint16 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend uint32 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend uint64 with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend char with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
+extend bool with Hash {
+    uint64 hash(ref self) {
+        return unsafe { hkl_hash_int(self as int); };
+    }
+}
+
 extend str with Hash {
     uint64 hash(ref self) {
         return unsafe { hkl_hash_str(ref self); };
@@ -71,9 +125,14 @@ extend<K: Hash, V> Map<K, V> {
         return slot;
     }
 
-    // Doubles the number of slots and puts every entry into its new slot.
+    // Doubles the number of slots.
     void grow(borrow self) {
         int wanted = if (ref self.slots).len() == 0 { 8; } else { (ref self.slots).len() * 2; };
+        (borrow self).refill(copy wanted);
+    }
+
+    // Makes `wanted` slots and puts every entry into its slot.
+    void refill(borrow self, copy int wanted) {
         (borrow self.slots).clear();
         for (int i in 0..wanted) {
             (borrow self.slots).push(-1);
@@ -115,6 +174,25 @@ extend<K: Hash, V> Map<K, V> {
         }
         int index = copy self.slots[(ref self).slot_of(ref key)];
         return self.entries[index].value;
+    }
+
+    // Takes the value stored under `key` out of the map, together with its key.
+    // Gives `none` if there is no such key.
+    public V? remove(borrow self, ref K key) {
+        if !(ref self).contains(ref key) {
+            return none;
+        }
+        int index = copy self.slots[(ref self).slot_of(ref key)];
+        V value = (borrow self.entries).remove(copy index).value;
+        // The entries after the removed one have moved, so every slot is set again.
+        (borrow self).refill((ref self.slots).len());
+        return value;
+    }
+
+    // Removes every entry.
+    public void clear(borrow self) {
+        (borrow self.entries).clear();
+        (borrow self.slots).clear();
     }
 
     // The key and the value of the entry that was added as number `index`, counted from

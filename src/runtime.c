@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <time.h>
 
 typedef struct {
     const uint8_t* ptr;
@@ -174,6 +176,79 @@ hkl_str hkl_arg(int64_t index) {
     const char* word = hkl_argv[hkl_index(index, hkl_argc)];
     hkl_str text = { (const uint8_t*)word, (int64_t)strlen(word) };
     return text;
+}
+
+/* The order of two texts, byte by byte: negative, zero or positive. */
+int64_t hkl_str_cmp(hkl_str* first, hkl_str* second) {
+    int64_t shared = first->len < second->len ? first->len : second->len;
+    int order = memcmp(first->ptr, second->ptr, (size_t)shared);
+    if (order != 0) {
+        return order;
+    }
+    return first->len < second->len ? -1 : (first->len > second->len ? 1 : 0);
+}
+
+/* ----- std::io ----- */
+
+void hkl_print_err(hkl_str* text) {
+    fflush(stdout);
+    fwrite(text->ptr, 1, (size_t)text->len, stderr);
+}
+
+static char* hkl_line = NULL;
+static int64_t hkl_line_len = 0;
+static int64_t hkl_line_cap = 0;
+
+/* Reads one line from the input into a buffer the runtime keeps. Returns its length
+   without the line break, or -1 at the end of the input. */
+int64_t hkl_line_read(void) {
+    hkl_line_len = 0;
+    int c = getchar();
+    if (c == EOF) {
+        return -1;
+    }
+    while (c != EOF && c != '\n') {
+        if (hkl_line_len == hkl_line_cap) {
+            hkl_line_cap = hkl_line_cap == 0 ? 128 : hkl_line_cap * 2;
+            hkl_line = realloc(hkl_line, (size_t)hkl_line_cap);
+            if (hkl_line == NULL) {
+                hkl_stop("out of memory", 13);
+            }
+        }
+        hkl_line[hkl_line_len++] = (char)c;
+        c = getchar();
+    }
+    if (hkl_line_len > 0 && hkl_line[hkl_line_len - 1] == '\r') {
+        hkl_line_len -= 1;
+    }
+    return hkl_line_len;
+}
+
+hkl_str hkl_line_text(void) {
+    hkl_str text = { (const uint8_t*)hkl_line, hkl_line_len };
+    return text;
+}
+
+/* ----- std::math ----- */
+
+double hkl_sqrt(double value) { return sqrt(value); }
+double hkl_pow(double base, double exponent) { return pow(base, exponent); }
+double hkl_floor(double value) { return floor(value); }
+double hkl_ceil(double value) { return ceil(value); }
+double hkl_round(double value) { return round(value); }
+
+/* ----- std::time ----- */
+
+/* Milliseconds since the start of 1970. */
+int64_t hkl_now_ms(void) {
+    struct timespec now;
+    timespec_get(&now, TIME_UTC);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Milliseconds of processor time this program has used. */
+int64_t hkl_cpu_ms(void) {
+    return (int64_t)clock() * 1000 / CLOCKS_PER_SEC;
 }
 
 /* ----- std::text ----- */

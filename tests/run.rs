@@ -320,9 +320,6 @@ fn switch_looks_inside_optional_values_and_errors() {
 }
 
 const ORDER: &str = "
-interface Ordered: Equal { bool less(ref self, ref Self other); }
-extend int with Equal { bool equal(ref self, ref int other) { return self == other; } }
-extend int with Ordered { bool less(ref self, ref int other) { return self < other; } }
 type Money { int cents; }
 extend Money with Equal { bool equal(ref self, ref Money other) { return self.cents == other.cents; } }
 extend Money with Ordered { bool less(ref self, ref Money other) { return self.cents < other.cents; } }

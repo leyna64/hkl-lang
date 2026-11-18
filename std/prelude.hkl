@@ -13,6 +13,7 @@ extern "C" {
     ptr<uint8> hkl_mem_alloc(copy int size);
     ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size);
     void hkl_mem_free(copy ptr<uint8> data);
+    int hkl_str_cmp(ref str first, ref str second);
 }
 
 public void print(ref str text) {
@@ -62,6 +63,97 @@ public int size_of<T>() {
 // without it is compared part by part.
 public interface Equal {
     bool equal(ref self, ref Self other);
+}
+
+// A type whose values have an order. `<`, `>`, `<=` and `>=` use it, and so does
+// sorting. Numbers and characters have it built in; text is ordered byte by byte.
+public interface Ordered {
+    bool less(ref self, ref Self other);
+}
+
+extend int8 with Ordered {
+    bool less(ref self, ref int8 other) {
+        return self < other;
+    }
+}
+
+extend int16 with Ordered {
+    bool less(ref self, ref int16 other) {
+        return self < other;
+    }
+}
+
+extend int32 with Ordered {
+    bool less(ref self, ref int32 other) {
+        return self < other;
+    }
+}
+
+extend int with Ordered {
+    bool less(ref self, ref int other) {
+        return self < other;
+    }
+}
+
+extend uint8 with Ordered {
+    bool less(ref self, ref uint8 other) {
+        return self < other;
+    }
+}
+
+extend uint16 with Ordered {
+    bool less(ref self, ref uint16 other) {
+        return self < other;
+    }
+}
+
+extend uint32 with Ordered {
+    bool less(ref self, ref uint32 other) {
+        return self < other;
+    }
+}
+
+extend uint64 with Ordered {
+    bool less(ref self, ref uint64 other) {
+        return self < other;
+    }
+}
+
+extend float32 with Ordered {
+    bool less(ref self, ref float32 other) {
+        return self < other;
+    }
+}
+
+extend float with Ordered {
+    bool less(ref self, ref float other) {
+        return self < other;
+    }
+}
+
+extend char with Ordered {
+    bool less(ref self, ref char other) {
+        return self < other;
+    }
+}
+
+extend str with Ordered {
+    bool less(ref self, ref str other) {
+        int order = unsafe { hkl_str_cmp(ref self, ref other); };
+        return order < 0;
+    }
+}
+
+// Stops the program with `message` unless `condition` holds.
+public void assert(copy bool condition, ref str message) {
+    if !condition {
+        panic(ref message);
+    }
+}
+
+// A view of `len` elements starting at `data`. The compiler replaces every call.
+public T[] slice_of<T>(copy ptr<T> data, copy int len) {
+    return [];
 }
 
 public enum Error {
@@ -147,6 +239,80 @@ extend<T> List<T> {
         }
     }
 
+    // Puts `value` at `index`. What was there, and everything after it, moves up by one.
+    public void insert(borrow self, copy int index, move T value) {
+        if index < 0 || index > self.len {
+            panic("list index out of range");
+        }
+        if self.len == self.cap {
+            (borrow self).grow();
+        }
+        unsafe {
+            mut int i = copy self.len;
+            while i > index {
+                self.data[i] = move self.data[i - 1];
+                i -= 1;
+            }
+            self.data[index] = move value;
+        }
+        self.len += 1;
+    }
+
+    // Takes the element at `index` out. Everything after it moves down by one.
+    public T remove(borrow self, copy int index) {
+        if index < 0 || index >= self.len {
+            panic("list index out of range");
+        }
+        self.len -= 1;
+        unsafe {
+            T removed = move self.data[index];
+            for (int i in index..self.len) {
+                self.data[i] = move self.data[i + 1];
+            }
+            return removed;
+        }
+    }
+
+    // Exchanges the elements at two places.
+    public void swap(borrow self, copy int first, copy int second) {
+        if first < 0 || first >= self.len || second < 0 || second >= self.len {
+            panic("list index out of range");
+        }
+        unsafe {
+            T held = move self.data[first];
+            self.data[first] = move self.data[second];
+            self.data[second] = move held;
+        }
+    }
+
+    // Puts the elements in the opposite order.
+    public void reverse(borrow self) {
+        mut int low = 0;
+        mut int high = self.len - 1;
+        while low < high {
+            (borrow self).swap(copy low, copy high);
+            low += 1;
+            high -= 1;
+        }
+    }
+
+    // A view of all elements. This is what `list[a..b]` takes its part from.
+    public T[] as_slice(ref self) {
+        return unsafe { slice_of::<T>(copy self.data, copy self.len); };
+    }
+
+    // Whether some element is equal to `value`.
+    public bool contains(ref self, ref T value) {
+        for (int i in 0..self.len) {
+            unsafe {
+                if self.data[i] == value {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     // Removes every element, releasing each one.
     public void clear(borrow self) {
         while self.len > 0 {
@@ -163,6 +329,41 @@ extend<T> List<T> with Drop {
         (borrow self).clear();
         unsafe {
             hkl_mem_free(self.data as ptr<uint8>);
+        }
+    }
+}
+
+extend<T: Ordered> List<T> {
+    // Moves the element at `start` down until neither of its two followers is larger.
+    void sift(borrow self, copy int start, copy int end) {
+        mut int root = copy start;
+        while root * 2 + 1 < end {
+            mut int child = root * 2 + 1;
+            unsafe {
+                if child + 1 < end && self.data[child] < self.data[child + 1] {
+                    child += 1;
+                }
+                if !(self.data[root] < self.data[child]) {
+                    return;
+                }
+            }
+            (borrow self).swap(copy root, copy child);
+            root = copy child;
+        }
+    }
+
+    // Puts the elements in ascending order. Equal elements may change places.
+    public void sort(borrow self) {
+        mut int start = self.len / 2;
+        while start > 0 {
+            start -= 1;
+            (borrow self).sift(copy start, copy self.len);
+        }
+        mut int end = copy self.len;
+        while end > 1 {
+            end -= 1;
+            (borrow self).swap(0, copy end);
+            (borrow self).sift(0, copy end);
         }
     }
 }
@@ -220,6 +421,31 @@ extend String {
         (borrow self.bytes).push(copy byte);
     }
 
+    // Adds one character, written as UTF-8.
+    public void push_char(borrow self, copy char value) {
+        uint32 code = value as uint32;
+        if code < 128 {
+            (borrow self.bytes).push(code as uint8);
+        } else if code < 2048 {
+            (borrow self.bytes).push((192 + code / 64) as uint8);
+            (borrow self.bytes).push((128 + code % 64) as uint8);
+        } else if code < 65536 {
+            (borrow self.bytes).push((224 + code / 4096) as uint8);
+            (borrow self.bytes).push((128 + code / 64 % 64) as uint8);
+            (borrow self.bytes).push((128 + code % 64) as uint8);
+        } else {
+            (borrow self.bytes).push((240 + code / 262144) as uint8);
+            (borrow self.bytes).push((128 + code / 4096 % 64) as uint8);
+            (borrow self.bytes).push((128 + code / 64 % 64) as uint8);
+            (borrow self.bytes).push((128 + code % 64) as uint8);
+        }
+    }
+
+    // Makes the text empty.
+    public void clear(borrow self) {
+        (borrow self.bytes).clear();
+    }
+
     public void push_str(borrow self, ref str text) {
         for (int i in 0..(ref text).len()) {
             (borrow self.bytes).push((ref text).byte(copy i));
@@ -239,6 +465,12 @@ extend String {
 extend String with Equal {
     bool equal(ref self, ref String other) {
         return self.bytes == other.bytes;
+    }
+}
+
+extend String with Ordered {
+    bool less(ref self, ref String other) {
+        return (ref self).as_str() < (ref other).as_str();
     }
 }
 

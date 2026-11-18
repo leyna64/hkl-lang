@@ -19,6 +19,9 @@ const STD: &[(&str, &str)] = &[
     ("env", include_str!("../std/env.hkl")),
     ("process", include_str!("../std/process.hkl")),
     ("map", include_str!("../std/map.hkl")),
+    ("io", include_str!("../std/io.hkl")),
+    ("math", include_str!("../std/math.hkl")),
+    ("time", include_str!("../std/time.hkl")),
 ];
 
 /// Declarations available to every program without an import.

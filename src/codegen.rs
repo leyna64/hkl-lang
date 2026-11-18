@@ -1315,6 +1315,13 @@ impl<'a> Gen<'a> {
         if !is_void(&value.ty) {
             let code = self.coerce(value, &dest.ty, expr.span);
             self.line(format!("{} = {code};", dest.c));
+            // A variable used as the value of a block is handed on, not copied.
+            if let ExprKind::Path(segments) = &expr.kind {
+                let moded = self.block_modes.contains_key(&expr.span);
+                if let (1, false, Some(live)) = (segments.len(), moded, self.local(&segments[0].name).and_then(|l| l.live)) {
+                    self.line(format!("{live} = false;"));
+                }
+            }
         }
     }
 
@@ -2097,6 +2104,18 @@ impl<'a> Gen<'a> {
         let int = Ty::Prim(PrimTy::Int64);
         let lo = self.temp(&lo_code, &int, span);
         let hi = self.temp(&hi_code, &int, span);
+        // A list hands out a view of its elements, and the range is taken from that.
+        let recv_val = match strip(&recv_val.ty).clone() {
+            named @ Ty::Named(..) => match self.find_method(&named, "as_slice", &HashMap::new(), span) {
+                Some(method) => {
+                    let (expected, ret) = self.signature(method.decl, method.self_ty.as_ref(), &method.map);
+                    let pointer = self.coerce(recv_val, &expected[0], span);
+                    self.emit_call(format!("{}({pointer})", method.c), ret, true, span)
+                }
+                None => recv_val,
+            },
+            _ => recv_val,
+        };
         let (base, len, ty) = match strip(&recv_val.ty).clone() {
             Ty::Array(inner, len) => {
                 let r = self.place(recv_val, span);
@@ -2350,6 +2369,17 @@ impl<'a> Gen<'a> {
                     return Val { code: format!("((int64_t)sizeof({c_ty}))"), ty: Ty::Prim(PrimTy::Int64), lvalue: false };
                 }
             }
+            // `slice_of::<T>(data, len)` is a view of `len` elements starting at `data`.
+            if first == "slice_of" && args.len() == 2 {
+                if let Some(element) = map.get("T").cloned() {
+                    let (expected, _) = self.signature(decl, None, &map);
+                    let codes = self.args(args, &expected);
+                    self.flush_consumes();
+                    let ty = Ty::Slice(Box::new(element));
+                    let c_ty = self.ctype(&ty, span);
+                    return Val { code: format!("(({c_ty}){{ {}, {} }})", codes[0], codes[1]), ty, lvalue: false };
+                }
+            }
             let c = if is_extern {
                 decl.c_name.clone().unwrap_or_else(|| first.to_string())
             } else {
@@ -2445,6 +2475,29 @@ impl<'a> Gen<'a> {
         }
 
         let right = self.value(rhs);
+        if matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) {
+            let plain = |t: &Ty| matches!(t, Ty::Prim(p) if *p != PrimTy::Str) || matches!(t, Ty::IntLit | Ty::FloatLit);
+            if !plain(&left.ty) || !plain(&right.ty) {
+                // Anything but a number or a character is ordered by its `less`.
+                let compared = if plain(&left.ty) { right.ty.clone() } else { left.ty.clone() };
+                let Some(less) = self.find_method(&compared, "less", &HashMap::new(), expr.span) else {
+                    self.unsupported(&format!("ordering two `{compared}` values"), expr.span);
+                    return nothing();
+                };
+                let (expected, ret) = self.signature(less.decl, less.self_ty.as_ref(), &less.map);
+                let a = self.coerce(left, &expected[0], expr.span);
+                let b = self.coerce(right, &expected[1], expr.span);
+                // `a > b` is `b < a`; `a <= b` is "not `b < a`"; `a >= b` is "not `a < b`".
+                let (first, second, not) = match op {
+                    BinOp::Lt => (a, b, ""),
+                    BinOp::Gt => (b, a, ""),
+                    BinOp::Le => (b, a, "!"),
+                    _ => (a, b, "!"),
+                };
+                let result = self.emit_call(format!("{}({first}, {second})", less.c), ret, true, expr.span);
+                return Val { code: format!("({not}{})", result.code), ty, lvalue: false };
+            }
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_));
             if left.ty == Ty::Prim(PrimTy::Str) || right.ty == Ty::Prim(PrimTy::Str) {

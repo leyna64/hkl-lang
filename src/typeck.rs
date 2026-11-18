@@ -1091,6 +1091,15 @@ impl<'a> Checker<'a> {
     fn infer(&mut self, expr: &'a Expr) -> Ty {
         let ty = self.infer_inner(expr);
         self.types.insert(expr.span, ty.clone());
+        // Remember which variables and parts of them can simply be copied. Used as the
+        // value of a block or a `return`, such a one stays; any other is moved.
+        let is_place = matches!(
+            expr.kind,
+            ExprKind::Path(_) | ExprKind::SelfValue | ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. }
+        );
+        if is_place && self.copyable(strip(&ty), &mut HashSet::new()) {
+            self.copy_moves.insert(expr.span);
+        }
         // A `mode` block gives this variable a mode that was not written out.
         match self.block_modes.get(&expr.span) {
             Some(mode) if !matches!(expr.kind, ExprKind::Mode { .. }) => self.apply_mode(*mode, expr, ty, expr.span),
@@ -1810,8 +1819,20 @@ impl<'a> Checker<'a> {
             }
             BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
                 let chars = l == Ty::Prim(PrimTy::Char) && r == Ty::Prim(PrimTy::Char);
-                if !chars {
+                let plain = |t: &Ty| is_number(t) || *t == Ty::Unknown;
+                if chars {
+                    // Characters compare by their code.
+                } else if plain(&l) && plain(&r) {
                     self.numeric(op, &l, &r, span);
+                } else if !assignable(&l, &r) && !assignable(&r, &l) {
+                    self.err(format!("a `{l}` cannot be compared with a `{r}`"), span);
+                } else if !self.implements(&l, "Ordered") {
+                    // Anything but a number or a character is ordered by its `less`.
+                    let msg = match &l {
+                        Ty::Param(name) => format!("`{name}` has no order here: add the bound `{name}: Ordered` to use `{}`", op_word(op)),
+                        _ => format!("a `{l}` has no order: implement `Ordered` for it to use `{}`", op_word(op)),
+                    };
+                    self.err(msg, span);
                 }
                 bool_ty()
             }
