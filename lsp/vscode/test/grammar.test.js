@@ -28,7 +28,13 @@ extend Shape with HasArea {
     }
 }
 
+import geometry::shapes;
+
 int! main() {
+    int first = pair.0.1 + heap_value;
+    function<int(copy int)> chosen = shapes::double_area;
+    geometry::shapes::Rect room = pick::<int>(1);
+    Maybe<int> found = Maybe<int>::Just(1);
     mut List<int> items = new List<int>();
     str text = "tab\\there \\q";
     char c = '\\n';
@@ -103,6 +109,24 @@ async function main() {
     expect('3.14', 'constant.numeric.float.hkl');
     expect('default', 'keyword.control.hkl');
     expect('0x1F', 'constant.numeric.hex.hkl');
+    expect('import', 'storage.type.hkl');
+    expect('geometry', 'entity.name.namespace.hkl');
+    expect('shapes', 'entity.name.namespace.hkl');
+    // `pair.0.1` reads two parts of a tuple; it is not the number 0.1.
+    expect('0', 'constant.numeric.integer.hkl', 0);
+    expect('1', 'constant.numeric.integer.hkl', 0);
+    expect('heap_value', 'variable.other.hkl');
+    expect('function', 'support.type.hkl');
+    // A module in front of a name; `pick::<int>` is a call with generic arguments.
+    expect('shapes', 'entity.name.namespace.hkl', 1);
+    expect('double_area', 'variable.other.hkl');
+    expect('geometry', 'entity.name.namespace.hkl', 1);
+    expect('shapes', 'entity.name.namespace.hkl', 2);
+    expect('Rect', 'entity.name.type.hkl');
+    expect('pick', 'entity.name.function.hkl');
+    expect('Maybe', 'entity.name.type.hkl', 1);
+    expect('Just', 'variable.other.enummember.hkl');
+    expect('Shape', 'entity.name.type.hkl', 2); // In `Shape::Circle`.
     expect('int', 'support.type.primitive.hkl');
     expect('!', 'keyword.operator.logical.hkl');
     expect('main', 'entity.name.function.hkl');

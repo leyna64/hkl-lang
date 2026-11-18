@@ -10,39 +10,53 @@ mod text;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use hklc::token::{Kw, PrimTy, Tok};
 use serde_json::{Value, json};
 
-use analysis::{Analysis, Symbol};
-use scan::{Kind, Scan};
+use analysis::{Analysis, OpenFiles, Symbol};
+use scan::{Decl, Kind, Scan};
 use text::LineIndex;
+
+/// A module the document imports itself, as far as the editor features need it. The
+/// modules those import are not listed: a file only sees what it imports directly.
+struct ImportedDoc {
+    /// `None` for a module of the standard library: it is part of the compiler and
+    /// has no file to open.
+    uri: Option<String>,
+    /// How messages name the module: `geometry/shapes.hkl`, `std/text.hkl`.
+    name: String,
+    text: String,
+    index: LineIndex,
+    scan: Scan,
+    /// The `import` statement of the document that names this module.
+    statement: (usize, usize),
+}
 
 struct Doc {
     text: String,
     version: Value,
     index: LineIndex,
+    /// Where the document is on disk; `None` for one that was never saved.
+    path: Option<PathBuf>,
     /// The check of exactly this `text`; `None` after an edit until it is checked again.
     analysis: Option<Analysis>,
-    /// The outline from the last time the document parsed.
-    outline: Vec<Symbol>,
     scan: Option<Scan>,
+    /// The outline and the imports from the last time the document parsed.
+    outline: Vec<Symbol>,
+    imports: Vec<ImportedDoc>,
 }
 
 impl Doc {
-    fn new(text: String, version: Value) -> Doc {
+    fn new(uri: &str, text: String, version: Value) -> Doc {
         let index = LineIndex::new(&text);
-        Doc { text, version, index, analysis: None, outline: Vec::new(), scan: None }
+        Doc { text, version, index, path: uri_to_path(uri), analysis: None, scan: None, outline: Vec::new(), imports: Vec::new() }
     }
 
     fn range(&self, start: usize, end: usize) -> Value {
-        let (start_line, start_col) = self.index.position(&self.text, start);
-        let (end_line, end_col) = self.index.position(&self.text, end);
-        json!({
-            "start": { "line": start_line, "character": start_col },
-            "end": { "line": end_line, "character": end_col },
-        })
+        range(&self.index, &self.text, start, end)
     }
 
     /// The byte offset of the `position` in a request's parameters.
@@ -53,23 +67,71 @@ impl Doc {
         self.index.offset(&self.text, line, character)
     }
 
-    fn analysis(&mut self) -> &Analysis {
-        if self.analysis.is_none() {
-            let analysis = analysis::analyze_guarded(&self.text);
-            if let Some(symbols) = &analysis.symbols {
-                self.outline = symbols.clone();
-            }
-            self.analysis = Some(analysis);
-        }
-        self.analysis.as_ref().unwrap()
+    /// The results of `Server::check`, which runs before every request handler.
+    fn checked(&self) -> (&Analysis, &Scan) {
+        (self.analysis.as_ref().expect("the document is checked"), self.scan.as_ref().expect("the document is scanned"))
     }
 
-    fn scan(&mut self) -> &Scan {
-        if self.scan.is_none() {
-            self.scan = Some(scan::scan(&self.text));
-        }
-        self.scan.as_ref().unwrap()
+    /// Every declaration the document can see: its own first, then those of the files
+    /// it imports, then the prelude's.
+    fn visible_decls(&self) -> impl Iterator<Item = &Decl> {
+        let (_, scan) = self.checked();
+        let imported = self.imports.iter().flat_map(|file| &file.scan.decls);
+        scan.decls.iter().chain(imported).chain(&scan::prelude().decls)
     }
+}
+
+fn range(index: &LineIndex, text: &str, start: usize, end: usize) -> Value {
+    let (start_line, start_col) = index.position(text, start);
+    let (end_line, end_col) = index.position(text, end);
+    json!({
+        "start": { "line": start_line, "character": start_col },
+        "end": { "line": end_line, "character": end_col },
+    })
+}
+
+// ----- file URIs -----
+
+/// The path of a `file:` URI: `file:///c%3A/code/main.hkl` is `c:\code\main.hkl`.
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut raw = rest.bytes();
+    while let Some(b) = raw.next() {
+        if b != b'%' {
+            bytes.push(b);
+            continue;
+        }
+        let hex = [raw.next()?, raw.next()?];
+        bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    if cfg!(windows) {
+        // `/c:/code` names the drive after the first slash.
+        let drive = path.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(2) == Some(&b':');
+        return Some(PathBuf::from(path[drive as usize..].replace('/', "\\")));
+    }
+    Some(PathBuf::from(path))
+}
+
+fn path_to_uri(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file://");
+    if !text.starts_with('/') {
+        uri.push('/');
+    }
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 struct Server {
@@ -128,13 +190,71 @@ impl Server {
 
     // ----- checking -----
 
+    /// Checks a document, unless its text has been checked already.
+    fn check(&mut self, uri: &str) {
+        if self.docs.get(uri).is_none_or(|doc| doc.analysis.is_some()) {
+            return;
+        }
+        // Imported files are read from the editor when they are open there.
+        let mut open = OpenFiles::new();
+        let mut open_uris: HashMap<String, &str> = HashMap::new();
+        for (uri, doc) in &self.docs {
+            if let Some(path) = &doc.path {
+                open.insert(analysis::path_key(path), doc.text.clone());
+                open_uris.insert(analysis::path_key(path), uri);
+            }
+        }
+        let doc = &self.docs[uri];
+        let analysis = analysis::analyze_guarded(&doc.text, doc.path.as_deref(), open);
+        // While the syntax is broken, the last outline and imports stay.
+        let parsed = analysis.symbols.as_ref().map(|symbols| {
+            let imports: Vec<ImportedDoc> = analysis
+                .imports
+                .iter()
+                .filter(|file| file.direct)
+                .map(|file| ImportedDoc {
+                    // An open file keeps the URI the editor knows it by.
+                    uri: file.path.as_ref().map(|path| {
+                        open_uris.get(&analysis::path_key(path)).map_or_else(|| path_to_uri(path), |uri| uri.to_string())
+                    }),
+                    name: file.name.clone(),
+                    text: file.text.clone(),
+                    index: LineIndex::new(&file.text),
+                    scan: scan::scan(&file.text, &[]),
+                    statement: file.via,
+                })
+                .collect();
+            (symbols.clone(), imports)
+        });
+
+        let doc = self.docs.get_mut(uri).unwrap();
+        if let Some((outline, imports)) = parsed {
+            (doc.outline, doc.imports) = (outline, imports);
+        }
+        let imported: Vec<&Scan> = doc.imports.iter().map(|file| &file.scan).collect();
+        doc.scan = Some(scan::scan(&doc.text, &imported));
+        doc.analysis = Some(analysis);
+    }
+
+    /// An edit to one file can change what is right in the files that import it, so
+    /// every open document is checked again.
+    fn invalidate_all(&mut self) {
+        for (uri, doc) in &mut self.docs {
+            doc.analysis = None;
+            doc.scan = None;
+            self.dirty.insert(uri.clone());
+        }
+    }
+
     /// Checks every edited document and publishes its errors and warnings.
     fn publish_dirty(&mut self) {
         for uri in std::mem::take(&mut self.dirty) {
-            let Some(doc) = self.docs.get_mut(&uri) else { continue };
-            doc.analysis();
-            let doc = &self.docs[&uri];
-            let diagnostics: Vec<Value> = doc.analysis.iter().flat_map(|a| &a.problems)
+            self.check(&uri);
+            let Some(doc) = self.docs.get(&uri) else { continue };
+            let diagnostics: Vec<Value> = doc
+                .analysis
+                .iter()
+                .flat_map(|a| &a.problems)
                 .map(|p| {
                     json!({
                         "range": doc.range(p.start, p.end),
@@ -182,8 +302,10 @@ impl Server {
         self.reply(id, result);
     }
 
-    fn with_doc(&mut self, uri: &str, f: impl FnOnce(&mut Doc) -> Value) -> Value {
-        self.docs.get_mut(uri).map_or(Value::Null, f)
+    /// Answers a request about a document, which is checked first if it was edited.
+    fn with_doc(&mut self, uri: &str, f: impl FnOnce(&Doc) -> Value) -> Value {
+        self.check(uri);
+        self.docs.get(uri).map_or(Value::Null, f)
     }
 
     fn notification(&mut self, method: &str, params: &Value, uri: String) {
@@ -191,23 +313,26 @@ impl Server {
             "textDocument/didOpen" => {
                 let document = &params["textDocument"];
                 let text = document["text"].as_str().unwrap_or("").to_string();
-                self.docs.insert(uri.clone(), Doc::new(text, document["version"].clone()));
-                self.dirty.insert(uri);
+                self.docs.insert(uri.clone(), Doc::new(&uri, text, document["version"].clone()));
+                self.invalidate_all();
             }
             "textDocument/didChange" => {
                 // The server asks for full-document sync, so the last change is the whole text.
                 let text = params["contentChanges"].as_array().and_then(|changes| changes.last()).and_then(|c| c["text"].as_str());
                 if let Some(text) = text {
-                    let outline = self.docs.remove(&uri).map(|doc| doc.outline).unwrap_or_default();
-                    let mut doc = Doc::new(text.to_string(), params["textDocument"]["version"].clone());
-                    doc.outline = outline;
-                    self.docs.insert(uri.clone(), doc);
-                    self.dirty.insert(uri);
+                    let mut doc = Doc::new(&uri, text.to_string(), params["textDocument"]["version"].clone());
+                    if let Some(old) = self.docs.remove(&uri) {
+                        (doc.outline, doc.imports) = (old.outline, old.imports);
+                    }
+                    self.docs.insert(uri, doc);
+                    self.invalidate_all();
                 }
             }
             "textDocument/didClose" => {
+                // The other documents see the file as it is on disk again.
                 self.docs.remove(&uri);
                 self.dirty.remove(&uri);
+                self.invalidate_all();
                 self.notify("textDocument/publishDiagnostics", json!({ "uri": uri, "diagnostics": [] }));
             }
             _ => {}
@@ -235,9 +360,8 @@ fn capabilities() -> Value {
 
 // ----- requests -----
 
-fn semantic_tokens(doc: &mut Doc) -> Value {
-    doc.scan();
-    let scan = doc.scan.as_ref().unwrap();
+fn semantic_tokens(doc: &Doc) -> Value {
+    let (_, scan) = doc.checked();
     let mut data: Vec<u32> = Vec::with_capacity(scan.highlights.len() * 5);
     let (mut last_line, mut last_col) = (0, 0);
     for h in &scan.highlights {
@@ -252,11 +376,9 @@ fn semantic_tokens(doc: &mut Doc) -> Value {
     json!({ "data": data })
 }
 
-fn hover(doc: &mut Doc, params: &Value) -> Value {
+fn hover(doc: &Doc, params: &Value) -> Value {
     let offset = doc.offset(params);
-    doc.scan();
-    doc.analysis();
-    let (scan, analysis) = (doc.scan.as_ref().unwrap(), doc.analysis.as_ref().unwrap());
+    let (analysis, scan) = doc.checked();
     let Some((_, token)) = scan.token_at(offset) else { return Value::Null };
     let (start, end) = (token.span.start as usize, token.span.end as usize);
 
@@ -272,18 +394,24 @@ fn hover(doc: &mut Doc, params: &Value) -> Value {
     if let Some(note) = keyword_note(&token.tok) {
         lines.push(note.to_string());
     }
-    // A declaration in this file or the prelude says more than a bare type.
-    if let Tok::Ident(name) | Tok::TypeIdent(name) = &token.tok {
+    // A declaration says more than a bare type: the document's own, else an imported
+    // file's, else the prelude's.
+    if let Some(name) = scan.name_at(offset) {
+        let own = scan.find(&name, Some(offset)).into_iter().map(|d| (d, doc.text.as_str(), None));
+        let imported = doc
+            .imports
+            .iter()
+            .flat_map(|file| file.scan.find(&name, None).into_iter().map(|d| (d, file.text.as_str(), Some(file.name.as_str()))));
+        let library = scan::prelude().find(&name, None).into_iter().map(|d| (d, hklc::driver::PRELUDE, None));
         let mut seen = HashSet::new();
-        let own = scan.definitions(offset).into_iter().map(|d| (d, doc.text.as_str()));
-        let library = scan::prelude().decls.iter().filter(|d| d.name == *name).map(|d| (d, hklc::driver::PRELUDE));
-        for (decl, source) in own.chain(library) {
+        for (decl, source, module) in own.chain(imported).chain(library) {
             if matches!(decl.kind, Kind::Parameter | Kind::TypeParameter) {
                 continue;
             }
             let line = declaration_line(source, decl.start);
             if seen.insert(line.clone()) && seen.len() <= 4 {
-                lines.push(format!("```hkl\n{line}\n```"));
+                let from = module.map_or(String::new(), |module| format!("\n\nfrom `{module}`"));
+                lines.push(format!("```hkl\n{line}\n```{from}"));
             }
         }
     }
@@ -317,6 +445,9 @@ fn keyword_note(tok: &Tok) -> Option<&'static str> {
         Kw::Heap => "`heap`: guaranteed heap allocation; the value is an owning `heap<T>`.",
         Kw::Stack => "`stack`: guaranteed stack allocation; a compile error if impossible.",
         Kw::Dynamic => "`dynamic<...>`: the compiler generates one specialised copy of the code per enum variant.",
+        Kw::Function => "`function<Result(mode Type, ...)>`: a function as a value. There are no closures.",
+        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the `public` names of the modules it imports itself.",
+        Kw::Public => "`public`: visible in the files that import this one. Everything else is private to its file.",
         Kw::Failable => "`failable<T>`, written `T?`: a `T` or nothing.",
         Kw::Errorable => "`errorable<T, E>`, written `T!E` (`T!` for the built-in `Error`): a `T` or an error.",
         Kw::Extend => "`extend T { }` adds methods to `T`; `extend T with I { }` implements the interface `I` for it.",
@@ -328,17 +459,32 @@ fn keyword_note(tok: &Tok) -> Option<&'static str> {
     })
 }
 
-fn definition(doc: &mut Doc, params: &Value, uri: &str) -> Value {
+fn definition(doc: &Doc, params: &Value, uri: &str) -> Value {
     let offset = doc.offset(params);
-    doc.scan();
-    let scan = doc.scan.as_ref().unwrap();
-    let locations: Vec<Value> =
-        scan.definitions(offset).iter().map(|d| json!({ "uri": uri, "range": doc.range(d.start, d.end) })).collect();
+    let (_, scan) = doc.checked();
+    // On an `import`, the file it names.
+    let named = doc.imports.iter().find(|file| file.statement.0 <= offset && offset <= file.statement.1);
+    if let Some(file) = named {
+        return match &file.uri {
+            Some(uri) => json!([{ "uri": uri, "range": range(&file.index, &file.text, 0, 0) }]),
+            None => Value::Null,
+        };
+    }
+    let Some(name) = scan.name_at(offset) else { return Value::Null };
+    let mut locations: Vec<Value> =
+        scan.find(&name, Some(offset)).iter().map(|d| json!({ "uri": uri, "range": doc.range(d.start, d.end) })).collect();
+    // What the document does not declare itself may come from a file it imports.
+    if locations.is_empty() {
+        for file in &doc.imports {
+            let Some(uri) = &file.uri else { continue };
+            let found = file.scan.find(&name, None);
+            locations.extend(found.iter().map(|d| json!({ "uri": uri, "range": range(&file.index, &file.text, d.start, d.end) })));
+        }
+    }
     if locations.is_empty() { Value::Null } else { Value::Array(locations) }
 }
 
-fn document_symbols(doc: &mut Doc) -> Value {
-    doc.analysis();
+fn document_symbols(doc: &Doc) -> Value {
     fn convert(doc: &Doc, symbol: &Symbol) -> Value {
         // After an edit that broke the syntax the outline is the last good one, and
         // its positions may lie past the end of the shorter text.
@@ -378,14 +524,14 @@ fn completion_kind(kind: Kind) -> u32 {
         Kind::EnumMember => COMPLETE_ENUM_MEMBER,
         Kind::TypeParameter => COMPLETE_TYPE_PARAMETER,
         Kind::Keyword => COMPLETE_KEYWORD,
-        Kind::Variable | Kind::Parameter | Kind::Number => COMPLETE_VARIABLE,
+        Kind::Variable | Kind::Parameter | Kind::Number | Kind::Namespace => COMPLETE_VARIABLE,
     }
 }
 
 const KEYWORDS: &[Kw] = &[
     Kw::Type, Kw::Enum, Kw::Interface, Kw::Extend, Kw::With, Kw::Auto, Kw::Mut, Kw::Mode, Kw::New, Kw::Return,
     Kw::Switch, Kw::By, Kw::Default, Kw::If, Kw::Else, Kw::While, Kw::For, Kw::In, Kw::Break, Kw::Continue,
-    Kw::Copy, Kw::Deep, Kw::Ref, Kw::Borrow, Kw::Move, Kw::Dynamic, Kw::Failable, Kw::Errorable, Kw::Heap,
+    Kw::Copy, Kw::Deep, Kw::Ref, Kw::Borrow, Kw::Move, Kw::Dynamic, Kw::Function, Kw::Failable, Kw::Errorable, Kw::Heap,
     Kw::Stack, Kw::Ptr, Kw::Import, Kw::Public, Kw::Unsafe, Kw::Extern, Kw::As, Kw::True, Kw::False,
     Kw::NoneValue, Kw::SelfValue,
 ];
@@ -396,18 +542,16 @@ const PRIMITIVES: &[PrimTy] = &[
     PrimTy::Bool, PrimTy::Char, PrimTy::Void, PrimTy::Str,
 ];
 
-fn completion(doc: &mut Doc, params: &Value) -> Value {
+fn completion(doc: &Doc, params: &Value) -> Value {
     let offset = doc.offset(params);
-    doc.scan();
-    let scan = doc.scan.as_ref().unwrap();
-    let library = scan::prelude();
+    let (_, scan) = doc.checked();
 
     // What stands before the word being typed decides what fits.
     let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
     let bytes = doc.text.as_bytes();
     let word_start = offset - bytes[..offset].iter().rev().take_while(|b| is_word(b)).count();
     let before = &doc.text[..word_start];
-    let all_decls = || scan.decls.iter().chain(&library.decls);
+    let all_decls = || doc.visible_decls();
 
     let mut items: Vec<(String, u32, String)> = Vec::new();
     if before.ends_with("::") {
@@ -507,12 +651,30 @@ mod tests {
     }
 
     #[test]
+    fn file_uris_become_paths_and_back() {
+        if cfg!(windows) {
+            let path = uri_to_path("file:///c%3A/my%20code/main.hkl").unwrap();
+            assert_eq!(path, PathBuf::from("c:\\my code\\main.hkl"));
+            assert_eq!(uri_to_path("file:///C:/x.hkl").unwrap(), PathBuf::from("C:\\x.hkl"));
+            assert_eq!(path_to_uri(&path), "file:///c:/my%20code/main.hkl");
+        } else {
+            let path = uri_to_path("file:///home/me/my%20code/main.hkl").unwrap();
+            assert_eq!(path, PathBuf::from("/home/me/my code/main.hkl"));
+            assert_eq!(path_to_uri(&path), "file:///home/me/my%20code/main.hkl");
+        }
+        assert_eq!(uri_to_path(&path_to_uri(Path::new("/a/b ü.hkl"))), uri_to_path("file:///a/b%20%C3%BC.hkl"));
+        assert_eq!(uri_to_path("untitled:Untitled-1"), None);
+        assert_eq!(uri_to_path("file:///bad%zz"), None);
+    }
+
+    #[test]
     fn the_legend_matches_the_kinds() {
         assert_eq!(scan::TOKEN_TYPES[Kind::Keyword as usize], "keyword");
         assert_eq!(scan::TOKEN_TYPES[Kind::EnumMember as usize], "enumMember");
         assert_eq!(scan::TOKEN_TYPES[Kind::Parameter as usize], "parameter");
         assert_eq!(scan::TOKEN_TYPES[Kind::Number as usize], "number");
-        assert_eq!(scan::TOKEN_TYPES.len(), Kind::Number as usize + 1);
+        assert_eq!(scan::TOKEN_TYPES[Kind::Namespace as usize], "namespace");
+        assert_eq!(scan::TOKEN_TYPES.len(), Kind::Namespace as usize + 1);
         assert_eq!(scan::TOKEN_MODIFIERS[scan::MOD_LITERAL.trailing_zeros() as usize], "literal");
     }
 }

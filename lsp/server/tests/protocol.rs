@@ -259,3 +259,113 @@ fn unknown_requests_get_an_error_and_closing_clears_problems() {
     assert_eq!(client.diagnostics(), Vec::<Value>::new());
     client.stop();
 }
+
+#[test]
+fn the_standard_library_is_known() {
+    let mut client = Client::start();
+    let text = "import std::text;\n\nint main() {\n    String shown = int_to_text(42);\n    return shapes::area();\n}\n";
+    // `shapes` is not imported: that is the one problem.
+    let found = client.open(text);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["range"]["start"]["line"], 4);
+
+    // A function of `std::text`: its declaration, and where it is from.
+    let hover = client.at("textDocument/hover", 3, 22);
+    let shown = hover["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("int_to_text(") && shown.contains("from `std/text.hkl`"), "{shown}");
+    // The standard library is part of the compiler: there is no file to go to.
+    assert_eq!(client.at("textDocument/definition", 3, 22), Value::Null);
+    assert_eq!(client.at("textDocument/definition", 0, 10), Value::Null);
+    let completion = client.at("textDocument/completion", 4, 11);
+    let labels: Vec<&str> = completion["items"].as_array().unwrap().iter().map(|item| item["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"parse_int") && labels.contains(&"function"), "{labels:?}");
+    client.stop();
+}
+
+/// A `file:` URI the way an editor writes it.
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/").replace(' ', "%20").replace(':', "%3A");
+    if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+}
+
+/// A URI reduced to what must agree between two spellings of one file.
+fn uri_path(uri: &str) -> String {
+    uri.replace("%3A", ":").replace("%20", " ").to_lowercase()
+}
+
+impl Client {
+    /// Waits until problems were published for every one of `uris`; gives the last of each.
+    fn published(&mut self, uris: &[&str]) -> Vec<Vec<Value>> {
+        let mut found: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
+        while !uris.iter().all(|uri| found.contains_key(*uri)) {
+            let message = self.read();
+            if message["method"] == "textDocument/publishDiagnostics" {
+                let params = &message["params"];
+                found.insert(params["uri"].as_str().unwrap().to_string(), params["diagnostics"].as_array().unwrap().clone());
+            }
+        }
+        uris.iter().map(|uri| found[*uri].clone()).collect()
+    }
+}
+
+#[test]
+fn a_program_of_several_files() {
+    let root = std::env::temp_dir().join(format!("hkl-lsp-protocol-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("util")).unwrap();
+    let main = "import util::counter;\n\nint main() {\n    return start() + 1;\n}\n";
+    let counter = "// Counting.\npublic int start() {\n    return 0;\n}\n";
+    std::fs::write(root.join("main.hkl"), main).unwrap();
+    std::fs::write(root.join("util/counter.hkl"), counter).unwrap();
+    let main_uri = file_uri(&root.join("main.hkl"));
+    let counter_uri = file_uri(&root.join("util/counter.hkl"));
+    let open = |uri: &str, text: &str| json!({ "textDocument": { "uri": uri, "languageId": "hkl", "version": 1, "text": text } });
+    let at = |line: u32, character: u32| json!({ "textDocument": { "uri": main_uri }, "position": { "line": line, "character": character } });
+    let change = |version: u32, text: &str| json!({ "textDocument": { "uri": counter_uri, "version": version }, "contentChanges": [{ "text": text }] });
+
+    let mut client = Client::start();
+    // Only the main file is open: the imported one is read from disk.
+    client.notify("textDocument/didOpen", open(&main_uri, main));
+    assert_eq!(client.published(&[&main_uri]), vec![Vec::<Value>::new()]);
+
+    // `start` is declared in the other file.
+    let locations = client.request("textDocument/definition", at(3, 13));
+    assert_eq!(locations.as_array().unwrap().len(), 1, "{locations}");
+    assert_eq!(uri_path(locations[0]["uri"].as_str().unwrap()), uri_path(&counter_uri));
+    assert_eq!(locations[0]["range"]["start"], json!({ "line": 1, "character": 11 }));
+    let hover = client.request("textDocument/hover", at(3, 13));
+    let text = hover["contents"]["value"].as_str().unwrap();
+    assert!(text.contains("start(): int") && text.contains("public int start()"), "{text}");
+    // The `import` leads to the file.
+    let locations = client.request("textDocument/definition", at(0, 15));
+    assert_eq!(uri_path(locations[0]["uri"].as_str().unwrap()), uri_path(&counter_uri));
+    assert_eq!(locations[0]["range"]["start"], json!({ "line": 0, "character": 0 }));
+    // Imported names are offered.
+    let completion = client.request("textDocument/completion", at(3, 11));
+    assert!(completion["items"].as_array().unwrap().iter().any(|item| item["label"] == "start"));
+
+    // The other file is opened and changed without saving: the main file follows.
+    client.notify("textDocument/didOpen", open(&counter_uri, counter));
+    client.published(&[&main_uri, &counter_uri]);
+    let renamed = counter.replace("start", "begin");
+    client.notify("textDocument/didChange", change(2, &renamed));
+    let found = client.published(&[&main_uri, &counter_uri]);
+    assert_eq!(found[0].len(), 1, "{found:?}");
+    assert_eq!(found[0][0]["range"]["start"], json!({ "line": 3, "character": 11 }));
+    assert_eq!(found[1], Vec::<Value>::new());
+
+    // The name is back but no longer `public`. A location in the open file now
+    // carries the URI the editor opened it with.
+    client.notify("textDocument/didChange", change(3, &counter.replace("public ", "")));
+    let found = client.published(&[&main_uri, &counter_uri]);
+    assert_eq!(found[0].len(), 1, "{found:?}");
+    assert!(found[0][0]["message"].as_str().unwrap().contains("private to its file"), "{found:?}");
+    let locations = client.request("textDocument/definition", at(3, 13));
+    assert_eq!(locations[0]["uri"], counter_uri.as_str());
+
+    // Closing it without saving brings the file on disk back.
+    client.notify("textDocument/didClose", json!({ "textDocument": { "uri": counter_uri } }));
+    assert_eq!(client.published(&[&main_uri]), vec![Vec::<Value>::new()]);
+    client.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
