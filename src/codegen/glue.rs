@@ -600,7 +600,7 @@ impl<'a> Gen<'a> {
             };
             let variant = instance.narrow.iter().find(|(param, _)| *param == name).map(|(_, v)| v.clone());
             let ll = self.ll(&ty, param.span);
-            list.push(self.parameter(name, ty, &ll, variant));
+            list.push(self.parameter(name, ty, &ll, variant, param.span));
         }
         self.stmts(&body.stmts, None);
         self.drops_down_to(0);
@@ -611,10 +611,11 @@ impl<'a> Gen<'a> {
 
     /// Makes a parameter a variable of the function being written. Returns how it is
     /// written in the function's first line.
-    pub(super) fn parameter(&mut self, name: String, ty: Ty, ll: &str, variant: Option<String>) -> String {
+    pub(super) fn parameter(&mut self, name: String, ty: Ty, ll: &str, variant: Option<String>, span: Span) -> String {
         let arg = format!("%{}", self.fresh("arg"));
         let slot = self.alloca(ll);
         self.store(ll, &arg, &slot);
+        self.dbg_variable(&name, &slot, &ty, span);
         // A parameter passed by value belongs to this function, which releases it.
         let live = if self.droppable(&ty) { Some(self.flag(true)) } else { None };
         self.scopes[0].push(Local { name, c: slot, ty, live, heap: false, variant });

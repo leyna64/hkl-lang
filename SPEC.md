@@ -306,7 +306,7 @@ function<int(copy int)> square = function int(copy int x) { return x * x; };
 - A variable captured with `ref` or `borrow` stays borrowed for as long as the closure is
   used, by the same rules as a reference: while a closure holds `borrow total`, `total`
   cannot be read or changed directly.
-- In the generated C a function value is a pair: a pointer to the code and a pointer to
+- In the generated code a function value is a pair: a pointer to the code and a pointer to
   what was captured, which the code takes as a hidden first argument. For a plain
   function the second pointer is null.
 
@@ -579,9 +579,17 @@ unknown type, which fits everywhere.
 
 ## Code generation
 
-`hklc build file.hkl [-o program]` writes `program.c` and `hkl_runtime.c` next to the
-program and compiles them with clang. `hklc run file.hkl` builds and runs. `hklc emit-c`
-prints the C.
+The compiler generates LLVM IR. `hklc build file.hkl [-o program]` writes `program.ll`
+(the generated code) and `hkl_runtime.c` (a small runtime, written in C) next to the
+program and compiles both with clang. `hklc run file.hkl` builds and runs.
+`hklc emit-llvm` prints the IR.
+
+- clang is the only tool needed. The IR is written for the LLVM the clang on the
+  machine has: `ptr` for every pointer from LLVM 15 on, `i8*` with casts before that.
+  `HKL_LLVM_POINTERS=opaque` or `=typed` decides by hand.
+- `HKL_CC` names another compiler that reads LLVM IR and C, for example
+  `HKL_CC="zig cc"`.
+- Targets are 64-bit. No target is written into the IR; clang builds for its own.
 
 Supported: all number types except `float16`/`float128`/`float256`, `bool`, `char`, `str`,
 `type`, `enum`, `ptr<T>`, `ref`/`borrow`, `T?`, `T!`, `?`, `none`, `From` (written or `auto`),
@@ -642,8 +650,8 @@ Rules that came with collections:
 How it works:
 
 - Generic code is compiled once per set of type arguments it is used with. `max(3, 9)` and
-  `max(a_money, b_money)` become two C functions; `Pair<int, bool>` and `Pair<bool, int>`
-  become two C structs. Only what the program uses is generated.
+  `max(a_money, b_money)` become two functions; `Pair<int, bool>` and `Pair<bool, int>`
+  become two struct types. Only what the program uses is generated.
 - A method call on a generic parameter is resolved when the copy is generated, so it is a
   direct call with no lookup at run time.
 - Generic arguments follow from the arguments of a call, or from the type a value is stored
@@ -690,22 +698,42 @@ How it works:
   result does not fit the type or the divisor is zero. `hklc build --release` and
   `hklc run --release` leave these checks out.
 
+How values are represented:
+
+- Every variable, and every temporary that owns something, has a stack slot; plain
+  intermediate values are SSA values. clang's optimiser turns the slots into registers.
+- A `type` is a struct. An `enum` is a 32-bit tag followed by room for its largest
+  variant. `ref`, `borrow`, `ptr<T>` and `heap<T>` are pointers. `T?` is a flag and a
+  value, `T!` a flag, a value and an error. A slice and a `str` are a pointer and a
+  length. A function value is a pointer to what it captured and a pointer to its code.
+- hkl functions pass and return all of these by value.
+- Across `extern "C"` only numbers and pointers go by value. Any other argument is
+  handed to the C function as a pointer to a copy, and a result that is not a number
+  or pointer is written through a pointer passed in front of the other arguments: the
+  hkl declaration `str name_of(copy int id)` is the C function
+  `void name_of(hkl_str* out, int64_t id)`. A `ref T` parameter is a `T*` in C, as before.
+- Arithmetic on whole numbers uses LLVM's overflow-checking operations; `--release`
+  generates the plain ones.
+- `hklc build --debug` adds debug information to the IR: every function, the line of
+  every statement, and every variable with its type.
+
 The built-in declarations and the standard library are described under "Modules and packages".
 `List` and `String` use `unsafe`, `ptr<T>` and a few C functions for raw memory
 (`hkl_mem_alloc`, `hkl_mem_realloc`, `hkl_mem_free`), the way Rust's standard library does.
 
 ## Compiler plan
 
-1. Compiler written in Rust, emitting C. Done: lexer, parser, name resolution, type
+1. Compiler written in Rust. It first emitted C, now LLVM IR. Done: lexer, parser, name resolution, type
    checker, interfaces and generics, C code generation, modules, borrow checker.
 2. Done: imports with per-file visibility, packages, and a standard library with text
    helpers, files, command-line arguments, running commands, and a map.
    The compiler reports every syntax error of a run, not only the first: after one it
    skips to the end of the statement or declaration and goes on. Names and types are
    only checked once the syntax is right.
-   `hklc build --debug` builds for a debugger: no optimisation, and every statement is
-   marked with the hkl line it comes from, so a debugger for native code steps through
-   the hkl source. The VS Code extension uses it for F5.
+   `hklc build --debug` builds for a debugger: no optimisation, and debug information
+   for every function, statement and variable, so a debugger for native code steps
+   through the hkl source and shows its variables. The VS Code extension uses it for F5.
+4. Done: the compiler generates LLVM IR instead of C.
 3. Rewrite the compiler in hkl.
 
 ## Open questions

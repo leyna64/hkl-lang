@@ -335,6 +335,29 @@ fn a_debug_build_names_the_hkl_lines() {
     // Paths are written with `/`, which every debugger reads.
     let files: Vec<&str> = ir.lines().filter(|line| line.contains("!DIFile(")).collect();
     assert!(files.iter().all(|line| !line.contains('\\')), "{files:#?}");
+    // Variables are known by their hkl names, with their types.
+    assert!(ir.contains("!DILocalVariable(name: \"a\"") && ir.contains("!DILocalVariable(name: \"n\""), "variables are missing");
+    assert!(ir.contains("!DIBasicType(name: \"int\", size: 64, encoding: DW_ATE_signed)"));
+    assert!(ir.contains("@llvm.dbg.declare"));
     // A normal build has none of it.
     assert!(!driver::emit(&checked).unwrap().contains("!dbg"));
+}
+
+#[test]
+fn the_code_is_written_for_both_kinds_of_llvm() {
+    let main = program("dialects", &[("main.hkl", "import std::io; import std::string; int main() { String s = new String(\"hi\"); println((ref s).as_str()); return 0; }")]);
+    let (map, result) = driver::check_files(&main);
+    let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
+    let with = |opaque_pointers: bool| {
+        let options = hklc::codegen::Options { opaque_pointers, release: false, debug: Vec::new() };
+        driver::emit_llvm(&checked, options).unwrap()
+    };
+    // From LLVM 15 on every pointer is `ptr`; before that pointers have a type.
+    let new = with(true);
+    assert!(new.contains("ptr") && !new.contains("i8*") && !new.contains("bitcast"), "typed pointers in the new form");
+    let old = with(false);
+    assert!(old.contains("i8*") && !old.contains(" ptr "), "untyped pointers in the old form");
+    // A release build has no overflow checks.
+    let release = driver::emit_llvm(&checked, hklc::codegen::Options { release: true, ..Default::default() }).unwrap();
+    assert!(new.contains("with.overflow") && !release.contains("with.overflow"));
 }

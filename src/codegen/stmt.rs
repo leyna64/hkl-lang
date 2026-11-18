@@ -270,6 +270,9 @@ impl<'a> Gen<'a> {
         if let Some(init) = &init {
             self.store(&ll, init, &c);
         }
+        if !heap {
+            self.dbg_variable(&decl.name, &c, &ty, decl.span);
+        }
         let live = if self.droppable(&ty) { Some(self.flag(init.is_some())) } else { None };
         // `dynamic<Shape::Circle> c = ...` can only hold that one variant.
         let variant = match &ty {
@@ -370,6 +373,7 @@ impl<'a> Gen<'a> {
                 let ll = self.ll(&ty, arm.pattern.span);
                 let seen = self.load(&ll, &source);
                 let slot = self.temp(&seen, &ty, arm.pattern.span);
+                self.dbg_variable(&name, &slot, &ty, arm.pattern.span);
                 // The name is a view of the value inside the subject, which keeps owning it.
                 self.declare(Local { name, c: slot, ty, live: None, heap: false, variant: None });
             }

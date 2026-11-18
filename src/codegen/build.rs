@@ -271,7 +271,7 @@ impl<'a> Gen<'a> {
 
     // ----- for a debugger -----
 
-    fn node(&mut self, text: String) -> String {
+    pub(super) fn node(&mut self, text: String) -> String {
         self.meta.push(text);
         format!("!{}", self.meta.len() - 1)
     }
@@ -281,7 +281,7 @@ impl<'a> Gen<'a> {
     }
 
     /// The file and the line of a position.
-    fn position(&self, span: Span) -> Option<(u32, u64)> {
+    pub(super) fn position(&self, span: Span) -> Option<(u32, u64)> {
         let file = self.options.debug.iter().rev().find(|file| file.start <= span.start)?;
         let line = file.line_starts.partition_point(|start| *start <= span.start).max(1);
         Some((file.start, line as u64))
@@ -302,7 +302,7 @@ impl<'a> Gen<'a> {
         self.node("!DISubroutineType(types: !{null})".to_string());
     }
 
-    fn dbg_file(&mut self, start: u32) -> String {
+    pub(super) fn dbg_file(&mut self, start: u32) -> String {
         if let Some(node) = self.dbg_files.get(&start) {
             return node.clone();
         }

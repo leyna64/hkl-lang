@@ -64,15 +64,16 @@ The same is behind the run button in the editor title and the commands `hkl: Bui
 File`, `hkl: Run File` and `hkl: Debug File`.
 
 - Programs are built into a `build` folder next to the main file: `main.exe`,
-  `main-debug.exe`, and the generated C beside them. Files are saved before a build.
+  `main-debug.exe`, and the generated LLVM IR beside them. Files are saved before a build.
 - If the build fails, the compiler's messages are shown in the "hkl" output.
 - F5 hands the built program to a debugger for native code, because hkl compiles
-  through C: the C/C++ extension (`ms-vscode.cpptools`) or CodeLLDB
+  to native code through LLVM: the C/C++ extension (`ms-vscode.cpptools`) or CodeLLDB
   (`vadimcn.vscode-lldb`). Without either the program just runs, and a message says so.
-- `hklc build --debug` marks every statement with its hkl line (`#line`) and turns
-  optimisation off. Variables appear under the names they have in the generated C: the
-  hkl name with a number behind it (`total_7`); a reference shows as a pointer.
-  Functions of the standard library have no file on disk to step into.
+- `hklc build --debug` turns optimisation off and adds debug information: the line of
+  every statement, and every variable under its hkl name with its type. A reference
+  shows as a pointer, a `str` as a pointer and a length, an enum as its tag. `heap`
+  variables are not shown. Functions of the standard library have no file on disk to
+  step into.
 - A `launch.json` entry of type `hkl` can set `program` (default `${file}`), `args`,
   `cwd`, `release` and `stopAtEntry`. A `tasks.json` entry of type `hkl` takes
   `command` (`build`, `run`, `check`), `file` and `release`.

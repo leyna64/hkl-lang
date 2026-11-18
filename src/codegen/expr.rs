@@ -235,6 +235,7 @@ impl<'a> Gen<'a> {
                 let to = self.operand(&hi, span);
                 let to = self.convert(to, &hi.ty, &var_ty);
                 let slot = self.temp(&from, &var_ty, span);
+                self.dbg_variable(var, &slot, &var_ty, span);
                 let (head, inside, step, end) = (self.fresh("for"), self.fresh("body"), self.fresh("step"), self.fresh("end"));
                 self.start(&head);
                 let at = self.load(&ll, &slot);
@@ -704,6 +705,7 @@ impl<'a> Gen<'a> {
         // The loop variable is a view of the element, which the collection keeps owning.
         let seen = self.load(&var_ll, &at);
         let slot = self.temp(&seen, &var_ty, span);
+        self.dbg_variable(var, &slot, &var_ty, span);
         self.declare(Local { name: var.to_string(), c: slot, ty: var_ty, live: None, heap: false, variant: None });
         self.stmts(&body.stmts, None);
         self.close_scope();
@@ -853,6 +855,7 @@ impl<'a> Gen<'a> {
             let at = self.field(&env_ll, "%env", k, &ll);
             let held = self.load(&ll, &at);
             let slot = self.temp(&held, &ty, span);
+            self.dbg_variable(&capture_name, &slot, &ty, span);
             self.scopes[0].push(Local { name: capture_name, c: slot, ty, live: None, heap: false, variant: None });
         }
         let named = closure.params.iter().filter_map(|param| match &param.kind {
@@ -862,7 +865,7 @@ impl<'a> Gen<'a> {
         for ((param_name, param_span), ty) in named.zip(param_tys) {
             let ll = self.ll(&ty, param_span);
             types.push(ll.clone());
-            list.push(self.parameter(param_name, ty, &ll, None));
+            list.push(self.parameter(param_name, ty, &ll, None, param_span));
         }
         self.stmts(&closure.body.stmts, None);
         self.drops_down_to(0);
