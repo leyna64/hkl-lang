@@ -118,6 +118,9 @@ struct Var {
     dead: bool,
     /// Keeps the loans alive up to this position even without a later use.
     alive_until: u32,
+    /// Stands for a value that is not stored in a variable. It is gone at the end of
+    /// the statement that made it.
+    temp: bool,
 }
 
 /// The state of every variable at one point of the function.
@@ -270,11 +273,47 @@ impl<'a> Checker<'a> {
             holds,
             dead: false,
             alive_until: 0,
+            temp: false,
         });
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(id);
         }
         id
+    }
+
+    /// A stand-in for a value that is not stored in a variable. It is deeper than every
+    /// block, so nothing that outlives the statement may refer to it.
+    fn temp_var(&mut self) -> usize {
+        let id = self.vars.len();
+        self.vars.push(Var {
+            name: "a temporary value".to_string(),
+            depth: usize::MAX,
+            state: State::Set,
+            kind: Kind::Value,
+            from_caller: false,
+            view: false,
+            holds: Vec::new(),
+            dead: false,
+            alive_until: 0,
+            temp: true,
+        });
+        id
+    }
+
+    /// How a variable is named in a message.
+    fn shown(&self, id: usize) -> String {
+        if self.vars[id].temp { "a temporary value".to_string() } else { format!("`{}`", self.vars[id].name) }
+    }
+
+    /// Reports a value that leaves a block or an arm while it still refers to a
+    /// temporary made inside it.
+    fn leaving(&mut self, loans: &[Loan], first_new: usize, span: Span) {
+        if loans.iter().any(|loan| loan.on >= first_new && self.vars[loan.on].temp) {
+            self.err(
+                "this value refers to a temporary value, which is gone at the end of its statement: store it in a variable first".to_string(),
+                span,
+            );
+        }
     }
 
     fn open_scope(&mut self) {
@@ -340,10 +379,17 @@ impl<'a> Checker<'a> {
         for loan in loans {
             let target = &self.vars[loan.on];
             if target.depth > self.vars[holder].depth && !target.from_caller {
-                let msg = format!(
-                    "`{}` would keep a reference to `{}`, but `{}` does not live as long",
-                    self.vars[holder].name, target.name, target.name
-                );
+                let msg = if target.temp {
+                    format!(
+                        "`{}` would keep a reference to a temporary value, which is gone at the end of the statement",
+                        self.vars[holder].name
+                    )
+                } else {
+                    format!(
+                        "`{}` would keep a reference to `{}`, but `{}` does not live as long",
+                        self.vars[holder].name, target.name, target.name
+                    )
+                };
                 self.err(msg, span);
             }
         }
@@ -514,6 +560,7 @@ impl<'a> Checker<'a> {
     /// Checks a block and returns the loans its value carries.
     fn block(&mut self, block: &Block) -> Vec<Loan> {
         self.open_scope();
+        let first_new = self.vars.len();
         let mut loans = Vec::new();
         for stmt in &block.stmts {
             if self.diverged {
@@ -537,8 +584,9 @@ impl<'a> Checker<'a> {
             };
         }
         // A value that leaves the block must not point at the block's own variables.
+        self.leaving(&loans, first_new, block.span);
         let inner = self.scopes.last().cloned().unwrap_or_default();
-        loans.retain(|loan| !inner.contains(&loan.on));
+        loans.retain(|loan| !inner.contains(&loan.on) && !self.vars[loan.on].temp);
         self.close_scope();
         loans
     }
@@ -588,8 +636,17 @@ impl<'a> Checker<'a> {
     fn moded(&mut self, mode: Mode, place: &Expr, span: Span) -> Vec<Loan> {
         self.place_parts(place);
         let Some(id) = self.root(place) else {
-            // A temporary, or something behind a raw pointer.
-            return if root_name(place).is_some() || self.through_ptr(place) { Vec::new() } else { self.expr(place) };
+            // Something behind a raw pointer is not tracked.
+            if root_name(place).is_some() || self.through_ptr(place) {
+                return Vec::new();
+            }
+            // A reference to a value that is not stored in a variable.
+            let mut loans = self.expr(place);
+            if matches!(mode, Mode::Ref | Mode::Borrow) && !self.is_view(place) {
+                let temp = self.temp_var();
+                loans.push(Loan { on: temp, mutable: mode == Mode::Borrow });
+            }
+            return loans;
         };
         let name = self.vars[id].name.clone();
         match mode {
@@ -729,7 +786,15 @@ impl<'a> Checker<'a> {
                 self.call(false, &args, expr)
             }
             ExprKind::Heap(inner) => self.call(false, &[inner.as_ref()], expr),
-            ExprKind::Try(inner) | ExprKind::Cast { expr: inner, .. } => self.expr(inner),
+            ExprKind::Try(inner) => {
+                // `x?` takes the value out of `x`, unless it can simply be copied.
+                let takes = self.mode_of(inner).is_none()
+                    && root_name(inner).is_some()
+                    && !self.through_ptr(inner)
+                    && !self.info.copy_moves.contains(&expr.span);
+                if takes { self.moded(Mode::Move, inner, expr.span) } else { self.expr(inner) }
+            }
+            ExprKind::Cast { expr: inner, .. } => self.expr(inner),
             ExprKind::Unary { expr: inner, .. } => {
                 self.expr(inner);
                 Vec::new()
@@ -807,8 +872,8 @@ impl<'a> Checker<'a> {
                             let target = &self.vars[loan.on];
                             if !target.from_caller {
                                 let msg = format!(
-                                    "this returns a reference to `{}`, which is gone when the function returns",
-                                    target.name
+                                    "this returns a reference to {}, which is gone when the function returns",
+                                    self.shown(loan.on)
                                 );
                                 self.err(msg, value.span);
                             }
@@ -861,8 +926,18 @@ impl<'a> Checker<'a> {
     /// arguments start together, once every argument has been computed.
     fn call(&mut self, has_receiver: bool, args: &[&Expr], expr: &Expr) -> Vec<Loan> {
         let mut groups: Vec<Vec<Loan>> = Vec::new();
+        let result_is_view = self.is_view(expr);
         for arg in args {
-            groups.push(self.expr(arg));
+            let mut loans = self.expr(arg);
+            // A value made right here, of a type the result could point into: if the
+            // result is a view, it may be a view of this temporary.
+            let made_here = self.mode_of(arg).is_none() && root_name(arg).is_none() && !self.is_view(arg);
+            let could_be_viewed = !matches!(self.info.types.get(&arg.span), Some(Ty::Prim(_) | Ty::IntLit | Ty::FloatLit) | None);
+            if result_is_view && made_here && could_be_viewed {
+                let temp = self.temp_var();
+                loans.push(Loan { on: temp, mutable: false });
+            }
+            groups.push(loans);
         }
 
         for j in 0..groups.len() {
@@ -975,9 +1050,12 @@ impl<'a> Checker<'a> {
                 let id = self.declare(name, State::Set, Kind::Value, views.clone());
                 self.vars[id].view = true;
             }
-            loans.extend(self.expr(&arm.body));
+            let first_new = self.vars.len();
+            let mut arm_loans = self.expr(&arm.body);
+            self.leaving(&arm_loans, first_new, arm.body.span);
             let inner = self.scopes.last().cloned().unwrap_or_default();
-            loans.retain(|loan| !inner.contains(&loan.on));
+            arm_loans.retain(|loan| !inner.contains(&loan.on) && !(loan.on >= first_new && self.vars[loan.on].temp));
+            loans.extend(arm_loans);
             self.close_scope();
             if !self.diverged {
                 paths.push(self.snapshot());

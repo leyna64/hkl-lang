@@ -52,6 +52,9 @@ pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mo
         ret: void(),
         self_ty: None,
         subst: HashMap::new(),
+        owned: HashMap::new(),
+        defer: None,
+        call_consumes: Vec::new(),
     };
     g.collect(module);
     g.module(module);
@@ -195,6 +198,12 @@ struct Gen<'a> {
     self_ty: Option<Ty>,
     /// The types the generic parameters stand for in this instance.
     subst: TypeMap,
+    /// Temporaries that own their value: the C code of each, and its flag.
+    owned: HashMap<String, String>,
+    /// While the arguments of a call are converted: the temporaries they take over.
+    defer: Option<Vec<String>>,
+    /// The temporaries that the next call takes over.
+    call_consumes: Vec<String>,
 }
 
 fn type_param_names(generics: &[GenericParam]) -> Vec<String> {
@@ -1055,18 +1064,96 @@ impl<'a> Gen<'a> {
         self.indent -= 1;
     }
 
+    // ----- temporaries -----
+    //
+    // A value that owns something and is not stored in a variable is a temporary: the
+    // result of a call, a deep copy, a value made only to be passed by reference. Each
+    // one gets a flag, like a variable, and is released at the end of its statement
+    // unless something took it over by value before that.
+
+    /// Makes the value in the C variable or place `code` a temporary that is released
+    /// at the end of the statement.
+    fn own(&mut self, code: &str, ty: &Ty) {
+        if !self.droppable(ty) {
+            return;
+        }
+        let live = self.fresh("live");
+        self.line(format!("bool {live} = true;"));
+        self.owned.insert(code.to_string(), live.clone());
+        self.declare(Local { name: String::new(), c: code.to_string(), ty: ty.clone(), live: Some(live), heap: false, variant: None });
+    }
+
+    /// Records that the temporary `code` was taken over by value, so that the end of
+    /// the statement no longer releases it. For the arguments of a call this takes
+    /// effect at the call itself.
+    fn consume(&mut self, code: &str) {
+        let Some(flag) = self.owned.get(code).cloned() else { return };
+        match &mut self.defer {
+            Some(list) => list.push(flag),
+            None => self.line(format!("{flag} = false;")),
+        }
+    }
+
+    /// Hands the arguments of the call that is about to be written over to the callee.
+    fn flush_consumes(&mut self) {
+        for flag in std::mem::take(&mut self.call_consumes) {
+            self.line(format!("{flag} = false;"));
+        }
+    }
+
+    /// Releases the temporaries made since the scope had `mark` entries.
+    fn end_statement(&mut self, mark: usize) {
+        let Some(scope) = self.scopes.last() else { return };
+        let temps: Vec<Local> = scope.iter().skip(mark).filter(|l| l.name.is_empty()).cloned().collect();
+        for local in temps.iter().rev() {
+            self.drop_local(local, Span::default());
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            let mut index = 0;
+            scope.retain(|l| {
+                index += 1;
+                index <= mark || !l.name.is_empty()
+            });
+        }
+    }
+
+    /// Generates an expression whose value nobody takes.
+    fn discard(&mut self, expr: &'a Expr) {
+        let value = self.expr(expr, false);
+        // A value that was made and not passed on is released with its statement.
+        if !value.code.is_empty() && !value.lvalue && !is_void(&value.ty) && self.droppable(&value.ty) {
+            let name = self.temp(&value.code, &value.ty, expr.span);
+            self.own(&name, &value.ty);
+        }
+    }
+
+    /// The value inside a checked `T?` or `T!`. If the checked value was a temporary,
+    /// what is inside it is one too.
+    fn payload(&mut self, checked: &str, ty: Ty, fresh: bool) -> Val {
+        let code = format!("{checked}.value");
+        if fresh {
+            self.own(&code, &ty);
+        }
+        Val { code, ty, lvalue: true }
+    }
+
     // ----- statements -----
 
     /// Generates statements. The value of the last one goes to `dest`, if there is one.
     fn stmts(&mut self, stmts: &'a [Stmt], dest: Option<&Dest>) {
         for (i, stmt) in stmts.iter().enumerate() {
+            let mark = self.scopes.last().map_or(0, |scope| scope.len());
             match stmt {
-                Stmt::Let(decl) => self.let_stmt(decl),
-                Stmt::Expr(expr) if i + 1 == stmts.len() => self.into(expr, dest),
-                Stmt::Expr(expr) => {
-                    self.expr(expr, false);
+                // What a declaration refers to must stay: `ref Res r = ref make();`.
+                // Its temporaries live to the end of the block.
+                Stmt::Let(decl) => {
+                    self.let_stmt(decl);
+                    continue;
                 }
+                Stmt::Expr(expr) if i + 1 == stmts.len() => self.into(expr, dest),
+                Stmt::Expr(expr) => self.discard(expr),
             }
+            self.end_statement(mark);
         }
     }
 
@@ -1112,7 +1199,7 @@ impl<'a> Gen<'a> {
     /// Generates `expr` and stores its value in `dest`, if there is one.
     fn into(&mut self, expr: &'a Expr, dest: Option<&Dest>) {
         let Some(dest) = dest else {
-            self.expr(expr, false);
+            self.discard(expr);
             return;
         };
         if is_control(expr) {
@@ -1285,6 +1372,19 @@ impl<'a> Gen<'a> {
     /// The C expression that turns `value` into a value of type `to`: follows or takes
     /// references, and wraps plain values into `T?` and `T!`.
     fn coerce(&mut self, value: Val, to: &Ty, span: Span) -> String {
+        // Used by value, a temporary is taken over: it is not released at the end of
+        // the statement.
+        let by_value = !matches!(to, Ty::Ref(_) | Ty::Borrow(_)) && !matches!(value.ty, Ty::Ref(_) | Ty::Borrow(_));
+        if by_value {
+            self.consume(&value.code);
+            let part_of_temporary = self.owned.keys().any(|temp| value.code.starts_with(&format!("{temp}.")));
+            if part_of_temporary && self.droppable(&value.ty) {
+                self.unsupported(
+                    "taking a part that owns something out of a value that is not stored in a variable: store the value first",
+                    span,
+                );
+            }
+        }
         match to {
             Ty::Ref(inner) | Ty::Borrow(inner) => {
                 // A `heap<T>` already is a pointer to its `T`.
@@ -1311,8 +1411,12 @@ impl<'a> Gen<'a> {
                     return format!("(&{})", value.code);
                 }
                 // A temporary needs a variable before its address can be taken.
+                let fresh = !value.lvalue || self.owned.contains_key(&value.code);
                 let code = self.coerce(value, inner, span);
                 let name = self.temp(&code, inner, span);
+                if fresh {
+                    self.own(&name, inner);
+                }
                 format!("(&{name})")
             }
             Ty::Failable(inner) => {
@@ -1377,6 +1481,7 @@ impl<'a> Gen<'a> {
                         let f = self.deep_fn(&value.ty, span);
                         let pointer = self.coerce(value.clone(), &Ty::Ref(Box::new(value.ty.clone())), span);
                         let name = self.temp(&format!("{f}({pointer})"), &value.ty, span);
+                        self.own(&name, &value.ty);
                         Val { code: name, ty: value.ty, lvalue: true }
                     }
                     other if self.droppable(&other) => {
@@ -1553,6 +1658,7 @@ impl<'a> Gen<'a> {
                 let c = self.fresh("t");
                 self.line(format!("{c_ty} {c};"));
                 self.control(expr, Some(&Dest { c: c.clone(), ty: ty.clone() }));
+                self.own(&c, &ty);
                 Val { code: c, ty, lvalue: true }
             }
             ExprKind::While { cond, body } => {
@@ -1560,7 +1666,14 @@ impl<'a> Gen<'a> {
                 self.loops.push(self.scopes.len());
                 self.open_scope();
                 let cond = self.value(cond);
-                self.line(format!("if (!({})) break;", cond.code));
+                self.line(format!("if (!({})) {{", cond.code));
+                self.indent += 1;
+                // What the condition made is released before the loop is left.
+                let depth = self.scopes.len() - 1;
+                self.drops_down_to(depth);
+                self.line("break;");
+                self.indent -= 1;
+                self.line("}");
                 self.stmts(&body.stmts, None);
                 self.close_scope();
                 self.loops.pop();
@@ -1694,6 +1807,7 @@ impl<'a> Gen<'a> {
             params.push((name, tag, self.allowed_variants(ty), known));
         }
 
+        self.flush_consumes();
         let result = if want && !is_void(&ret) {
             let c_ty = self.ctype(&ret, span);
             let name = self.fresh("t");
@@ -1705,7 +1819,10 @@ impl<'a> Gen<'a> {
         let call = Instance { decl, c: c.to_string(), self_ty: None, map: map.clone(), narrow: Vec::new() };
         self.dispatch(&params, 0, call, &codes.join(", "), result.as_deref());
         match result {
-            Some(name) => Val { code: name, ty: ret, lvalue: true },
+            Some(name) => {
+                self.own(&name, &ret);
+                Val { code: name, ty: ret, lvalue: true }
+            }
             None => nothing(),
         }
     }
@@ -1767,6 +1884,7 @@ impl<'a> Gen<'a> {
         let name = self.fresh("t");
         self.line(format!("{c_ty}* {name} = hkl_alloc(sizeof({c_ty}));"));
         self.line(format!("*{name} = {code};"));
+        self.own(&name, &ty);
         Val { code: name, ty, lvalue: true }
     }
 
@@ -1914,7 +2032,12 @@ impl<'a> Gen<'a> {
     /// anything twice.
     fn place(&mut self, value: Val, span: Span) -> String {
         let value = self.deref(value);
-        if value.lvalue { value.code } else { self.temp(&value.code, &value.ty, span) }
+        if value.lvalue {
+            return value.code;
+        }
+        let name = self.temp(&value.code, &value.ty, span);
+        self.own(&name, &value.ty);
+        name
     }
 
     fn array_literal(&mut self, items: &'a [Expr], expr: &'a Expr) -> Val {
@@ -2066,15 +2189,22 @@ impl<'a> Gen<'a> {
 
     fn args(&mut self, args: &'a [Expr], expected: &[Ty]) -> Vec<String> {
         let mut codes = Vec::new();
+        // A temporary passed by value belongs to the callee from the call on, not from
+        // the moment the argument is computed: a later argument may still leave early.
+        let mut taken = Vec::new();
         for (arg, ty) in args.iter().zip(expected) {
             let value = self.expr(arg, true);
+            let outer = std::mem::replace(&mut self.defer, Some(std::mem::take(&mut taken)));
             codes.push(self.coerce(value, ty, arg.span));
+            taken = std::mem::replace(&mut self.defer, outer).unwrap_or_default();
         }
+        self.call_consumes.extend(taken);
         codes
     }
 
     /// Writes a call as its own statement and returns its result.
     fn emit_call(&mut self, call: String, ret: Ty, want: bool, span: Span) -> Val {
+        self.flush_consumes();
         if is_void(&ret) {
             self.line(format!("{call};"));
             return nothing();
@@ -2091,6 +2221,7 @@ impl<'a> Gen<'a> {
             return nothing();
         }
         let name = self.temp(&call, &ret, span);
+        self.own(&name, &ret);
         Val { code: name, ty: ret, lvalue: true }
     }
 
@@ -2130,6 +2261,7 @@ impl<'a> Gen<'a> {
         if let Some((ty, variants)) = self.enum_instance(expr, first) {
             if let Some((tag, (_, payload))) = variants.iter().enumerate().find(|(_, (name, _))| name == member) {
                 let codes = self.args(args, payload);
+                self.flush_consumes();
                 let c_ty = self.ctype(&ty, span);
                 let code = format!("(({c_ty}){{ .tag = {tag}, .as.v_{member} = {{ {} }} }})", codes.join(", "));
                 return Val { code, ty, lvalue: false };
@@ -2174,6 +2306,7 @@ impl<'a> Gen<'a> {
         let c_ty = self.ctype(&made, span);
         let expected: Vec<Ty> = fields.iter().map(|(_, t)| t.clone()).collect();
         let codes = self.args(args, &expected);
+        self.flush_consumes();
         let parts: Vec<String> = fields.iter().zip(codes).map(|((name, _), code)| format!(".{name} = {code}")).collect();
         let body = if parts.is_empty() { "0".to_string() } else { parts.join(", ") };
         Val { code: format!("(({c_ty}){{ {body} }})"), ty: made, lvalue: false }
@@ -2213,10 +2346,18 @@ impl<'a> Gen<'a> {
                 // Compared part by part, or by the type's own `equal`.
                 let compared = if scalar(&left.ty) { right.ty.clone() } else { left.ty.clone() };
                 // Both sides become values of the compared type first: `some == 3` wraps the 3.
-                let a = self.coerce(left, &compared, expr.span);
-                let a = self.temp(&a, &compared, expr.span);
-                let b = self.coerce(right, &compared, expr.span);
-                let b = self.temp(&b, &compared, expr.span);
+                let side = |g: &mut Self, value: Val| {
+                    // A side that is a temporary stays one, and is released after the comparison.
+                    let fresh = !value.lvalue || g.owned.contains_key(&value.code);
+                    let code = g.coerce(value, &compared, expr.span);
+                    let name = g.temp(&code, &compared, expr.span);
+                    if fresh {
+                        g.own(&name, &compared);
+                    }
+                    name
+                };
+                let a = side(self, left);
+                let b = side(self, right);
                 let code = self.eq_code(&a, &b, &compared, expr.span);
                 let not = if op == BinOp::Ne { "!" } else { "" };
                 return Val { code: format!("({not}{code})"), ty, lvalue: false };
@@ -2313,6 +2454,17 @@ impl<'a> Gen<'a> {
     /// Postfix `?`: hands an empty value or an error to the caller.
     fn try_value(&mut self, inner: &'a Expr, span: Span) -> Val {
         let value = self.value(inner);
+        // The value moves into the check. A variable or temporary it came from no longer
+        // releases it; what is taken out of it becomes a temporary instead.
+        let from_local = match &inner.kind {
+            ExprKind::Path(segments) if segments.len() == 1 => self.local(&segments[0].name).and_then(|l| l.live),
+            _ => None,
+        };
+        let fresh = !value.lvalue || self.owned.contains_key(&value.code) || from_local.is_some();
+        self.consume(&value.code);
+        if let Some(live) = from_local {
+            self.line(format!("{live} = false;"));
+        }
         let ret = self.ret.clone();
         let ret_c = self.ctype(&ret, span);
         let checked = self.temp(&value.code, &value.ty, span);
@@ -2324,7 +2476,7 @@ impl<'a> Gen<'a> {
                 self.line(format!("return (({ret_c}){{ .has = false }});"));
                 self.indent -= 1;
                 self.line("}");
-                Val { code: format!("{checked}.value"), ty: *inner_ty, lvalue: true }
+                self.payload(&checked, *inner_ty, fresh)
             }
             Ty::Errorable(value_ty, error_ty) => {
                 let wanted = match strip(&ret) {
@@ -2339,7 +2491,7 @@ impl<'a> Gen<'a> {
                 self.line(format!("return {failed};"));
                 self.indent -= 1;
                 self.line("}");
-                Val { code: format!("{checked}.value"), ty: *value_ty, lvalue: true }
+                self.payload(&checked, *value_ty, fresh)
             }
             other => {
                 self.unsupported(&format!("`?` on a `{other}`"), span);

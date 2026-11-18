@@ -302,3 +302,44 @@ fn harder_cases() {
     // `mode` blocks are checked like the modes they stand for.
     one_error(&body("mut Res a = new Res(1); mode borrow (a) { both(a, ref a); }"), "`a` is used twice in one call");
 }
+
+#[test]
+fn nothing_may_refer_to_a_temporary_after_its_statement() {
+    let decls = format!("{DECLS} Res make() {{ return new Res(1); }} String text() {{ return new String(\"a\"); }}");
+    // Declaring a variable keeps the temporary for the rest of the block.
+    ok(&format!("{decls} void f() {{ ref Res r = ref make(); look(ref r); str view = (ref text()).as_str(); println(ref view); }}"));
+    ok(&format!("{decls} void f() {{ println((ref text()).as_str()); println(text().as_str()); look(ref make()); }}"));
+    one_error(
+        &format!("{decls} void f() {{ mut List<str> names = new List<str>(); (borrow names).push((ref text()).as_str()); }}"),
+        "`names` would keep a reference to a temporary value",
+    );
+    one_error(
+        &format!("{decls} void f() {{ mut List<str> names = new List<str>(); (borrow names).push(text().as_str()); }}"),
+        "`names` would keep a reference to a temporary value",
+    );
+    one_error(
+        &format!("{decls} void f() {{ mut str view = \"x\"; view = (ref text()).as_str(); println(ref view); }}"),
+        "`view` would keep a reference to a temporary value",
+    );
+    one_error(&format!("{decls} str f() {{ return (ref text()).as_str(); }}"), "returns a reference to a temporary value");
+    one_error(
+        &format!("{decls} void f() {{ str view = {{ (ref text()).as_str(); }}; println(ref view); }}"),
+        "refers to a temporary value, which is gone at the end of its statement",
+    );
+    one_error(
+        &format!("{decls} void f(copy bool b) {{ str view = switch by b {{ true => (ref text()).as_str(), false => \"no\", }}; println(ref view); }}"),
+        "refers to a temporary value",
+    );
+}
+
+#[test]
+fn checking_a_value_with_a_question_mark_takes_it() {
+    let decls = format!("{DECLS} Res? maybe() {{ return new Res(1); }} int? number() {{ return 1; }}");
+    one_error(
+        &format!("{decls} Res? f() {{ Res? found = maybe(); Res a = found?; Res b = found?; return none; }}"),
+        "`found` was moved away",
+    );
+    ok(&format!("{decls} Res? f() {{ Res? found = maybe(); Res a = found?; return move a; }}"));
+    // A value that can be copied stays usable.
+    ok(&format!("{decls} int? f() {{ int? n = number(); int a = n?; int b = n?; return a + b; }}"));
+}

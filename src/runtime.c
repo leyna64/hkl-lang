@@ -49,8 +49,27 @@ void hkl_print_char(uint32_t c) {
     fwrite(out, 1, n, stdout);
 }
 
+/* Allocations that have not been freed yet. With the environment variable
+   HKL_LEAK_CHECK set, a program that ends with any left over says so and exits with
+   code 102. */
+static int64_t hkl_live = 0;
+static bool hkl_stopped = false;
+static bool hkl_reporting = false;
+
+static void hkl_report_leaks(void) {
+    /* A program that gave up did not get to release what it held. */
+    if (hkl_stopped || hkl_live == 0 || getenv("HKL_LEAK_CHECK") == NULL) {
+        return;
+    }
+    fflush(stdout);
+    fprintf(stderr, "hkl: %lld allocation(s) were never freed\n", (long long)hkl_live);
+    fflush(stderr);
+    _Exit(102);
+}
+
 /* Stops the program. Exit code 101 means "the program gave up". */
 static void hkl_stop(const char* message, size_t len) {
+    hkl_stopped = true;
     fflush(stdout);
     fputs("hkl: ", stderr);
     fwrite(message, 1, len, stderr);
@@ -107,10 +126,18 @@ void* hkl_alloc(int64_t size) {
     if (p == NULL) {
         hkl_stop("out of memory", 13);
     }
+    if (!hkl_reporting) {
+        hkl_reporting = true;
+        atexit(hkl_report_leaks);
+    }
+    hkl_live += 1;
     return p;
 }
 
 void hkl_dealloc(void* p) {
+    if (p != NULL) {
+        hkl_live -= 1;
+    }
     free(p);
 }
 
@@ -127,7 +154,7 @@ uint8_t* hkl_mem_realloc(uint8_t* data, int64_t size) {
 }
 
 void hkl_mem_free(uint8_t* data) {
-    free(data);
+    hkl_dealloc(data);
 }
 
 void hkl_main_failed(void) {

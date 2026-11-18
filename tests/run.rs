@@ -44,7 +44,8 @@ fn run(name: &str, source: &str) -> Option<(String, i32)> {
         .unwrap();
     assert!(compiled.status.success(), "clang failed:\n{}", String::from_utf8_lossy(&compiled.stderr));
 
-    let output = Command::new(&exe).output().unwrap();
+    // Every test program must also free everything it allocated: see `hkl_report_leaks`.
+    let output = Command::new(&exe).env("HKL_LEAK_CHECK", "1").output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     Some((text, output.status.code().unwrap_or(-1)))
 }
@@ -508,7 +509,8 @@ fn lists() {
     let Some(text) = output("lists", &decls, body) else { return };
     // `fill`: the popped `Res` (3) is a view of the value handed out by `pop`; the two
     // that stay in the list are released with it, last first.
-    assert_eq!(text, "1\n10\n11\n55\n500\n10\n9\n30\n1\n-7\n9\n3\n3\n1\n-2\n-1\n1000\n");
+    // The popped `Res` (3) is released at the end of the `switch by` that took it.
+    assert_eq!(text, "1\n10\n11\n55\n500\n10\n9\n30\n1\n-7\n9\n3\n3\n-3\n1\n-2\n-1\n1000\n");
 }
 
 #[test]
@@ -716,4 +718,62 @@ fn a_result_nobody_takes_is_released() {
     let body = "make(1); show(10); maybe(2); show(20); Res kept = make(3); show(30);";
     let Some(text) = output("discarded", &decls, body) else { return };
     assert_eq!(text, "-1\n10\n-2\n20\n30\n-3\n");
+}
+
+#[test]
+fn temporaries_are_released_with_their_statement() {
+    let decls = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        extend Res {{ int number(ref self) {{ return self.id; }} }}
+        Res make(copy int id) {{ return new Res(copy id); }}
+        Res? maybe(copy int id) {{ return new Res(copy id); }}
+        Res! risky(copy int id) {{ if id < 0 {{ return Error::NotFound; }} return new Res(copy id); }}
+        int look(ref Res r) {{ return r.id; }}
+        int two(move Res a, move Res b) {{ return a.id + b.id; }}
+        void keep(move Res r) {{ show(r.id + 500); }}
+        int! early() {{ int sum = two(make(40), risky(-1)?); return sum; }}
+        int! late() {{ Res r = risky(50)?; return r.id; }}
+        int count(copy int n) {{ mut int rounds = 0; while look(ref make(n + rounds)) < n + 2 {{ rounds += 1; }} return rounds; }}"
+    );
+    let body = "
+        show(look(ref make(1))); show(100);
+        show(make(2).number()); show(200);
+        show(copy make(3).id); show(300);
+        switch by maybe(4) { some r => { show(copy r.id); } none => { } } show(400);
+        show((make(5) == make(5)) as int); show(500);
+        keep(make(6)); show(600);
+        Res stored = make(7); show(700);
+        ref Res held = ref make(8); show(look(ref held)); show(800);
+        switch by early() { ok v => { show(copy v); } error e => { show(900); } }
+        switch by late() { ok v => { show(copy v); } error e => { show(-900); } }
+        show(count(60)); show(1000);";
+    let Some(text) = output("temporaries", &decls, body) else { return };
+    let expected = "\
+1\n-1\n100\n\
+2\n-2\n200\n\
+3\n-3\n300\n\
+4\n-4\n400\n\
+1\n-5\n-5\n500\n\
+506\n-6\n600\n\
+700\n\
+8\n800\n\
+-40\n900\n\
+-50\n50\n\
+-60\n-61\n-62\n2\n1000\n\
+-8\n-7\n";
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn the_leak_check_catches_a_leak() {
+    // Raw memory that is never given back. Safe hkl code cannot do this.
+    let leaky = "int main() { unsafe { ptr<uint8> lost = hkl_mem_alloc(8); } println(\"done\"); return 0; }";
+    let Some((text, code)) = run("leak", leaky) else { return };
+    assert_eq!(text, "done\n");
+    assert_eq!(code, 102);
+    let tidy = "int main() { unsafe { ptr<uint8> kept = hkl_mem_alloc(8); hkl_mem_free(copy kept); } println(\"done\"); return 0; }";
+    let Some((_, code)) = run("no_leak", tidy) else { return };
+    assert_eq!(code, 0);
 }

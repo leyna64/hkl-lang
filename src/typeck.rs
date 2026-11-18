@@ -1146,6 +1146,10 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Try(inner) => {
                 let inner_ty = self.infer(inner);
+                // `x?` takes the value out of `x`, unless it can simply be copied.
+                if self.copyable(strip(&inner_ty), &mut HashSet::new()) {
+                    self.copy_moves.insert(expr.span);
+                }
                 self.try_value(&inner_ty, expr.span)
             }
             ExprKind::Cast { expr: inner, ty } => {

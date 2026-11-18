@@ -195,6 +195,10 @@ How long references live:
 - A reference cannot be pointed somewhere else. Assigning to a `ref` or `borrow` variable,
   or to a field of that type, writes through it.
 - A function declared `ref T f(...)` cannot return a temporary: `return new Res(1);`.
+- Nothing may refer to a temporary after its statement. Storing a view of one in
+  something that lives on (`(borrow names).push((ref text()).as_str())`), assigning it to
+  an existing variable, returning it, or using it as the value of a block is an error.
+  Declaring a new variable is fine, because that keeps the temporary for the block.
 - A value that owns a resource cannot be taken out through a reference: with
   `ref Res a`, both `take(move a)` and `Res mine = move a;` are errors. Use `deep`, or
   pass the reference on. A value that owns nothing is simply copied out. For a generic
@@ -505,8 +509,21 @@ How it works:
   `move x` and `return x` hand the value on instead. A by-value parameter is released by
   the function that received it. Assigning to a variable releases its old value first.
 - A call result that nobody takes is released right away.
-- Known gap in destructors: a temporary that is passed on by reference without being
-  stored (`look(ref new Res(1))`) is not released. That is a leak, not a safety problem.
+- Temporaries: a value that owns something and is not stored in a variable (the result of
+  a call, a deep copy, a value made only to be passed by reference) is released at the end
+  of its statement, unless something took it over by value before that. So
+  `look(ref make())`, `make().number()` and `switch by maybe() { ... }` release what they
+  made. A temporary passed by value belongs to the callee from the call on: if a later
+  argument leaves early with `?`, the temporary is still released.
+- In a declaration, temporaries live to the end of the block, so
+  `ref Res r = ref make();` and `str view = (ref text()).as_str();` stay valid.
+- `x?` takes the value out of `x`, like a move, unless it can simply be copied.
+- Leak check: with the environment variable `HKL_LEAK_CHECK` set, a program that ends
+  with memory it allocated and never freed says so and exits with code 102. The
+  compiler's own end-to-end tests all run with it on. It counts what `heap`, `List` and
+  `String` allocate, not what a program takes from C itself (`malloc` through `extern`).
+- Not supported: taking a part that owns something out of a temporary
+  (`String name = make_person().name;`). Store the value in a variable first.
 - `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
 - `+`, `-`, `*`, `/` and `%` on whole numbers stop the program (exit code 101) when the
   result does not fit the type or the divisor is zero. `hklc build --release` and
