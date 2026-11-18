@@ -32,6 +32,16 @@ public type Module {
     public List<String> file_names;
     // The file that holds the built-in declarations, which every file sees, or -1.
     public int builtin_file;
+    // The pieces of code that `extend ... auto;` wrote, in the order they were made.
+    public List<Written> written;
+}
+
+// A piece of code written by `extend Type with Interface auto;`.
+public type Written {
+    // Where the `extend` is: messages about the piece are shown there.
+    public Span span;
+    // What the piece is for, as a message says it: "the field `hp` of `Player`".
+    public String what;
 }
 
 // One import of a file: the file it reads, and the names it takes from it.
@@ -43,7 +53,24 @@ public type FileImport {
 
 // The module of a single text that starts at `base`.
 public Module module_of(move List<Item> items) {
-    return new Module(move items, new List<int>(), new List<List<FileImport>>(), new List<String>(), -1);
+    return new Module(move items, new List<int>(), new List<List<FileImport>>(), new List<String>(), -1, new List<Written>());
+}
+
+// A module with other declarations, for the same files as `like`.
+public Module module_like(ref Module like, move List<Item> items, move List<Written> written) {
+    mut List<int> file_starts = new List<int>();
+    for (int i in 0..(ref like.file_starts).len()) {
+        (borrow file_starts).push(copy like.file_starts[i]);
+    }
+    mut List<List<FileImport>> file_imports = new List<List<FileImport>>();
+    for (int i in 0..(ref like.file_imports).len()) {
+        (borrow file_imports).push(deep like.file_imports[i]);
+    }
+    mut List<String> file_names = new List<String>();
+    for (int i in 0..(ref like.file_names).len()) {
+        (borrow file_names).push(new String(ref like.file_names[i]));
+    }
+    return new Module(move items, move file_starts, move file_imports, move file_names, copy like.builtin_file, move written);
 }
 
 public type Item {
@@ -240,6 +267,39 @@ public type TypePath {
 
 extend Mode with Deepcopy auto;
 extend FileImport with Deepcopy auto;
+extend Item with Deepcopy auto;
+extend ItemKind with Deepcopy auto;
+extend ImportDecl with Deepcopy auto;
+extend GenericParam with Deepcopy auto;
+extend TypeDecl with Deepcopy auto;
+extend Field with Deepcopy auto;
+extend EnumDecl with Deepcopy auto;
+extend Variant with Deepcopy auto;
+extend AliasDecl with Deepcopy auto;
+extend InterfaceDecl with Deepcopy auto;
+extend ExtendDecl with Deepcopy auto;
+extend RetSpec with Deepcopy auto;
+extend FnDecl with Deepcopy auto;
+extend Param with Deepcopy auto;
+extend ParamKind with Deepcopy auto;
+extend ExternBlock with Deepcopy auto;
+extend Block with Deepcopy auto;
+extend Stmt with Deepcopy auto;
+extend VarDecl with Deepcopy auto;
+extend Storage with Deepcopy auto;
+extend Expr with Deepcopy auto;
+extend ExprKind with Deepcopy auto;
+extend ForLoop with Deepcopy auto;
+extend FormatPart with Deepcopy auto;
+extend Closure with Deepcopy auto;
+extend FieldInit with Deepcopy auto;
+extend PathSegment with Deepcopy auto;
+extend UnOp with Deepcopy auto;
+extend BinOp with Deepcopy auto;
+extend Arm with Deepcopy auto;
+extend Pattern with Deepcopy auto;
+extend PatternKind with Deepcopy auto;
+extend Outcome with Deepcopy auto;
 extend Type with Deepcopy auto;
 extend TypeKind with Deepcopy auto;
 extend FunctionType with Deepcopy auto;

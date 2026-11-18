@@ -6,6 +6,7 @@ import std::list;
 import std::string;
 import ast;
 import hex;
+import expand;
 import load;
 import resolve;
 import token;
@@ -21,6 +22,44 @@ public void tree(ref Module module, ref List<Diag> diags, borrow String out) {
         put_span(borrow out, copy diags[i].span);
         put(borrow out, " ");
         put(borrow out, ref diags[i].message);
+        put(borrow out, "\n");
+    }
+}
+
+// A program with constants, aliases, `format` and `auto` put in: its tree, what is
+// wrong, and the pieces that `auto` wrote. If its names are not right, what name
+// resolution says is printed, and nothing else.
+public void expanded(ref Loaded loaded, borrow String out) {
+    if (ref loaded.errors).len() > 0 {
+        resolved(ref loaded, borrow out);
+        return;
+    }
+    Resolved names = resolve(ref loaded.module);
+    mut bool wrong = false;
+    for (int i in 0..(ref names.diags).len()) {
+        if !names.diags[i].is_warning {
+            wrong = true;
+        }
+    }
+    if wrong {
+        for (int i in 0..(ref names.diags).len()) {
+            if !names.diags[i].is_warning {
+                put(borrow out, "error ");
+                put_span(borrow out, copy names.diags[i].span);
+                put(borrow out, " ");
+                put(borrow out, ref names.diags[i].message);
+                put(borrow out, "\n");
+            }
+        }
+        return;
+    }
+    Expanded result = expand(ref loaded.module);
+    tree(ref result.module, ref result.diags, borrow out);
+    for (int i in 0..(ref result.module.written).len()) {
+        put(borrow out, "written ");
+        put_span(borrow out, copy result.module.written[i].span);
+        put(borrow out, " ");
+        put(borrow out, ref result.module.written[i].what);
         put(borrow out, "\n");
     }
 }

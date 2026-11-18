@@ -14,6 +14,7 @@ const USAGE: &str = "usage:
   hklc tree <file.hkl>              print the syntax tree of one file in a fixed form
   hklc linked <file.hkl>            print the tree of a program with all its modules put together
   hklc resolved <file.hkl>          print what name resolution says about a program
+  hklc expanded <file.hkl>          print the tree with constants, aliases, `format` and `auto` put in
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -288,6 +289,33 @@ fn main() -> ExitCode {
                             hklc::ast::Mode::Move => "move",
                         };
                         out.push_str(&format!("mode {}..{} {word}\n", span.start, span.end));
+                    }
+                }
+                Err(diags) => {
+                    for diag in &diags {
+                        out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                    }
+                }
+            }
+            print!("{out}");
+            true
+        }
+        ("expanded", []) => {
+            let (_, result) = driver::link_files(Path::new(file));
+            let mut out = String::new();
+            match result {
+                Ok(mut module) => {
+                    let (diags, _) = hklc::resolve::resolve_modes(&module);
+                    if diags.iter().any(|d| !d.is_warning) {
+                        for diag in diags.iter().filter(|d| !d.is_warning) {
+                            out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                        }
+                    } else {
+                        let diags = hklc::expand::expand(&mut module);
+                        out.push_str(&hklc::dump::tree(&module, &diags));
+                        for piece in &module.written {
+                            out.push_str(&format!("written {}..{} {}\n", piece.span.start, piece.span.end, piece.what));
+                        }
                     }
                 }
                 Err(diags) => {

@@ -1,0 +1,311 @@
+// Whole numbers of 128 bits, for working out constants: every value a constant can
+// have fits, and so does what goes wrong on the way, so that it can be shown.
+
+import std::string;
+
+// A whole number from -2^127 to 2^127 - 1: a sign and a size. Zero is never negative.
+public type Wide {
+    public bool negative;
+    public uint64 hi;
+    public uint64 lo;
+}
+
+const uint64 top_bit = 0x8000000000000000;
+const uint64 all_bits = 0xFFFFFFFFFFFFFFFF;
+const uint64 low_half = 0xFFFFFFFF;
+
+public Wide wide(copy uint64 value) {
+    return new Wide(false, 0, copy value);
+}
+
+public Wide wide_from_int(copy int value) {
+    if value < 0 {
+        // The size of a negative number, also of the smallest one.
+        return new Wide(true, 0, wrapping_sub(0, value as uint64));
+    }
+    return new Wide(false, 0, value as uint64);
+}
+
+// The number with this sign and size, or `none` if it is out of range.
+Wide? in_range(copy bool negative, copy uint64 hi, copy uint64 lo) {
+    if hi == 0 && lo == 0 {
+        return new Wide(false, 0, 0);
+    }
+    if hi < top_bit || (hi == top_bit && lo == 0 && negative) {
+        return new Wide(copy negative, copy hi, copy lo);
+    }
+    return none;
+}
+
+bool size_less(copy Wide a, copy Wide b) {
+    return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo);
+}
+
+public bool wide_is_zero(copy Wide a) {
+    return a.hi == 0 && a.lo == 0;
+}
+
+public bool wide_equal(copy Wide a, copy Wide b) {
+    return a.negative == b.negative && a.hi == b.hi && a.lo == b.lo;
+}
+
+public bool wide_less(copy Wide a, copy Wide b) {
+    if a.negative != b.negative {
+        return a.negative;
+    }
+    if a.negative {
+        return size_less(copy b, copy a);
+    }
+    return size_less(copy a, copy b);
+}
+
+// The number with the other sign. The result may be one past the range; it is only
+// handed on to operations that check.
+public Wide wide_negate(copy Wide a) {
+    if wide_is_zero(copy a) {
+        return a;
+    }
+    return new Wide(!a.negative, copy a.hi, copy a.lo);
+}
+
+public Wide? wide_add(copy Wide a, copy Wide b) {
+    if a.negative == b.negative {
+        uint64 lo = wrapping_add(copy a.lo, copy b.lo);
+        uint64 carry = if lo < a.lo { 1; } else { 0; };
+        uint64 hi = wrapping_add(wrapping_add(copy a.hi, copy b.hi), copy carry);
+        if hi < a.hi || (hi == a.hi && carry == 1 && b.hi == all_bits) {
+            return none;
+        }
+        return in_range(copy a.negative, copy hi, copy lo);
+    }
+    // Different signs: the larger size minus the smaller, with the sign of the larger.
+    if size_less(copy a, copy b) {
+        return wide_add(copy b, copy a);
+    }
+    uint64 lo = wrapping_sub(copy a.lo, copy b.lo);
+    uint64 taken = if a.lo < b.lo { 1; } else { 0; };
+    uint64 hi = wrapping_sub(wrapping_sub(copy a.hi, copy b.hi), copy taken);
+    return in_range(copy a.negative, copy hi, copy lo);
+}
+
+public Wide? wide_sub(copy Wide a, copy Wide b) {
+    return wide_add(copy a, wide_negate(copy b));
+}
+
+public Wide? wide_mul(copy Wide a, copy Wide b) {
+    // Four parts of 32 bits each, lowest first.
+    uint64[4] x = [a.lo & low_half, a.lo >> 32, a.hi & low_half, a.hi >> 32];
+    uint64[4] y = [b.lo & low_half, b.lo >> 32, b.hi & low_half, b.hi >> 32];
+    mut uint64[8] parts = [0; 8];
+    for (int i in 0..4) {
+        mut uint64 carry = 0;
+        for (int k in 0..4) {
+            uint64 sum = x[i] * y[k] + parts[i + k] + carry;
+            parts[i + k] = sum & low_half;
+            carry = sum >> 32;
+        }
+        parts[i + 4] = parts[i + 4] + carry;
+    }
+    if parts[4] != 0 || parts[5] != 0 || parts[6] != 0 || parts[7] != 0 {
+        return none;
+    }
+    return in_range(a.negative != b.negative, (parts[3] << 32) | parts[2], (parts[1] << 32) | parts[0]);
+}
+
+// The sizes of two numbers divided: how often the second goes into the first, and
+// what is left over. The second is not zero.
+Wide size_divide(copy Wide a, copy Wide b, borrow Wide left) {
+    mut uint64 quotient_hi = 0;
+    mut uint64 quotient_lo = 0;
+    mut uint64 rest_hi = 0;
+    mut uint64 rest_lo = 0;
+    for (int step in 0..128) {
+        int bit = 127 - step;
+        // The rest takes the next bit of the first number.
+        uint64 next = if bit >= 64 { (a.hi >> ((bit - 64) as uint64)) & 1; } else { (a.lo >> (bit as uint64)) & 1; };
+        rest_hi = (rest_hi << 1) | (rest_lo >> 63);
+        rest_lo = (rest_lo << 1) | next;
+        if rest_hi > b.hi || (rest_hi == b.hi && rest_lo >= b.lo) {
+            uint64 taken = if rest_lo < b.lo { 1; } else { 0; };
+            rest_lo = wrapping_sub(copy rest_lo, copy b.lo);
+            rest_hi = wrapping_sub(wrapping_sub(copy rest_hi, copy b.hi), copy taken);
+            if bit >= 64 {
+                quotient_hi = quotient_hi | ((1 as uint64) << ((bit - 64) as uint64));
+            } else {
+                quotient_lo = quotient_lo | ((1 as uint64) << (bit as uint64));
+            }
+        }
+    }
+    left.hi = copy rest_hi;
+    left.lo = copy rest_lo;
+    return new Wide(false, copy quotient_hi, copy quotient_lo);
+}
+
+// Division that cuts off towards zero. The second number is not zero.
+public Wide? wide_div(copy Wide a, copy Wide b) {
+    mut Wide left = wide(0);
+    Wide quotient = size_divide(copy a, copy b, borrow left);
+    return in_range(a.negative != b.negative, copy quotient.hi, copy quotient.lo);
+}
+
+// What is left over by `wide_div`; it has the sign of the first number.
+public Wide? wide_rem(copy Wide a, copy Wide b) {
+    mut Wide left = wide(0);
+    size_divide(copy a, copy b, borrow left);
+    return in_range(copy a.negative, copy left.hi, copy left.lo);
+}
+
+// The 128 bits of a number the way a machine holds it: a negative number as the
+// complement of its size plus one.
+Wide to_bits(copy Wide a) {
+    if !a.negative {
+        return new Wide(false, copy a.hi, copy a.lo);
+    }
+    uint64 lo = wrapping_add(~a.lo, 1);
+    uint64 carry = if lo == 0 { 1; } else { 0; };
+    return new Wide(false, wrapping_add(~a.hi, copy carry), copy lo);
+}
+
+Wide from_bits(copy uint64 hi, copy uint64 lo) {
+    if hi < top_bit {
+        return new Wide(false, copy hi, copy lo);
+    }
+    uint64 size_lo = wrapping_add(~lo, 1);
+    uint64 carry = if size_lo == 0 { 1; } else { 0; };
+    return new Wide(true, wrapping_add(~hi, copy carry), copy size_lo);
+}
+
+public Wide wide_and(copy Wide a, copy Wide b) {
+    Wide x = to_bits(copy a);
+    Wide y = to_bits(copy b);
+    return from_bits(x.hi & y.hi, x.lo & y.lo);
+}
+
+public Wide wide_or(copy Wide a, copy Wide b) {
+    Wide x = to_bits(copy a);
+    Wide y = to_bits(copy b);
+    return from_bits(x.hi | y.hi, x.lo | y.lo);
+}
+
+public Wide wide_xor(copy Wide a, copy Wide b) {
+    Wide x = to_bits(copy a);
+    Wide y = to_bits(copy b);
+    return from_bits(x.hi ^ y.hi, x.lo ^ y.lo);
+}
+
+public Wide wide_not(copy Wide a) {
+    Wide x = to_bits(copy a);
+    return from_bits(~x.hi, ~x.lo);
+}
+
+// How far a number says to shift, if it is a distance: 0 to 127.
+int shift_distance(copy Wide by_bits) {
+    if by_bits.negative || by_bits.hi != 0 || by_bits.lo >= 128 {
+        return -1;
+    }
+    return by_bits.lo as int;
+}
+
+// The bits moved up; what leaves at the top is lost.
+public Wide? wide_shl(copy Wide a, copy Wide by_bits) {
+    int distance = shift_distance(copy by_bits);
+    if distance < 0 {
+        return none;
+    }
+    Wide x = to_bits(copy a);
+    if distance == 0 {
+        return from_bits(copy x.hi, copy x.lo);
+    }
+    if distance >= 64 {
+        uint64 far = (distance - 64) as uint64;
+        return from_bits(x.lo << far, 0);
+    }
+    uint64 near = distance as uint64;
+    return from_bits((x.hi << near) | (x.lo >> (64 - near)), x.lo << near);
+}
+
+// The bits moved down; the sign fills in from the top.
+public Wide? wide_shr(copy Wide a, copy Wide by_bits) {
+    int distance = shift_distance(copy by_bits);
+    if distance < 0 {
+        return none;
+    }
+    Wide x = to_bits(copy a);
+    uint64 fill = if a.negative { copy all_bits; } else { 0; };
+    if distance == 0 {
+        return from_bits(copy x.hi, copy x.lo);
+    }
+    if distance == 64 {
+        return from_bits(copy fill, copy x.hi);
+    }
+    if distance > 64 {
+        uint64 far = (distance - 64) as uint64;
+        return from_bits(copy fill, (x.hi >> far) | (fill << (64 - far)));
+    }
+    uint64 near = distance as uint64;
+    return from_bits((x.hi >> near) | (fill << (64 - near)), (x.lo >> near) | (x.hi << (64 - near)));
+}
+
+// Whether the number is one of 64 bits without a sign.
+public bool wide_fits_uint(copy Wide a) {
+    return !a.negative && a.hi == 0;
+}
+
+// The number as a number with a fraction.
+public float wide_to_float(copy Wide a) {
+    float size = (a.hi as float) * 18446744073709551616.0 + (a.lo as float);
+    if a.negative {
+        return -size;
+    }
+    return size;
+}
+
+// The whole part of a number with a fraction. What is too large becomes the largest
+// number there is, and what is not a number becomes zero.
+public Wide wide_from_float(copy float value) {
+    if value != value {
+        return wide(0);
+    }
+    bool negative = value < 0.0;
+    float size = if negative { -value; } else { copy value; };
+    if size >= 170141183460469231731687303715884105728.0 {
+        if negative {
+            return new Wide(true, copy top_bit, 0);
+        }
+        return new Wide(false, top_bit - 1, copy all_bits);
+    }
+    uint64 hi = (size / 18446744073709551616.0) as uint64;
+    uint64 lo = (size - (hi as float) * 18446744073709551616.0) as uint64;
+    if hi == 0 && lo == 0 {
+        return wide(0);
+    }
+    return new Wide(copy negative, copy hi, copy lo);
+}
+
+// The number in digits.
+public String wide_text(copy Wide a) {
+    if wide_is_zero(copy a) {
+        return new String("0");
+    }
+    // Four parts of 32 bits, highest first, divided by ten until nothing is left.
+    mut uint64[4] parts = [a.hi >> 32, a.hi & low_half, a.lo >> 32, a.lo & low_half];
+    mut String digits = new String("");
+    while parts[0] != 0 || parts[1] != 0 || parts[2] != 0 || parts[3] != 0 {
+        mut uint64 rest = 0;
+        for (int i in 0..4) {
+            uint64 whole = (rest << 32) | parts[i];
+            parts[i] = whole / 10;
+            rest = whole % 10;
+        }
+        (borrow digits).push_byte(('0' + rest) as uint8);
+    }
+    mut String out = new String("");
+    if a.negative {
+        (borrow out).push_str("-");
+    }
+    str backwards = (ref digits).as_str();
+    for (int i in 0..(ref backwards).len()) {
+        (borrow out).push_byte((ref backwards).byte((ref backwards).len() - 1 - i));
+    }
+    return out;
+}

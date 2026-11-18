@@ -530,3 +530,254 @@ extend P with Auto auto;
         assert!(found.lines().count() > 3, "{name} has too little to say:\n{found}");
     }
 }
+
+#[test]
+fn the_expanders_agree_on_every_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler"] {
+        hkl_files(&root.join(dir), &mut files);
+    }
+    for file in &files {
+        agree("expanded", file);
+    }
+}
+
+#[test]
+fn the_expanders_agree_on_hard_cases() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "constants",
+            &[(
+                "main.hkl",
+                "const int a = 4;
+const int b = a * 8 + 2 - 1;
+const int8 small = -128;
+const int8 too_small = -129;
+const uint8 byte = 255;
+const uint8 too_big = 256;
+const uint64 most = 0xFFFFFFFFFFFFFFFF;
+const uint64 more = 0xFFFFFFFFFFFFFFFF + 1;
+const int twice = 0xFFFFFFFFFFFFFFFF * 2;
+const int huge = 0xFFFFFFFFFFFFFFFF * 0xFFFFFFFFFFFFFFFF * 0xFFFFFFFFFFFFFFFF;
+const int least = -9223372036854775807 - 1;
+const int below = -9223372036854775807 - 2;
+const int shifted = 1 << 62;
+const int shifted_far = 1 << 100;
+const int shifted_out = 1 << 200;
+const int shifted_back = -1024 >> 3;
+const int shifted_wrong = 1 << -1;
+const int bits = (0xF0 | 0x0F) & ~0x3C ^ 0x81;
+const int negative_bits = ~0 & -8 | -16 ^ 5;
+const int divided = -17 / 5 + -17 % 5 + 17 / -5 + 17 % -5;
+const int by_zero = 1 / 0;
+const int rest_zero = 1 % (a - 4);
+const float half = 1.0 / 2;
+const float whole = 3;
+const float mixed = 2 * 1.5 - half;
+const float32 narrow = -0.25;
+const bool yes = a < b && half <= 0.5 || !false;
+const bool same = \"a\" == \"a\" && 'x' != 'y' && 1 == 1.0;
+const bool strange = 1 == 'a';
+const bool not_ordered = \"a\" < \"b\";
+const char letter = 'x';
+const char next = (letter as int + 1) as char;
+const char wrong_char = 0x110000 as char;
+const uint8 letter_byte = 'a';
+const uint8 wide_letter = 'é';
+const int code = 'é';
+const str name = \"hkl\";
+const str wrong_text = 5;
+const int wrong_number = \"five\";
+const bool wrong_bool = 1;
+const int from_float = 2.9 as int + (-2.9) as int;
+const int from_bool = true as int + 'a' as int;
+const float from_int = (a as float) / 3;
+const int cast_text = \"a\" as int;
+const int negated_text = -\"a\";
+const int first = second;
+const int second = first + 1;
+const int alone = alone;
+const int called = f();
+const int unknown_op = a && b;
+const (int, int) pair = (1, 2);
+const float16 tiny = 1.5;
+const void nothing = 1;
+int f() { return 1; }
+void take(copy int a1, copy int a2, ref str a3, copy bool a4, copy char a5, copy float32 a6, copy int a7) { }
+mut int counter = a;
+int main() {
+    int[a] xs = [0; a];
+    int[b] ys = [1; a * 2];
+    int[letter] zs = [0; 3];
+    int[small] ws = [0; 3];
+    int[first] vs = [0; 3];
+    int local = 3;
+    int[3] us = [0; local];
+    int[3] ts = [0; -1];
+    int[3] rs = [0; 0x100000000];
+    int[3] qs = [0; 1.5];
+    int[3] ps = [0; 0xFFFFFFFF];
+    a = 5;
+    counter = copy a + a + (copy small) + half + most;
+    counter += a;
+    take(a, copy a, ref name, yes, letter, narrow, least);
+    return switch by local { 4 => a, -128 => small, default => b, };
+}
+",
+            )],
+        ),
+        (
+            "aliases",
+            &[(
+                "main.hkl",
+                "import std::list;
+import std::string;
+type Vec2 { int x; int y; }
+enum Shape { int Circle, (int, int) Rect, Empty }
+enum Maybe<T> { T Just, Nil }
+const int size = 3;
+type Point = Vec2;
+type Pair<T> = (T, T);
+type Grid = int[size];
+type Rows = List<Grid>;
+type Compare = function<bool(ref Point, ref Point)>;
+type Figure = Shape;
+type Other = Figure;
+type Opt<T> = Maybe<T>;
+type OptInt = Opt<int>;
+type Nested<T> = Pair<Pair<T>>;
+type Borrowed<a, T> = ref<a> T;
+type Loop = Loop;
+type Ping = Pong;
+type Pong = Ping;
+type Text = String;
+type Fail = int!Shape;
+type Strange = int[b];
+const bool b = true;
+Point origin() { return new Point(0, 0); }
+Pair<int> both(copy int n) { return (n, n); }
+Nested<bool> deep_pair() { return ((true, false), (false, true)); }
+int area(ref Figure f) {
+    return switch by f { Figure::Circle r => r, Other::Rect (w, h) => w * h, Shape::Empty => 0, };
+}
+Opt<int> wrap(copy int n) { return Opt<int>::Just(copy n); }
+OptInt wrap_again(copy int n) { return OptInt::Just(copy n); }
+int unwrap(ref OptInt value) {
+    return switch by value { OptInt::Just n => n, Opt::Nil => 0, };
+}
+bool less(ref Point a, ref Point b) { return a.x < b.x; }
+extend Vec2 { int sum(ref self) { return self.x + self.y; } }
+int main() {
+    Point p = origin();
+    Grid g = [0; size];
+    mut Rows rows = new Rows();
+    Compare c = less;
+    Figure f = Figure::Circle(2);
+    Other o = Other::Empty;
+    Text t = new Text(\"x\");
+    Pair<Point> two = (new Point(1, 2), origin());
+    Pair<int>::first(ref two);
+    Grid::len(ref g);
+    Grid::X bad_member;
+    Loop forever;
+    Ping pong;
+    Strange s;
+    Borrowed<int> view = ref p.x;
+    function Pair<int>(copy Grid grid) with (copy p) { return (grid[0], p.x); };
+    for (Point q in ref rows) { Point::sum(ref q); }
+    return (p as Point).x + Point::sum(ref p) + area(ref f) + unwrap(ref wrap(1));
+}
+",
+            )],
+        ),
+        (
+            "formats",
+            &[(
+                "main.hkl",
+                "import std::string;
+import std::io;
+const int limit = 3;
+const str name = \"hkl\";
+type P { int x; String label; }
+extend P with Show auto;
+String describe(ref P p, copy int n) {
+    String inner = format \"{n}\";
+    println(ref format \"{p} has {p.x + limit} of {limit} in {name}: {inner} {format \"[{n}{n}]\"} {{braces}}\");
+    return format \"\";
+}
+String modes(ref P p, copy int n) {
+    mut String out = new String(\"\");
+    out = format \"{ref p}{copy n}{ref p.label}{(ref p.label).len()}{copy limit}\";
+    return format \"{out}{if n > 0 { 1; } else { 2; }}{[n; limit][0]}\";
+}
+int main() { return 0; }
+",
+            )],
+        ),
+        (
+            "autos",
+            &[(
+                "main.hkl",
+                "import std::string;
+interface Weight {
+    int weight(ref self);
+    str kind(ref self);
+    int twice(ref self) { return (ref self).weight() * 2; }
+    auto int weight(ref self) {
+        mut int total = 0;
+        for field in self {
+            total += (ref field.value).weight() + (ref field.name).len();
+            if total > 100 { str label = field.name; total = (ref label).len(); }
+        }
+        return total + (ref type_name).len();
+    }
+    auto str kind(ref self) {
+        for part in self { str other = part.other; }
+        return variant_name;
+    }
+}
+interface Half {
+    int one(ref self);
+    int two(ref self);
+    auto int one(ref self) { return 1; }
+}
+interface Plain { int p(ref self); }
+extend int with Weight { int weight(ref self) { return 1; } str kind(ref self) { return \"int\"; } }
+extend String with Weight { int weight(ref self) { return (ref self).len(); } str kind(ref self) { return \"text\"; } }
+type Player { String name; int hp; int level; }
+type Empty { }
+enum Shape { int Circle, (int, String) Rect, None }
+enum Wrapped<T> { T Just, Nil }
+extend Player with Weight auto;
+extend Empty with Weight auto;
+extend Shape with Weight auto;
+extend Wrapped<int> with Weight auto;
+extend Player with Show auto;
+extend Shape with Show auto;
+extend Player with Half auto;
+extend int with Half auto;
+extend Player with Plain auto;
+extend Player with Deepcopy auto;
+int main() { return 0; }
+",
+            )],
+        ),
+        (
+            "autos_in_modules",
+            &[
+                ("main.hkl", "import shapes;\nimport std::string;\ntype Thing { int a; shapes::Thing b; }\nextend Thing with shapes::Measure auto;\nextend Thing with Show auto;\nint main() { return 0; }"),
+                ("shapes.hkl", "public type Thing { public int size; }\npublic interface Measure { int measure(ref self); auto int measure(ref self) { mut int total = 0; for field in self { total += (ref field.value).measure(); } return total + (ref type_name).len(); } }\nextend int with Measure { int measure(ref self) { return 1; } }\nextend Thing with Measure auto;"),
+            ],
+        ),
+    ];
+    for (name, files) in cases {
+        let dir = program_files(name, files);
+        for (path, _) in files.iter() {
+            agree("expanded", &dir.join(path));
+        }
+        // The first file must really get as far as this stage.
+        let said = said(Path::new(env!("CARGO_BIN_EXE_hklc")), "expanded", &dir.join(files[0].0));
+        assert!(said.starts_with("module"), "{name} does not get to this stage:\n{said}");
+    }
+}

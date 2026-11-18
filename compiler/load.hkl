@@ -540,7 +540,7 @@ public Loaded load(ref str main_file) {
         (borrow file_imports).push(move taken);
         move_all(borrow files[i].items, borrow items);
     }
-    Module module = new Module(move items, move file_starts, move file_imports, move names, copy builtin_file);
+    Module module = new Module(move items, move file_starts, move file_imports, move names, copy builtin_file, new List<Written>());
     return new Loaded(move sources, move module, move errors, move asked_link);
 }
 
