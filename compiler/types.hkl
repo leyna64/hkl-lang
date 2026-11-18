@@ -1,0 +1,917 @@
+// The types the type checker works with, and what can be asked about them.
+
+import std::list;
+import std::string;
+import ast;
+import token;
+
+public enum Ty {
+    // `int` and `float` are kept as `int64` and `float64`.
+    Prim Primitive,
+    // A `type`, an `enum` or a built-in type, with its generic arguments.
+    (String, List<Ty>) Named,
+    // One variant of an enum, used as a type: `Shape::Circle`.
+    (String, String) Variant,
+    // A generic parameter.
+    String Param,
+    heap<Ty> Failable,
+    // The value and the error.
+    (heap<Ty>, heap<Ty>) Errorable,
+    heap<Ty> Heap,
+    heap<Ty> Ptr,
+    List<Ty> Dynamic,
+    List<Ty> Tuple,
+    (heap<Ty>, uint64) Array,
+    heap<Ty> Slice,
+    heap<Ty> Ref,
+    heap<Ty> Borrow,
+    heap<Ty> Range,
+    // A function value: the types of its parameters, and of its result.
+    (List<Ty>, heap<Ty>) Function,
+    // A whole-number literal that has not been given a type yet.
+    IntLit,
+    // A decimal literal that has not been given a type yet.
+    FloatLit,
+    // `none`.
+    NoneLit,
+    // The type of `return`, `break` and `continue`: control never arrives.
+    Never,
+    // Not known: after an error. It fits everywhere, so one mistake is reported once.
+    Unknown,
+}
+
+extend Ty with Deepcopy auto;
+
+public Ty void_ty() {
+    return Ty::Primitive(Prim::Void);
+}
+
+public Ty bool_ty() {
+    return Ty::Primitive(Prim::Bool);
+}
+
+public Ty int_ty() {
+    return Ty::Primitive(Prim::Int64);
+}
+
+public Ty str_ty() {
+    return Ty::Primitive(Prim::Str);
+}
+
+// A type with a name and no generic arguments.
+public Ty named(ref str name) {
+    return Ty::Named(new String(ref name), new List<Ty>());
+}
+
+// The types that generic parameters stand for, by the name of the parameter.
+public type TyMap {
+    public List<String> names;
+    public List<Ty> types;
+}
+
+extend TyMap with Deepcopy auto;
+
+public TyMap no_types() {
+    return new TyMap(new List<String>(), new List<Ty>());
+}
+
+// Where a name is in a map, or -1.
+public int map_index(ref TyMap map, ref str name) {
+    for (int i in 0..(ref map.names).len()) {
+        if (ref map.names[i]).equals(ref name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Gives a name a type; an earlier one is replaced.
+public void map_set(borrow TyMap map, ref str name, move Ty ty) {
+    int at = map_index(ref map, ref name);
+    if at >= 0 {
+        map.types[at] = move ty;
+        return;
+    }
+    (borrow map.names).push(new String(ref name));
+    (borrow map.types).push(move ty);
+}
+
+// ----- how a type is written -----
+
+void show_list(ref List<Ty> items, borrow String out) {
+    for (int i in 0..(ref items).len()) {
+        if i > 0 {
+            (borrow out).push_str(", ");
+        }
+        show_type(ref items[i], borrow out);
+    }
+}
+
+public void show_type(ref Ty ty, borrow String out) {
+    switch by ty {
+        Ty::Primitive prim => {
+            if prim == Prim::Int64 {
+                (borrow out).push_str("int");
+            } else if prim == Prim::Float64 {
+                (borrow out).push_str("float");
+            } else {
+                (borrow out).push_str(prim_word(copy prim));
+            }
+        }
+        Ty::Named (name, args) => {
+            (borrow out).push_str(ref name);
+            if (ref args).len() > 0 {
+                (borrow out).push_str("<");
+                show_list(ref args, borrow out);
+                (borrow out).push_str(">");
+            }
+        }
+        Ty::Variant (name, variant) => {
+            (borrow out).push_str(ref name);
+            (borrow out).push_str("::");
+            (borrow out).push_str(ref variant);
+        }
+        Ty::Param name => { (borrow out).push_str(ref name); }
+        Ty::Failable inner => {
+            show_type(ref inner, borrow out);
+            (borrow out).push_str("?");
+        }
+        Ty::Errorable (value, wrong) => {
+            show_type(ref value, borrow out);
+            (borrow out).push_str("!");
+            if !is_named(ref wrong, "Error") {
+                show_type(ref wrong, borrow out);
+            }
+        }
+        Ty::Heap inner => {
+            (borrow out).push_str("heap<");
+            show_type(ref inner, borrow out);
+            (borrow out).push_str(">");
+        }
+        Ty::Ptr inner => {
+            (borrow out).push_str("ptr<");
+            show_type(ref inner, borrow out);
+            (borrow out).push_str(">");
+        }
+        Ty::Dynamic options => {
+            (borrow out).push_str("dynamic<");
+            show_list(ref options, borrow out);
+            (borrow out).push_str(">");
+        }
+        Ty::Tuple items => {
+            (borrow out).push_str("(");
+            show_list(ref items, borrow out);
+            (borrow out).push_str(")");
+        }
+        Ty::Array (inner, length) => {
+            show_type(ref inner, borrow out);
+            (borrow out).push_str("[");
+            (borrow out).push_uint(copy length);
+            (borrow out).push_str("]");
+        }
+        Ty::Slice inner => {
+            show_type(ref inner, borrow out);
+            (borrow out).push_str("[]");
+        }
+        Ty::Ref inner => {
+            (borrow out).push_str("ref ");
+            show_type(ref inner, borrow out);
+        }
+        Ty::Borrow inner => {
+            (borrow out).push_str("borrow ");
+            show_type(ref inner, borrow out);
+        }
+        Ty::Range inner => {
+            (borrow out).push_str("range of ");
+            show_type(ref inner, borrow out);
+        }
+        Ty::Function (params, ret) => {
+            (borrow out).push_str("function<");
+            show_type(ref ret, borrow out);
+            (borrow out).push_str("(");
+            show_list(ref params, borrow out);
+            (borrow out).push_str(")>");
+        }
+        Ty::IntLit => { (borrow out).push_str("whole number"); }
+        Ty::FloatLit => { (borrow out).push_str("decimal number"); }
+        Ty::NoneLit => { (borrow out).push_str("none"); }
+        Ty::Never => { (borrow out).push_str("never"); }
+        Ty::Unknown => { (borrow out).push_str("_"); }
+    }
+}
+
+// A type as a message shows it. With this, a type can stand in a `format` text.
+extend Ty with Show {
+    void show(ref self, borrow String out) {
+        show_type(ref self, borrow out);
+    }
+}
+
+public String type_text(ref Ty ty) {
+    mut String out = new String("");
+    show_type(ref ty, borrow out);
+    return out;
+}
+
+// ----- what kind of type it is -----
+
+public bool is_ref(ref Ty ty) {
+    return switch by ty {
+        Ty::Ref inner => true,
+        default => false,
+    };
+}
+
+public bool is_borrow(ref Ty ty) {
+    return switch by ty {
+        Ty::Borrow inner => true,
+        default => false,
+    };
+}
+
+// A `ref` or a `borrow`.
+public bool is_reference(ref Ty ty) {
+    return is_ref(ref ty) || is_borrow(ref ty);
+}
+
+public bool is_heap(ref Ty ty) {
+    return switch by ty {
+        Ty::Heap inner => true,
+        default => false,
+    };
+}
+
+public bool is_unknown(ref Ty ty) {
+    return switch by ty {
+        Ty::Unknown => true,
+        default => false,
+    };
+}
+
+public bool is_never(ref Ty ty) {
+    return switch by ty {
+        Ty::Never => true,
+        default => false,
+    };
+}
+
+public bool is_int_lit(ref Ty ty) {
+    return switch by ty {
+        Ty::IntLit => true,
+        default => false,
+    };
+}
+
+public bool is_float_lit(ref Ty ty) {
+    return switch by ty {
+        Ty::FloatLit => true,
+        default => false,
+    };
+}
+
+public bool is_none_lit(ref Ty ty) {
+    return switch by ty {
+        Ty::NoneLit => true,
+        default => false,
+    };
+}
+
+// Whether a type is this primitive type.
+public bool is_prim(ref Ty ty, copy Prim wanted) {
+    return switch by ty {
+        Ty::Primitive prim => prim == wanted,
+        default => false,
+    };
+}
+
+public bool is_void(ref Ty ty) {
+    return is_prim(ref ty, Prim::Void);
+}
+
+// Whether a type is the named type `name`, without generic arguments.
+public bool is_named(ref Ty ty, ref str name) {
+    switch by ty {
+        Ty::Named (found, args) => { return (ref found).equals(ref name) && (ref args).len() == 0; }
+        default => {}
+    }
+    return false;
+}
+
+// The type behind any number of `ref` and `borrow`.
+public ref Ty strip(ref Ty ty) {
+    switch by ty {
+        Ty::Ref inner => { return strip(ref inner); }
+        Ty::Borrow inner => { return strip(ref inner); }
+        default => {}
+    }
+    return ty;
+}
+
+// A copy of the type behind any number of `ref` and `borrow`.
+public Ty stripped(ref Ty ty) {
+    return deep strip(ref ty);
+}
+
+public Ty with_mode(copy Mode passing, move Ty ty) {
+    if passing == Mode::Ref {
+        return Ty::Ref(heap stripped(ref ty));
+    }
+    if passing == Mode::Borrow {
+        return Ty::Borrow(heap stripped(ref ty));
+    }
+    return ty;
+}
+
+public Prim normalize(copy Prim prim) {
+    if prim == Prim::Int {
+        return Prim::Int64;
+    }
+    if prim == Prim::Float {
+        return Prim::Float64;
+    }
+    return prim;
+}
+
+// How many bits a whole-number type has, or 0 for another type.
+public int int_bits(copy Prim prim) {
+    return switch by prim {
+        Prim::Int8 => 8,
+        Prim::Int16 => 16,
+        Prim::Int32 => 32,
+        Prim::Int => 64,
+        Prim::Int64 => 64,
+        Prim::Uint8 => 8,
+        Prim::Uint16 => 16,
+        Prim::Uint32 => 32,
+        Prim::Uint64 => 64,
+        default => 0,
+    };
+}
+
+public bool int_signed(copy Prim prim) {
+    return prim == Prim::Int8 || prim == Prim::Int16 || prim == Prim::Int32 || prim == Prim::Int || prim == Prim::Int64;
+}
+
+// How many bits a type of numbers with a fraction has, or 0 for another type.
+public int float_bits(copy Prim prim) {
+    return switch by prim {
+        Prim::Float16 => 16,
+        Prim::Float32 => 32,
+        Prim::Float => 64,
+        Prim::Float64 => 64,
+        Prim::Float128 => 128,
+        Prim::Float256 => 256,
+        default => 0,
+    };
+}
+
+public bool is_int(ref Ty ty) {
+    return switch by ty {
+        Ty::IntLit => true,
+        Ty::Primitive prim => int_bits(copy prim) > 0,
+        default => false,
+    };
+}
+
+public bool is_number(ref Ty ty) {
+    return switch by ty {
+        Ty::IntLit => true,
+        Ty::FloatLit => true,
+        Ty::Primitive prim => int_bits(copy prim) > 0 || float_bits(copy prim) > 0,
+        default => false,
+    };
+}
+
+// Whether `from` converts to `to` without `as`: same kind of number, not narrower.
+bool widens(copy Prim from, copy Prim to) {
+    if int_bits(copy from) > 0 && int_bits(copy to) > 0 {
+        return int_signed(copy from) == int_signed(copy to) && int_bits(copy from) <= int_bits(copy to);
+    }
+    if float_bits(copy from) > 0 && float_bits(copy to) > 0 {
+        return float_bits(copy from) <= float_bits(copy to);
+    }
+    return false;
+}
+
+// The name of an enum or a variant of it that an option of a `dynamic` names, or an
+// empty text.
+str option_name(ref Ty option) {
+    switch by option {
+        Ty::Named (name, args) => { return (ref name).as_str(); }
+        Ty::Variant (name, variant) => { return (ref name).as_str(); }
+        default => {}
+    }
+    return "";
+}
+
+bool all_assignable(ref List<Ty> expected, ref List<Ty> actual) {
+    if (ref expected).len() != (ref actual).len() {
+        return false;
+    }
+    for (int i in 0..(ref expected).len()) {
+        if !assignable(ref expected[i], ref actual[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether a value of type `actual` may be used where `expected` is wanted.
+public bool assignable(ref Ty expected, ref Ty actual) {
+    // A read-only reference cannot stand in for a mutable one.
+    if is_borrow(ref expected) && is_ref(ref actual) {
+        return false;
+    }
+    ref Ty e = strip(ref expected);
+    ref Ty a = strip(ref actual);
+    // A reference to a `heap<T>` can be used as a reference to the `T` it holds.
+    if is_reference(ref expected) && !is_heap(ref e) {
+        switch by a {
+            Ty::Heap held => { return assignable(ref e, ref held); }
+            default => {}
+        }
+    }
+    if e == a {
+        return true;
+    }
+    // A reference to a `String` can be used as a reference to the text in it.
+    if is_ref(ref expected) && is_prim(ref e, Prim::Str) && is_reference(ref actual) && is_named(ref a, "String") {
+        return true;
+    }
+    if is_unknown(ref e) || is_unknown(ref a) || is_never(ref a) {
+        return true;
+    }
+    switch by e {
+        Ty::Primitive to => {
+            switch by a {
+                Ty::IntLit => { return int_bits(copy to) > 0 || float_bits(copy to) > 0; }
+                Ty::FloatLit => { return float_bits(copy to) > 0; }
+                Ty::Primitive from => { return widens(copy from, copy to); }
+                default => {}
+            }
+        }
+        Ty::IntLit => {
+            switch by a {
+                Ty::Primitive from => { return int_bits(copy from) > 0; }
+                default => {}
+            }
+        }
+        Ty::FloatLit => {
+            switch by a {
+                Ty::IntLit => { return true; }
+                Ty::Primitive from => { return float_bits(copy from) > 0; }
+                default => {}
+            }
+        }
+        Ty::Failable inner => {
+            switch by a {
+                Ty::NoneLit => { return true; }
+                Ty::Failable other => { return assignable(ref inner, ref other); }
+                default => { return assignable(ref inner, ref a); }
+            }
+        }
+        Ty::Errorable (value, wrong) => {
+            switch by a {
+                Ty::Errorable (value2, wrong2) => { return assignable(ref value, ref value2) && assignable(ref wrong, ref wrong2); }
+                // A function that returns `T!E` may return a `T` or an `E`.
+                default => { return assignable(ref value, ref a) || assignable(ref wrong, ref a); }
+            }
+        }
+        Ty::Named (name, xs) => {
+            switch by a {
+                // Generic arguments may be left out where only lifetimes were declared.
+                Ty::Named (other, ys) => { return name == other && ((ref xs).len() != (ref ys).len() || all_assignable(ref xs, ref ys)); }
+                Ty::Variant (other, variant) => { return name == other; }
+                Ty::Dynamic options => {
+                    for (int i in 0..(ref options).len()) {
+                        bool named_so = switch by options[i] {
+                            Ty::Named (other, args) => other == name,
+                            Ty::Variant (other, variant) => other == name,
+                            default => false,
+                        };
+                        if !named_so {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                default => {}
+            }
+        }
+        Ty::Dynamic options => {
+            switch by a {
+                Ty::Named (name, args) => {
+                    for (int i in 0..(ref options).len()) {
+                        if (ref name).equals(option_name(ref options[i])) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                Ty::Variant (name, variant) => {
+                    for (int i in 0..(ref options).len()) {
+                        bool fits = switch by options[i] {
+                            Ty::Named (other, args) => other == name,
+                            Ty::Variant (other, other_variant) => other == name && other_variant == variant,
+                            default => false,
+                        };
+                        if fits {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                Ty::Dynamic others => { return true; }
+                default => {}
+            }
+        }
+        Ty::Tuple xs => {
+            switch by a {
+                Ty::Tuple ys => { return all_assignable(ref xs, ref ys); }
+                default => {}
+            }
+        }
+        Ty::Array (x, length) => {
+            switch by a {
+                Ty::Array (y, other_length) => { return length == other_length && assignable(ref x, ref y); }
+                default => {}
+            }
+        }
+        Ty::Slice x => {
+            switch by a {
+                Ty::Slice y => { return assignable(ref x, ref y); }
+                Ty::Array (y, length) => { return assignable(ref x, ref y); }
+                default => {}
+            }
+        }
+        Ty::Heap x => {
+            switch by a {
+                Ty::Heap y => { return assignable(ref x, ref y); }
+                default => {}
+            }
+        }
+        Ty::Ptr x => {
+            switch by a {
+                Ty::Ptr y => { return assignable(ref x, ref y); }
+                default => {}
+            }
+        }
+        Ty::Range x => {
+            switch by a {
+                Ty::Range y => { return assignable(ref x, ref y); }
+                default => {}
+            }
+        }
+        default => {}
+    }
+    return false;
+}
+
+bool all_settled(ref List<Ty> items) {
+    for (int i in 0..(ref items).len()) {
+        if !settled(ref items[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether a type is fully known: no literal without a type and nothing unknown inside.
+public bool settled(ref Ty ty) {
+    switch by ty {
+        Ty::Unknown => { return false; }
+        Ty::IntLit => { return false; }
+        Ty::FloatLit => { return false; }
+        Ty::NoneLit => { return false; }
+        Ty::Never => { return false; }
+        Ty::Named (name, items) => { return all_settled(ref items); }
+        Ty::Tuple items => { return all_settled(ref items); }
+        Ty::Dynamic items => { return all_settled(ref items); }
+        Ty::Failable inner => { return settled(ref inner); }
+        Ty::Heap inner => { return settled(ref inner); }
+        Ty::Ptr inner => { return settled(ref inner); }
+        Ty::Slice inner => { return settled(ref inner); }
+        Ty::Ref inner => { return settled(ref inner); }
+        Ty::Borrow inner => { return settled(ref inner); }
+        Ty::Range inner => { return settled(ref inner); }
+        Ty::Array (inner, length) => { return settled(ref inner); }
+        Ty::Errorable (value, wrong) => { return settled(ref value) && settled(ref wrong); }
+        default => {}
+    }
+    return true;
+}
+
+// The common type of two branches, if there is one.
+public Ty? unify(ref Ty a, ref Ty b) {
+    if is_never(ref a) {
+        return deep b;
+    }
+    if is_never(ref b) {
+        return deep a;
+    }
+    bool a_literal = is_int_lit(ref a) || is_float_lit(ref a) || is_none_lit(ref a) || is_unknown(ref a);
+    if assignable(ref b, ref a) && a_literal {
+        return deep b;
+    }
+    if assignable(ref a, ref b) {
+        return deep a;
+    }
+    if assignable(ref b, ref a) {
+        return deep b;
+    }
+    return none;
+}
+
+List<Ty> subst_each(ref List<Ty> items, ref TyMap map) {
+    mut List<Ty> out = new List<Ty>();
+    for (int i in 0..(ref items).len()) {
+        (borrow out).push(subst(ref items[i], ref map));
+    }
+    return out;
+}
+
+// Replaces generic parameters by the types bound to them.
+public Ty subst(ref Ty ty, ref TyMap map) {
+    return switch by ty {
+        Ty::Param name => subst_param(ref ty, ref name, ref map),
+        Ty::Named (name, args) => Ty::Named(new String(ref name), subst_each(ref args, ref map)),
+        Ty::Failable inner => Ty::Failable(heap subst(ref inner, ref map)),
+        Ty::Errorable (value, wrong) => Ty::Errorable(heap subst(ref value, ref map), heap subst(ref wrong, ref map)),
+        Ty::Heap inner => Ty::Heap(heap subst(ref inner, ref map)),
+        Ty::Ptr inner => Ty::Ptr(heap subst(ref inner, ref map)),
+        Ty::Dynamic items => Ty::Dynamic(subst_each(ref items, ref map)),
+        Ty::Tuple items => Ty::Tuple(subst_each(ref items, ref map)),
+        Ty::Array (inner, length) => Ty::Array(heap subst(ref inner, ref map), copy length),
+        Ty::Slice inner => Ty::Slice(heap subst(ref inner, ref map)),
+        Ty::Ref inner => Ty::Ref(heap subst(ref inner, ref map)),
+        Ty::Borrow inner => Ty::Borrow(heap subst(ref inner, ref map)),
+        Ty::Range inner => Ty::Range(heap subst(ref inner, ref map)),
+        Ty::Function (params, ret) => Ty::Function(subst_each(ref params, ref map), heap subst(ref ret, ref map)),
+        default => deep ty,
+    };
+}
+
+Ty subst_param(ref Ty ty, ref str name, ref TyMap map) {
+    int at = map_index(ref map, ref name);
+    if at >= 0 {
+        return deep map.types[at];
+    }
+    return deep ty;
+}
+
+void bind_each(ref List<Ty> patterns, ref List<Ty> actuals, borrow TyMap map) {
+    for (int i in 0..(ref patterns).len()) {
+        if i < (ref actuals).len() {
+            bind(ref patterns[i], ref actuals[i], borrow map);
+        }
+    }
+}
+
+// Works out generic parameters by matching a declared type against an actual one:
+// matching `List<T>` against `List<int>` binds `T` to `int`.
+public void bind(ref Ty pattern, ref Ty given, borrow TyMap map) {
+    ref Ty actual = strip(ref given);
+    switch by pattern {
+        Ty::Param name => {
+            int at = map_index(ref map, ref name);
+            if at < 0 {
+                return;
+            }
+            if is_unknown(ref actual) || is_never(ref actual) || is_none_lit(ref actual) {
+                return;
+            }
+            bool is_primitive = switch by actual {
+                Ty::Primitive prim => true,
+                default => false,
+            };
+            bool refine = (is_int_lit(ref map.types[at]) || is_float_lit(ref map.types[at])) && is_primitive;
+            if is_unknown(ref map.types[at]) || refine {
+                map.types[at] = deep actual;
+            }
+        }
+        Ty::Ref inner => { bind(ref inner, ref actual, borrow map); }
+        Ty::Borrow inner => { bind(ref inner, ref actual, borrow map); }
+        Ty::Named (name, params) => {
+            switch by actual {
+                Ty::Named (other, args) => {
+                    if name == other {
+                        bind_each(ref params, ref args, borrow map);
+                    }
+                }
+                default => {}
+            }
+        }
+        Ty::Tuple params => {
+            switch by actual {
+                Ty::Tuple args => { bind_each(ref params, ref args, borrow map); }
+                default => {}
+            }
+        }
+        Ty::Failable inner => {
+            switch by actual {
+                Ty::Failable other => { bind(ref inner, ref other, borrow map); }
+                default => { bind(ref inner, ref actual, borrow map); }
+            }
+        }
+        Ty::Errorable (value, wrong) => {
+            switch by actual {
+                Ty::Errorable (other_value, other_wrong) => {
+                    bind(ref value, ref other_value, borrow map);
+                    bind(ref wrong, ref other_wrong, borrow map);
+                }
+                default => { bind(ref value, ref actual, borrow map); }
+            }
+        }
+        Ty::Heap inner => {
+            switch by actual {
+                Ty::Heap other => { bind(ref inner, ref other, borrow map); }
+                default => {}
+            }
+        }
+        Ty::Ptr inner => {
+            switch by actual {
+                Ty::Ptr other => { bind(ref inner, ref other, borrow map); }
+                default => {}
+            }
+        }
+        Ty::Slice inner => {
+            switch by actual {
+                Ty::Slice other => { bind(ref inner, ref other, borrow map); }
+                Ty::Array (other, length) => { bind(ref inner, ref other, borrow map); }
+                default => {}
+            }
+        }
+        Ty::Array (inner, length) => {
+            switch by actual {
+                Ty::Array (other, other_length) => { bind(ref inner, ref other, borrow map); }
+                default => {}
+            }
+        }
+        Ty::Range inner => {
+            switch by actual {
+                Ty::Range other => { bind(ref inner, ref other, borrow map); }
+                default => {}
+            }
+        }
+        Ty::Function (params, ret) => {
+            switch by actual {
+                Ty::Function (args, other_ret) => {
+                    bind_each(ref params, ref args, borrow map);
+                    bind(ref ret, ref other_ret, borrow map);
+                }
+                default => {}
+            }
+        }
+        default => {}
+    }
+}
+
+// The name under which the methods of a type are stored, or an empty text.
+public String key_of(ref Ty ty) {
+    switch by strip(ref ty) {
+        Ty::Named (name, args) => { return new String(ref name); }
+        Ty::Variant (name, variant) => { return new String(ref name); }
+        Ty::Primitive prim => { return type_text(strip(ref ty)); }
+        Ty::Dynamic options => {
+            if (ref options).len() > 0 {
+                return key_of(ref options[0]);
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+public List<String> type_param_names(ref List<GenericParam> generics) {
+    mut List<String> out = new List<String>();
+    for (int i in 0..(ref generics).len()) {
+        if !generics[i].is_lifetime {
+            (borrow out).push(new String(ref generics[i].name));
+        }
+    }
+    return out;
+}
+
+// The interfaces each generic parameter must implement.
+public type Bounds {
+    public List<String> names;
+    public List<List<String>> interfaces;
+}
+
+extend Bounds with Deepcopy auto;
+
+public Bounds no_bounds() {
+    return new Bounds(new List<String>(), new List<List<String>>());
+}
+
+// Where the bounds of a parameter are, or -1.
+public int bounds_index(ref Bounds bounds, ref str name) {
+    for (int i in 0..(ref bounds.names).len()) {
+        if (ref bounds.names[i]).equals(ref name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+public void add_bounds(borrow Bounds bounds, ref List<GenericParam> generics) {
+    for (int i in 0..(ref generics).len()) {
+        if generics[i].is_lifetime {
+            continue;
+        }
+        mut List<String> names = new List<String>();
+        for (int k in 0..(ref generics[i].bounds).len()) {
+            switch by generics[i].bounds[k].kind {
+                TypeKind::Path path => { (borrow names).push(new String(ref path.segments[0])); }
+                default => {}
+            }
+        }
+        int at = bounds_index(ref bounds, ref generics[i].name);
+        if at >= 0 {
+            bounds.interfaces[at] = move names;
+        } else {
+            (borrow bounds.names).push(new String(ref generics[i].name));
+            (borrow bounds.interfaces).push(move names);
+        }
+    }
+}
+
+public Bounds bounds_of(ref List<GenericParam> generics) {
+    mut Bounds out = no_bounds();
+    add_bounds(borrow out, ref generics);
+    return out;
+}
+
+bool any_mentions(ref List<Ty> items, ref Ty wanted) {
+    for (int i in 0..(ref items).len()) {
+        if mentions(ref items[i], ref wanted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether `wanted` appears anywhere inside `ty`.
+public bool mentions(ref Ty ty, ref Ty wanted) {
+    if ty == wanted {
+        return true;
+    }
+    switch by ty {
+        Ty::Named (name, items) => { return any_mentions(ref items, ref wanted); }
+        Ty::Tuple items => { return any_mentions(ref items, ref wanted); }
+        Ty::Dynamic items => { return any_mentions(ref items, ref wanted); }
+        Ty::Failable inner => { return mentions(ref inner, ref wanted); }
+        Ty::Heap inner => { return mentions(ref inner, ref wanted); }
+        Ty::Ptr inner => { return mentions(ref inner, ref wanted); }
+        Ty::Slice inner => { return mentions(ref inner, ref wanted); }
+        Ty::Ref inner => { return mentions(ref inner, ref wanted); }
+        Ty::Borrow inner => { return mentions(ref inner, ref wanted); }
+        Ty::Range inner => { return mentions(ref inner, ref wanted); }
+        Ty::Array (inner, length) => { return mentions(ref inner, ref wanted); }
+        Ty::Errorable (value, wrong) => { return mentions(ref value, ref wanted) || mentions(ref wrong, ref wanted); }
+        Ty::Function (params, ret) => { return any_mentions(ref params, ref wanted) || mentions(ref ret, ref wanted); }
+        default => {}
+    }
+    return false;
+}
+
+// A literal's type when nothing else decides it.
+public Ty concrete(ref Ty ty) {
+    if is_int_lit(ref ty) {
+        return int_ty();
+    }
+    if is_float_lit(ref ty) {
+        return Ty::Primitive(Prim::Float64);
+    }
+    return deep ty;
+}
+
+void params_in_each(ref List<Ty> items, borrow List<String> out) {
+    for (int i in 0..(ref items).len()) {
+        params_in(ref items[i], borrow out);
+    }
+}
+
+// Collects the generic parameters mentioned in a type. A function value holds no
+// value of the types in its signature, so those are left out.
+public void params_in(ref Ty ty, borrow List<String> out) {
+    switch by ty {
+        Ty::Param name => { (borrow out).push(new String(ref name)); }
+        Ty::Named (name, items) => { params_in_each(ref items, borrow out); }
+        Ty::Tuple items => { params_in_each(ref items, borrow out); }
+        Ty::Dynamic items => { params_in_each(ref items, borrow out); }
+        Ty::Failable inner => { params_in(ref inner, borrow out); }
+        Ty::Heap inner => { params_in(ref inner, borrow out); }
+        Ty::Ptr inner => { params_in(ref inner, borrow out); }
+        Ty::Slice inner => { params_in(ref inner, borrow out); }
+        Ty::Ref inner => { params_in(ref inner, borrow out); }
+        Ty::Borrow inner => { params_in(ref inner, borrow out); }
+        Ty::Range inner => { params_in(ref inner, borrow out); }
+        Ty::Array (inner, length) => { params_in(ref inner, borrow out); }
+        Ty::Errorable (value, wrong) => {
+            params_in(ref value, borrow out);
+            params_in(ref wrong, borrow out);
+        }
+        default => {}
+    }
+}
