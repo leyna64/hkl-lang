@@ -1,0 +1,1963 @@
+// Turns tokens into a syntax tree.
+//
+// The grammar relies on one lexical rule: type names start uppercase and
+// everything else starts lowercase. That is what lets `Foo<Bar> x = ...` be
+// read as a declaration and `a < b` as a comparison without a symbol table.
+
+import std::list;
+import std::string;
+import ast;
+import lexer;
+import token;
+
+// What could be read of a file, and every syntax error in it. The module is only
+// complete if there are no errors.
+public type Parsed {
+    public Module module;
+    public List<Diag> diags;
+}
+
+type Parser {
+    List<Token> toks;
+    int pos;
+    // True while parsing the condition of `if`, `while` or `switch by`. There a `{`
+    // starts the body, so `Type { field = value; }` is only allowed inside parentheses.
+    bool no_init;
+    // Errors found so far in statements; parsing went on after each.
+    List<Diag> diags;
+    // True inside what a variant or a case carries. There `some`, `ok` and `error`
+    // are plain names unless a pattern follows them.
+    bool in_parts;
+}
+
+public Parsed parse(ref str src) {
+    return parse_all_at(ref src, 0);
+}
+
+// Parses one file and reports every syntax error in it, not only the first. After an
+// error the parser skips to the end of the statement or declaration and goes on.
+// `base` is the position at which this file starts.
+public Parsed parse_all_at(ref str src, copy int base) {
+    mut List<Token> toks = new List<Token>();
+    mut List<Item> items = new List<Item>();
+    switch by lex_into(ref src, copy base, borrow toks) {
+        ok => {}
+        error wrong => {
+            mut List<Diag> diags = new List<Diag>();
+            (borrow diags).push(problem(ref wrong.message, new Span(copy wrong.start, copy wrong.end)));
+            return new Parsed(new Module(move items), move diags);
+        }
+    }
+    mut Parser p = new Parser(move toks, 0, false, new List<Diag>(), false);
+    while !at_eof(ref p) {
+        int before = copy p.pos;
+        switch by item_into(borrow p, borrow items) {
+            ok => {}
+            error wrong => {
+                (borrow p.diags).push(problem(ref wrong.message, copy wrong.span));
+                skip_declaration(borrow p, copy before);
+            }
+        }
+    }
+    mut List<Diag> diags = new List<Diag>();
+    while (ref p.diags).len() > 0 {
+        (borrow diags).push((borrow p.diags).remove(0));
+    }
+    return new Parsed(new Module(move items), move diags);
+}
+
+void!Diag item_into(borrow Parser p, borrow List<Item> items) {
+    Item item = parse_item(borrow p)?;
+    (borrow items).push(move item);
+    return;
+}
+
+void!Diag stmt_into(borrow Parser p, borrow List<Stmt> stmts) {
+    Stmt stmt = parse_stmt(borrow p)?;
+    (borrow stmts).push(move stmt);
+    return;
+}
+
+// ----- token helpers -----
+
+// The place in the tokens `ahead` further on; the last token stands for all after it.
+int index_ahead(ref Parser p, copy int ahead) {
+    int last = (ref p.toks).len() - 1;
+    int index = p.pos + ahead;
+    if index > last {
+        return last;
+    }
+    return index;
+}
+
+bool tok_is_sign(ref Tok tok, copy Punct sign) {
+    return switch by tok {
+        Tok::Sign found => found == sign,
+        default => false,
+    };
+}
+
+bool tok_is_kw(ref Tok tok, copy Kw kw) {
+    return switch by tok {
+        Tok::Keyword found => found == kw,
+        default => false,
+    };
+}
+
+bool at_ahead(ref Parser p, copy int ahead, copy Punct sign) {
+    return tok_is_sign(ref p.toks[index_ahead(ref p, copy ahead)].tok, copy sign);
+}
+
+bool at(ref Parser p, copy Punct sign) {
+    return at_ahead(ref p, 0, copy sign);
+}
+
+bool kw_ahead(ref Parser p, copy int ahead, copy Kw kw) {
+    return tok_is_kw(ref p.toks[index_ahead(ref p, copy ahead)].tok, copy kw);
+}
+
+bool at_kw(ref Parser p, copy Kw kw) {
+    return kw_ahead(ref p, 0, copy kw);
+}
+
+bool at_eof(ref Parser p) {
+    return switch by p.toks[p.pos].tok {
+        Tok::Eof => true,
+        default => false,
+    };
+}
+
+// A lowercase name `ahead` tokens further on.
+bool is_ident(ref Parser p, copy int ahead) {
+    return switch by p.toks[index_ahead(ref p, copy ahead)].tok {
+        Tok::Ident => true,
+        default => false,
+    };
+}
+
+// An uppercase name `ahead` tokens further on.
+bool is_type_ident(ref Parser p, copy int ahead) {
+    return switch by p.toks[index_ahead(ref p, copy ahead)].tok {
+        Tok::TypeIdent => true,
+        default => false,
+    };
+}
+
+bool at_prim(ref Parser p) {
+    return switch by p.toks[p.pos].tok {
+        Tok::Primitive => true,
+        default => false,
+    };
+}
+
+bool at_int(ref Parser p) {
+    return switch by p.toks[p.pos].tok {
+        Tok::Int => true,
+        default => false,
+    };
+}
+
+bool at_str(ref Parser p) {
+    return switch by p.toks[p.pos].tok {
+        Tok::Str => true,
+        default => false,
+    };
+}
+
+// A literal `ahead` tokens further on.
+bool is_literal(ref Parser p, copy int ahead) {
+    return switch by p.toks[index_ahead(ref p, copy ahead)].tok {
+        Tok::Int => true,
+        Tok::Float => true,
+        Tok::Str => true,
+        Tok::Char => true,
+        default => false,
+    };
+}
+
+// The number at the cursor, or 0.
+uint64 int_here(ref Parser p) {
+    switch by p.toks[p.pos].tok {
+        Tok::Int value => { return copy value; }
+        default => {}
+    }
+    return 0;
+}
+
+// The name `ahead` tokens further on, or an empty text if there is none.
+String name_ahead(ref Parser p, copy int ahead) {
+    switch by p.toks[index_ahead(ref p, copy ahead)].tok {
+        Tok::Ident name => { return new String(ref name); }
+        Tok::TypeIdent name => { return new String(ref name); }
+        default => {}
+    }
+    return new String("");
+}
+
+// The name at the cursor, which is then passed.
+String take_name(borrow Parser p) {
+    String name = name_ahead(ref p, 0);
+    bump(borrow p);
+    return name;
+}
+
+// The text at the cursor, which is then passed.
+String take_str(borrow Parser p) {
+    mut String text = new String("");
+    switch by p.toks[p.pos].tok {
+        Tok::Str value => { (borrow text).push_str(ref value); }
+        default => {}
+    }
+    bump(borrow p);
+    return text;
+}
+
+Span span(ref Parser p) {
+    return copy p.toks[p.pos].span;
+}
+
+// Span of the token consumed last.
+Span prev_span(ref Parser p) {
+    if p.pos == 0 {
+        return copy p.toks[0].span;
+    }
+    return copy p.toks[p.pos - 1].span;
+}
+
+// The span from the start of `first` to the end of `last`.
+Span span_to(copy Span first, copy Span last) {
+    if last.end > first.end {
+        return new Span(copy first.start, copy last.end);
+    }
+    return first;
+}
+
+// The span from `start` to the token consumed last.
+Span since(ref Parser p, copy Span start) {
+    return span_to(copy start, prev_span(ref p));
+}
+
+// Passes the token at the cursor and gives its span.
+Span bump(borrow Parser p) {
+    Span here = span(ref p);
+    if p.pos < (ref p.toks).len() - 1 {
+        p.pos += 1;
+    }
+    return here;
+}
+
+bool eat(borrow Parser p, copy Punct sign) {
+    bool hit = at(ref p, copy sign);
+    if hit {
+        bump(borrow p);
+    }
+    return hit;
+}
+
+bool eat_kw(borrow Parser p, copy Kw kw) {
+    bool hit = at_kw(ref p, copy kw);
+    if hit {
+        bump(borrow p);
+    }
+    return hit;
+}
+
+// How a token is named in error messages.
+String describe(ref Tok tok) {
+    mut String out = new String("`");
+    switch by tok {
+        Tok::Ident name => { (borrow out).push_str(ref name); }
+        Tok::TypeIdent name => { (borrow out).push_str(ref name); }
+        Tok::Keyword kw => { (borrow out).push_str(kw_word(copy kw)); }
+        Tok::Primitive prim => { (borrow out).push_str(prim_word(copy prim)); }
+        Tok::Int value => { (borrow out).push_uint(copy value); }
+        Tok::Float => { return new String("a number"); }
+        Tok::Str => { return new String("a string"); }
+        Tok::FormatStr => { return new String("a text to format"); }
+        Tok::Char => { return new String("a character"); }
+        Tok::Sign sign => { (borrow out).push_str(punct_text(copy sign)); }
+        Tok::Eof => { return new String("end of file"); }
+    }
+    (borrow out).push_str("`");
+    return out;
+}
+
+// An error at the cursor.
+Diag fail(ref Parser p, ref str message) {
+    return problem(ref message, span(ref p));
+}
+
+// An error at the cursor that says what should have been there.
+Diag expected(ref Parser p, ref str what) {
+    String found = describe(ref p.toks[p.pos].tok);
+    return problem(ref format "expected {what}, found {found}", span(ref p));
+}
+
+Span!Diag expect(borrow Parser p, copy Punct sign) {
+    if at(ref p, copy sign) {
+        return bump(borrow p);
+    }
+    if sign == Punct::Semi {
+        // Point at the end of the previous token: that is where the `;` belongs.
+        int end = prev_span(ref p).end;
+        String found = describe(ref p.toks[p.pos].tok);
+        return problem(ref format "expected `;`, found {found}", new Span(copy end, end + 1));
+    }
+    str text = punct_text(copy sign);
+    return expected(ref p, ref format "`{text}`");
+}
+
+Span!Diag expect_kw(borrow Parser p, copy Kw kw) {
+    if at_kw(ref p, copy kw) {
+        return bump(borrow p);
+    }
+    str word = kw_word(copy kw);
+    return expected(ref p, ref format "`{word}`");
+}
+
+// A lowercase name.
+String!Diag ident(borrow Parser p, ref str what) {
+    if is_ident(ref p, 0) {
+        return take_name(borrow p);
+    }
+    if is_type_ident(ref p, 0) {
+        String name = name_ahead(ref p, 0);
+        return fail(ref p, ref format "expected {what}, found `{name}`: names of values and functions must start with a lowercase letter");
+    }
+    switch by p.toks[p.pos].tok {
+        Tok::Keyword kw => {
+            str word = kw_word(copy kw);
+            return fail(ref p, ref format "expected {what}, found `{word}`, which is a reserved word");
+        }
+        default => {}
+    }
+    return expected(ref p, ref what);
+}
+
+// An uppercase name.
+String!Diag type_ident(borrow Parser p, ref str what) {
+    if is_type_ident(ref p, 0) {
+        return take_name(borrow p);
+    }
+    if is_ident(ref p, 0) {
+        String name = name_ahead(ref p, 0);
+        return fail(ref p, ref format "expected {what}, found `{name}`: type names must start with an uppercase letter");
+    }
+    return expected(ref p, ref what);
+}
+
+// ----- going on after an error -----
+
+// Skips the rest of a broken statement: up to and including the next `;`, or a
+// `{ ... }` that ends it, but not past the `}` that closes the block around it.
+void skip_statement(borrow Parser p, copy int before) {
+    if p.pos == before && !at(ref p, Punct::RBrace) {
+        bump(borrow p);
+    }
+    mut int depth = 0;
+    while true {
+        if at_eof(ref p) {
+            return;
+        }
+        if at(ref p, Punct::Semi) && depth == 0 {
+            bump(borrow p);
+            return;
+        }
+        if at(ref p, Punct::LBrace) {
+            depth += 1;
+        } else if at(ref p, Punct::RBrace) {
+            if depth == 0 {
+                return;
+            }
+            depth -= 1;
+            if depth == 0 {
+                bump(borrow p);
+                return;
+            }
+        }
+        bump(borrow p);
+    }
+    return;
+}
+
+// Skips the rest of a broken declaration: up to and including the next `;` outside
+// braces, or the `}` that ends its body.
+void skip_declaration(borrow Parser p, copy int before) {
+    if p.pos == before {
+        bump(borrow p);
+    }
+    mut int depth = 0;
+    while true {
+        if at_eof(ref p) {
+            break;
+        }
+        if at(ref p, Punct::Semi) && depth == 0 {
+            bump(borrow p);
+            break;
+        }
+        if at(ref p, Punct::LBrace) {
+            depth += 1;
+        } else if at(ref p, Punct::RBrace) {
+            if depth <= 1 {
+                bump(borrow p);
+                break;
+            }
+            depth -= 1;
+        }
+        bump(borrow p);
+    }
+    // Closing braces left over from the broken declaration.
+    while at(ref p, Punct::RBrace) {
+        bump(borrow p);
+    }
+}
+
+// ----- items -----
+
+Item!Diag parse_item(borrow Parser p) {
+    Span start = span(ref p);
+    bool is_public = eat_kw(borrow p, Kw::Public);
+    ItemKind kind = parse_item_kind(borrow p, copy start, copy is_public)?;
+    return new Item(copy is_public, move kind, since(ref p, copy start));
+}
+
+ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_public) {
+    if at_kw(ref p, Kw::Import) {
+        return parse_import(borrow p);
+    }
+    if at_kw(ref p, Kw::Type) {
+        return parse_type_decl(borrow p);
+    }
+    if at_kw(ref p, Kw::Enum) {
+        return parse_enum_decl(borrow p);
+    }
+    if at_kw(ref p, Kw::Interface) {
+        return parse_interface_decl(borrow p);
+    }
+    if at_kw(ref p, Kw::Extend) {
+        return parse_extend_decl(borrow p);
+    }
+    if at_kw(ref p, Kw::Extern) {
+        return parse_extern_block(borrow p);
+    }
+    if at_kw(ref p, Kw::Mut) {
+        return ItemKind::Global(parse_var_decl(borrow p)?);
+    }
+    if at_kw(ref p, Kw::Const) {
+        bump(borrow p);
+        Type ty = parse_type(borrow p)?;
+        String name = ident(borrow p, "a name for the constant")?;
+        if !at(ref p, Punct::Eq) {
+            return expected(ref p, "`=` and the value of the constant");
+        }
+        return ItemKind::Global(var_decl_rest(borrow p, copy start, true, false, Storage::Auto, move ty, move name)?);
+    }
+    if at_mode(ref p) {
+        Span mode_span = span(ref p);
+        RetSpec ret = parse_ret_spec(borrow p)?;
+        String name = ident(borrow p, "a name")?;
+        if at(ref p, Punct::Eq) || at(ref p, Punct::Semi) {
+            return problem("a variable declaration cannot start with a passing mode", copy mode_span);
+        }
+        return ItemKind::Fn(fn_rest(borrow p, copy start, copy is_public, move ret, move name, false)?);
+    }
+    if can_start_type(ref p) {
+        Type ty = parse_type(borrow p)?;
+        String name = ident(borrow p, "a name")?;
+        if at(ref p, Punct::Eq) || at(ref p, Punct::Semi) {
+            return ItemKind::Global(var_decl_rest(borrow p, copy start, false, false, Storage::Auto, move ty, move name)?);
+        }
+        RetSpec ret = new RetSpec(Mode::Move, none, move ty, false);
+        return ItemKind::Fn(fn_rest(borrow p, copy start, copy is_public, move ret, move name, false)?);
+    }
+    return expected(ref p, "a declaration");
+}
+
+ItemKind!Diag parse_import(borrow Parser p) {
+    expect_kw(borrow p, Kw::Import)?;
+    mut List<String> path = new List<String>();
+    mut List<String>? names = none;
+    while true {
+        // `import a::b::{x, Y};` takes only the listed names.
+        if (ref path).len() > 0 && eat(borrow p, Punct::LBrace) {
+            bool outer = copy p.no_init;
+            p.no_init = false;
+            mut List<String> listed = new List<String>();
+            while !at(ref p, Punct::RBrace) {
+                if !is_ident(ref p, 0) && !is_type_ident(ref p, 0) {
+                    return expected(ref p, "a name to import");
+                }
+                (borrow listed).push(take_name(borrow p));
+                if !eat(borrow p, Punct::Comma) {
+                    break;
+                }
+            }
+            expect(borrow p, Punct::RBrace)?;
+            p.no_init = copy outer;
+            if (ref listed).len() == 0 {
+                return fail(ref p, "list at least one name, or leave out `::{}` to import everything");
+            }
+            names = move listed;
+            break;
+        }
+        if !is_ident(ref p, 0) && !is_type_ident(ref p, 0) {
+            return expected(ref p, "a module name");
+        }
+        (borrow path).push(take_name(borrow p));
+        if !eat(borrow p, Punct::ColonColon) {
+            break;
+        }
+    }
+    // `import a::b as c;` gives the module another name.
+    mut String? alias = none;
+    if eat_kw(borrow p, Kw::As) {
+        alias = ident(borrow p, "a name for the module")?;
+    }
+    expect(borrow p, Punct::Semi)?;
+    return ItemKind::Import(new ImportDecl(move path, move alias, move names));
+}
+
+List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
+    mut List<GenericParam> out = new List<GenericParam>();
+    if !eat(borrow p, Punct::Lt) {
+        return out;
+    }
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    while !at(ref p, Punct::Gt) {
+        Span start = span(ref p);
+        if is_ident(ref p, 0) {
+            String name = take_name(borrow p);
+            (borrow out).push(new GenericParam(move name, true, new List<Type>(), copy start));
+        } else if is_type_ident(ref p, 0) {
+            String name = take_name(borrow p);
+            mut List<Type> bounds = new List<Type>();
+            if eat(borrow p, Punct::Colon) {
+                while true {
+                    (borrow bounds).push(parse_path_type(borrow p)?);
+                    if !eat(borrow p, Punct::Plus) {
+                        break;
+                    }
+                }
+            }
+            (borrow out).push(new GenericParam(move name, false, move bounds, since(ref p, copy start)));
+        } else {
+            return expected(ref p, "a type parameter (uppercase) or a lifetime (lowercase)");
+        }
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, Punct::Gt)?;
+    p.no_init = copy outer;
+    return out;
+}
+
+ItemKind!Diag parse_type_decl(borrow Parser p) {
+    expect_kw(borrow p, Kw::Type)?;
+    String name = type_ident(borrow p, "a type name")?;
+    List<GenericParam> generics = parse_generic_params(borrow p)?;
+    // `type Name = Type;` gives a type another name.
+    if eat(borrow p, Punct::Eq) {
+        Type target = parse_type(borrow p)?;
+        expect(borrow p, Punct::Semi)?;
+        return ItemKind::Alias(new AliasDecl(move name, move generics, move target));
+    }
+    expect(borrow p, Punct::LBrace)?;
+    mut List<Field> fields = new List<Field>();
+    while !at(ref p, Punct::RBrace) {
+        Span start = span(ref p);
+        bool is_public = eat_kw(borrow p, Kw::Public);
+        Type ty = parse_type(borrow p)?;
+        String field_name = ident(borrow p, "a field name")?;
+        expect(borrow p, Punct::Semi)?;
+        (borrow fields).push(new Field(copy is_public, move ty, move field_name, since(ref p, copy start)));
+    }
+    expect(borrow p, Punct::RBrace)?;
+    return ItemKind::Type(new TypeDecl(move name, move generics, move fields));
+}
+
+ItemKind!Diag parse_enum_decl(borrow Parser p) {
+    expect_kw(borrow p, Kw::Enum)?;
+    String name = type_ident(borrow p, "an enum name")?;
+    List<GenericParam> generics = parse_generic_params(borrow p)?;
+    expect(borrow p, Punct::LBrace)?;
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Variant> variants = new List<Variant>();
+    while !at(ref p, Punct::RBrace) {
+        (borrow variants).push(parse_variant(borrow p)?);
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, Punct::RBrace)?;
+    p.no_init = copy outer;
+    return ItemKind::Enum(new EnumDecl(move name, move generics, move variants));
+}
+
+// `Empty`, `float32 Circle` or `(float32, float32) Ellipse`.
+Variant!Diag parse_variant(borrow Parser p) {
+    Span start = span(ref p);
+    // A lone uppercase name is a variant without payload, not a payload type.
+    if is_type_ident(ref p, 0) && (at_ahead(ref p, 1, Punct::Comma) || at_ahead(ref p, 1, Punct::RBrace)) {
+        String name = type_ident(borrow p, "a variant name")?;
+        return new Variant(move name, new List<Type>(), copy start);
+    }
+    Type ty = parse_type(borrow p)?;
+    String name = type_ident(borrow p, "a variant name")?;
+    mut List<Type> payload = new List<Type>();
+    switch by ty.kind {
+        TypeKind::Tuple types => {
+            for (int i in 0..(ref types).len()) {
+                (borrow payload).push(deep types[i]);
+            }
+        }
+        default => {
+            (borrow payload).push(deep ty);
+        }
+    }
+    return new Variant(move name, move payload, since(ref p, copy start));
+}
+
+// One or more interfaces with `+` between them.
+List<Type>!Diag parse_bounds(borrow Parser p) {
+    mut List<Type> out = new List<Type>();
+    while true {
+        (borrow out).push(parse_path_type(borrow p)?);
+        if !eat(borrow p, Punct::Plus) {
+            break;
+        }
+    }
+    return out;
+}
+
+ItemKind!Diag parse_interface_decl(borrow Parser p) {
+    expect_kw(borrow p, Kw::Interface)?;
+    String name = type_ident(borrow p, "an interface name")?;
+    List<GenericParam> generics = parse_generic_params(borrow p)?;
+    mut List<Type> supers = new List<Type>();
+    if eat(borrow p, Punct::Colon) {
+        supers = parse_bounds(borrow p)?;
+    }
+    expect(borrow p, Punct::LBrace)?;
+    mut List<FnDecl> methods = new List<FnDecl>();
+    mut List<FnDecl> autos = new List<FnDecl>();
+    while !at(ref p, Punct::RBrace) {
+        // `auto` in front: how the method is written for a type by `extend ... auto;`.
+        if eat_kw(borrow p, Kw::Auto) {
+            (borrow autos).push(parse_method(borrow p, false)?);
+        } else {
+            (borrow methods).push(parse_method(borrow p, true)?);
+        }
+    }
+    expect(borrow p, Punct::RBrace)?;
+    return ItemKind::Interface(new InterfaceDecl(move name, move generics, move supers, move methods, move autos));
+}
+
+ItemKind!Diag parse_extend_decl(borrow Parser p) {
+    expect_kw(borrow p, Kw::Extend)?;
+    List<GenericParam> generics = parse_generic_params(borrow p)?;
+    Type target = parse_type(borrow p)?;
+    mut Type? implements = none;
+    mut bool has_interface = false;
+    if eat_kw(borrow p, Kw::With) {
+        implements = parse_path_type(borrow p)?;
+        has_interface = true;
+    }
+    if at_kw(ref p, Kw::Auto) {
+        if !has_interface {
+            return fail(ref p, "`auto` needs an interface: `extend Type with Interface auto;`");
+        }
+        bump(borrow p);
+        expect(borrow p, Punct::Semi)?;
+        return ItemKind::Extend(new ExtendDecl(move generics, move target, move implements, true, new List<FnDecl>()));
+    }
+    List<FnDecl> methods = parse_method_list(borrow p, false)?;
+    return ItemKind::Extend(new ExtendDecl(move generics, move target, move implements, false, move methods));
+}
+
+ItemKind!Diag parse_extern_block(borrow Parser p) {
+    expect_kw(borrow p, Kw::Extern)?;
+    if !at_str(ref p) {
+        return expected(ref p, "the calling convention, like `\"C\"`");
+    }
+    String abi = take_str(borrow p);
+    mut List<FnDecl> fns = new List<FnDecl>();
+    if at(ref p, Punct::LBrace) {
+        fns = parse_method_list(borrow p, true)?;
+    } else {
+        (borrow fns).push(parse_method(borrow p, true)?);
+    }
+    for (int i in 0..(ref fns).len()) {
+        bool has_body = switch by fns[i].body {
+            some => true,
+            none => false,
+        };
+        if has_body {
+            return problem("an extern function is defined elsewhere and cannot have a body", copy fns[i].span);
+        }
+    }
+    return ItemKind::Extern(new ExternBlock(move abi, move fns));
+}
+
+List<FnDecl>!Diag parse_method_list(borrow Parser p, copy bool allow_no_body) {
+    expect(borrow p, Punct::LBrace)?;
+    mut List<FnDecl> methods = new List<FnDecl>();
+    while !at(ref p, Punct::RBrace) {
+        (borrow methods).push(parse_method(borrow p, copy allow_no_body)?);
+    }
+    expect(borrow p, Punct::RBrace)?;
+    return methods;
+}
+
+FnDecl!Diag parse_method(borrow Parser p, copy bool allow_no_body) {
+    Span start = span(ref p);
+    bool is_public = eat_kw(borrow p, Kw::Public);
+    RetSpec ret = parse_ret_spec(borrow p)?;
+    // A method named `new` is the constructor called by `new T(...)`.
+    mut String name = new String("new");
+    if !eat_kw(borrow p, Kw::New) {
+        name = ident(borrow p, "a function name")?;
+    }
+    return fn_rest(borrow p, copy start, copy is_public, move ret, move name, copy allow_no_body);
+}
+
+// The result of a function: an optional passing mode, then the type.
+// `ref<a> str` hands back a reference; without a mode the result is moved out.
+RetSpec!Diag parse_ret_spec(borrow Parser p) {
+    if !at_mode(ref p) {
+        Type ty = parse_type(borrow p)?;
+        return new RetSpec(Mode::Move, none, move ty, false);
+    }
+    Mode passing = mode_here(ref p);
+    bump(borrow p);
+    mut String? lifetime = none;
+    if passing == Mode::Ref || passing == Mode::Borrow {
+        lifetime = parse_lifetime_arg(borrow p)?;
+    }
+    Type ty = parse_type(borrow p)?;
+    return new RetSpec(copy passing, move lifetime, move ty, true);
+}
+
+// The system the compiler runs on, as it is written after `as "name"`.
+str this_system() {
+    if on_windows() {
+        return "windows";
+    }
+    if on_macos() {
+        return "macos";
+    }
+    return "linux";
+}
+
+// Everything after the return type and name of a function.
+FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy bool is_public, move RetSpec ret, move String name, copy bool allow_no_body) {
+    List<GenericParam> generics = parse_generic_params(borrow p)?;
+    if !at(ref p, Punct::LParen) {
+        return expected(ref p, "`(` to start the parameter list");
+    }
+    bump(borrow p);
+    // `...` after the parameters of a C function: it takes more arguments, like `printf`.
+    mut bool variadic = false;
+    mut List<Param> params = new List<Param>();
+    while !at(ref p, Punct::RParen) {
+        if at(ref p, Punct::DotDot) && at_ahead(ref p, 1, Punct::Dot) {
+            bump(borrow p);
+            bump(borrow p);
+            variadic = true;
+            break;
+        }
+        (borrow params).push(parse_param(borrow p)?);
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, Punct::RParen)?;
+    // `as "name"`: what the function is called in C, if not the same. A name may be
+    // given for one system only: `as "write" windows "_write"`.
+    mut String? c_name = none;
+    if allow_no_body && eat_kw(borrow p, Kw::As) {
+        if !at_str(ref p) {
+            return expected(ref p, "the name the function has in C, as a text");
+        }
+        c_name = take_str(borrow p);
+        while is_ident(ref p, 0) {
+            String system = take_name(borrow p);
+            if !at_str(ref p) {
+                return expected(ref p, "the name the function has on that system, as a text");
+            }
+            String special = take_str(borrow p);
+            if (ref system).equals("windows") || (ref system).equals("linux") || (ref system).equals("macos") {
+                if (ref system).equals(this_system()) {
+                    c_name = move special;
+                }
+            } else {
+                return fail(ref p, ref format "`{system}` is not a system this knows: `windows`, `linux` or `macos`");
+            }
+        }
+    }
+    mut Block? body = none;
+    mut bool has_body = false;
+    if at(ref p, Punct::Semi) {
+        if !allow_no_body {
+            return fail(ref p, "a function needs a body here");
+        }
+        bump(borrow p);
+    } else {
+        body = parse_block(borrow p)?;
+        has_body = true;
+    }
+    if variadic && has_body {
+        return problem("only a C function, declared in `extern`, takes more arguments with `...`", since(ref p, copy start));
+    }
+    return new FnDecl(copy is_public, move ret, move name, move generics, move params, move body, move c_name, since(ref p, copy start), copy variadic);
+}
+
+bool at_mode(ref Parser p) {
+    return at_kw(ref p, Kw::Copy) || at_kw(ref p, Kw::Deep) || at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Move);
+}
+
+// The mode at the cursor. Only asked where there is one.
+Mode mode_here(ref Parser p) {
+    if at_kw(ref p, Kw::Copy) {
+        return Mode::Copy;
+    }
+    if at_kw(ref p, Kw::Deep) {
+        return Mode::Deep;
+    }
+    if at_kw(ref p, Kw::Ref) {
+        return Mode::Ref;
+    }
+    if at_kw(ref p, Kw::Borrow) {
+        return Mode::Borrow;
+    }
+    return Mode::Move;
+}
+
+Param!Diag parse_param(borrow Parser p) {
+    Span start = span(ref p);
+    if !at_mode(ref p) {
+        return fail(ref p, "every parameter needs a passing mode: `copy`, `deep`, `ref`, `borrow` or `move`");
+    }
+    Mode passing = mode_here(ref p);
+    bump(borrow p);
+    mut String? lifetime = none;
+    if passing == Mode::Ref || passing == Mode::Borrow {
+        lifetime = parse_lifetime_arg(borrow p)?;
+    }
+    if eat_kw(borrow p, Kw::SelfValue) {
+        return new Param(copy passing, move lifetime, ParamKind::SelfParam, since(ref p, copy start));
+    }
+    Type ty = parse_type(borrow p)?;
+    String name = ident(borrow p, "a parameter name")?;
+    return new Param(copy passing, move lifetime, ParamKind::Named(move ty, move name), since(ref p, copy start));
+}
+
+// ----- types -----
+
+// The `<a>` in `ref<a> T`.
+String?!Diag parse_lifetime_arg(borrow Parser p) {
+    mut String? found = none;
+    if !eat(borrow p, Punct::Lt) {
+        return found;
+    }
+    found = ident(borrow p, "a lifetime name")?;
+    expect(borrow p, Punct::Gt)?;
+    return found;
+}
+
+bool can_start_type(ref Parser p) {
+    if at_prim(ref p) || is_type_ident(ref p, 0) || at(ref p, Punct::LParen) {
+        return true;
+    }
+    if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Errorable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) || at_kw(ref p, Kw::Dynamic) {
+        return true;
+    }
+    // `function<...>` is a type; `function int(...) { ... }` is a closure.
+    if at_kw(ref p, Kw::Function) {
+        return at_ahead(ref p, 1, Punct::Lt);
+    }
+    if is_ident(ref p, 0) {
+        return at_ahead(ref p, 1, Punct::ColonColon);
+    }
+    return false;
+}
+
+// A full type, including the `?`, `!` and `[]` suffixes.
+Type!Diag parse_type(borrow Parser p) {
+    Span start = span(ref p);
+    if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) {
+        bool is_ref = at_kw(ref p, Kw::Ref);
+        bump(borrow p);
+        String? lifetime = parse_lifetime_arg(borrow p)?;
+        Type inner = parse_type(borrow p)?;
+        if is_ref {
+            return new Type(TypeKind::Ref(move lifetime, heap move inner), since(ref p, copy start));
+        }
+        return new Type(TypeKind::Borrow(move lifetime, heap move inner), since(ref p, copy start));
+    }
+
+    mut Type ty = parse_base_type(borrow p)?;
+    while true {
+        if at(ref p, Punct::Question) {
+            bump(borrow p);
+            ty = new Type(TypeKind::Failable(heap move ty), since(ref p, copy start));
+        } else if at(ref p, Punct::Bang) {
+            bump(borrow p);
+            // `int!ParseError`: an uppercase name right after `!` is the error type.
+            mut heap<Type>? wrong = none;
+            if is_type_ident(ref p, 0) {
+                wrong = heap parse_path_type(borrow p)?;
+            }
+            ty = new Type(TypeKind::Errorable(heap move ty, move wrong), since(ref p, copy start));
+        } else if at(ref p, Punct::LBracket) {
+            bump(borrow p);
+            if at(ref p, Punct::RBracket) {
+                expect(borrow p, Punct::RBracket)?;
+                ty = new Type(TypeKind::Slice(heap move ty), since(ref p, copy start));
+            } else if at_int(ref p) {
+                uint64 length = int_here(ref p);
+                bump(borrow p);
+                expect(borrow p, Punct::RBracket)?;
+                ty = new Type(TypeKind::Array(heap move ty, copy length), since(ref p, copy start));
+            } else if is_ident(ref p, 0) {
+                // The name of a constant.
+                String length = ident(borrow p, "an array length")?;
+                expect(borrow p, Punct::RBracket)?;
+                ty = new Type(TypeKind::ArrayNamed(heap move ty, move length), since(ref p, copy start));
+            } else {
+                return expected(ref p, "an array length or `]`");
+            }
+        } else {
+            break;
+        }
+    }
+    return ty;
+}
+
+// Types with commas between them, up to the sign that closes the list.
+List<Type>!Diag parse_type_list(borrow Parser p, copy Punct close) {
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Type> out = new List<Type>();
+    while !at(ref p, copy close) {
+        (borrow out).push(parse_type(borrow p)?);
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, copy close)?;
+    p.no_init = copy outer;
+    return out;
+}
+
+// A type without suffixes. Used after `new` and `as`, where `?` means "propagate".
+Type!Diag parse_base_type(borrow Parser p) {
+    Span start = span(ref p);
+    switch by p.toks[p.pos].tok {
+        Tok::Primitive prim => {
+            Prim found = copy prim;
+            bump(borrow p);
+            return new Type(TypeKind::Primitive(copy found), since(ref p, copy start));
+        }
+        default => {}
+    }
+    if at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) {
+        bool is_failable = at_kw(ref p, Kw::Failable);
+        bool is_heap = at_kw(ref p, Kw::Heap);
+        bump(borrow p);
+        expect(borrow p, Punct::Lt)?;
+        Type inner = parse_type(borrow p)?;
+        expect(borrow p, Punct::Gt)?;
+        if is_failable {
+            return new Type(TypeKind::Failable(heap move inner), since(ref p, copy start));
+        }
+        if is_heap {
+            return new Type(TypeKind::Heap(heap move inner), since(ref p, copy start));
+        }
+        return new Type(TypeKind::Ptr(heap move inner), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Errorable) {
+        bump(borrow p);
+        expect(borrow p, Punct::Lt)?;
+        Type value = parse_type(borrow p)?;
+        mut heap<Type>? wrong = none;
+        if eat(borrow p, Punct::Comma) {
+            wrong = heap parse_type(borrow p)?;
+        }
+        expect(borrow p, Punct::Gt)?;
+        return new Type(TypeKind::Errorable(heap move value, move wrong), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Dynamic) {
+        bump(borrow p);
+        expect(borrow p, Punct::Lt)?;
+        List<Type> types = parse_type_list(borrow p, Punct::Gt)?;
+        if (ref types).len() == 0 {
+            return problem("`dynamic` needs at least one enum or variant", since(ref p, copy start));
+        }
+        return new Type(TypeKind::Dynamic(move types), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Function) {
+        bump(borrow p);
+        expect(borrow p, Punct::Lt)?;
+        RetSpec ret = parse_ret_spec(borrow p)?;
+        if !at(ref p, Punct::LParen) {
+            return expected(ref p, "`(` with the parameters, as in `function<bool(ref int, ref int)>`");
+        }
+        bump(borrow p);
+        bool outer = copy p.no_init;
+        p.no_init = false;
+        mut List<Taken> params = new List<Taken>();
+        while !at(ref p, Punct::RParen) {
+            if !at_mode(ref p) {
+                return fail(ref p, "every parameter needs a passing mode: `copy`, `deep`, `ref`, `borrow` or `move`");
+            }
+            Mode passing = mode_here(ref p);
+            bump(borrow p);
+            Type ty = parse_type(borrow p)?;
+            (borrow params).push(new Taken(copy passing, move ty));
+            if !eat(borrow p, Punct::Comma) {
+                break;
+            }
+        }
+        expect(borrow p, Punct::RParen)?;
+        p.no_init = copy outer;
+        expect(borrow p, Punct::Gt)?;
+        Mode ret_passing = copy ret.passing;
+        return new Type(TypeKind::Function(new FunctionType(move params, copy ret_passing, heap deep ret.ty)), since(ref p, copy start));
+    }
+    if at(ref p, Punct::LParen) {
+        bump(borrow p);
+        mut List<Type> types = parse_type_list(borrow p, Punct::RParen)?;
+        if (ref types).len() == 1 {
+            return (borrow types).remove(0);
+        }
+        return new Type(TypeKind::Tuple(move types), since(ref p, copy start));
+    }
+    if is_type_ident(ref p, 0) || is_ident(ref p, 0) {
+        return parse_path_type(borrow p);
+    }
+    return expected(ref p, "a type");
+}
+
+// A named type: `Shape`, `Shape::Circle`, `std::io::File`, `List<int>`.
+Type!Diag parse_path_type(borrow Parser p) {
+    Span start = span(ref p);
+    TypePath path = parse_type_path(borrow p)?;
+    return new Type(TypeKind::Path(move path), since(ref p, copy start));
+}
+
+TypePath!Diag parse_type_path(borrow Parser p) {
+    mut List<String> segments = new List<String>();
+    // Leading module names: `std::io::`.
+    while is_ident(ref p, 0) && at_ahead(ref p, 1, Punct::ColonColon) {
+        (borrow segments).push(take_name(borrow p));
+        bump(borrow p);
+    }
+    (borrow segments).push(type_ident(borrow p, "a type name")?);
+    while at(ref p, Punct::ColonColon) && is_type_ident(ref p, 1) {
+        bump(borrow p);
+        (borrow segments).push(take_name(borrow p));
+    }
+    mut List<Type> generics = new List<Type>();
+    if at(ref p, Punct::Lt) {
+        generics = parse_generic_args(borrow p)?;
+    }
+    return new TypePath(move segments, move generics);
+}
+
+List<Type>!Diag parse_generic_args(borrow Parser p) {
+    expect(borrow p, Punct::Lt)?;
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Type> out = new List<Type>();
+    while !at(ref p, Punct::Gt) {
+        // A lone lowercase name is a lifetime: `Parser<a>`.
+        if is_ident(ref p, 0) && !at_ahead(ref p, 1, Punct::ColonColon) {
+            Span here = span(ref p);
+            String name = take_name(borrow p);
+            (borrow out).push(new Type(TypeKind::Lifetime(move name), copy here));
+        } else {
+            (borrow out).push(parse_type(borrow p)?);
+        }
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, Punct::Gt)?;
+    p.no_init = copy outer;
+    return out;
+}
+
+// ----- statements -----
+
+Block!Diag parse_block(borrow Parser p) {
+    Span start = span(ref p);
+    if !at(ref p, Punct::LBrace) {
+        return expected(ref p, "`{`");
+    }
+    bump(borrow p);
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Stmt> stmts = new List<Stmt>();
+    while !at(ref p, Punct::RBrace) {
+        if at_eof(ref p) {
+            return problem("this block is never closed", copy start);
+        }
+        // An error in one statement does not stop the rest from being read.
+        int before = copy p.pos;
+        switch by stmt_into(borrow p, borrow stmts) {
+            ok => {}
+            error wrong => {
+                (borrow p.diags).push(problem(ref wrong.message, copy wrong.span));
+                skip_statement(borrow p, copy before);
+            }
+        }
+    }
+    bump(borrow p);
+    p.no_init = copy outer;
+    return new Block(move stmts, since(ref p, copy start));
+}
+
+// Whether the token at `index` can only start a type.
+bool only_starts_type(ref Parser p, copy int index) {
+    ref Tok tok = ref p.toks[index].tok;
+    bool is_prim = switch by tok {
+        Tok::Primitive => true,
+        default => false,
+    };
+    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function);
+}
+
+Stmt!Diag parse_stmt(borrow Parser p) {
+    // `mut`, `stack` and `heap` (unless it is the type `heap<T>`) always start a declaration.
+    if at_kw(ref p, Kw::Mut) || at_kw(ref p, Kw::Stack) || (at_kw(ref p, Kw::Heap) && !at_ahead(ref p, 1, Punct::Lt)) {
+        return Stmt::Let(parse_var_decl(borrow p)?);
+    }
+
+    // `Type name = ...` and an expression can start with the same tokens
+    // (`Shape s = ...` versus `Shape::Circle(1.0);`), so try the declaration
+    // first and fall back to an expression.
+    if can_start_type(ref p) {
+        Span start = span(ref p);
+        int saved = copy p.pos;
+        bool worked = switch by parse_type(borrow p) {
+            ok => true,
+            error => false,
+        };
+        if worked && is_ident(ref p, 0) && (at_ahead(ref p, 1, Punct::Eq) || at_ahead(ref p, 1, Punct::Semi)) {
+            // The type is read once more, this time to keep it.
+            p.pos = copy saved;
+            Type ty = parse_type(borrow p)?;
+            String name = ident(borrow p, "a variable name")?;
+            return Stmt::Let(var_decl_rest(borrow p, copy start, false, false, Storage::Auto, move ty, move name)?);
+        }
+        // These tokens can only start a type, so report the declaration error.
+        if only_starts_type(ref p, copy saved) {
+            if !worked {
+                p.pos = copy saved;
+                parse_type(borrow p)?;
+            }
+            ident(borrow p, "a variable name")?;
+            return expected(ref p, "`=` or `;`");
+        }
+        p.pos = copy saved;
+    }
+
+    if at(ref p, Punct::LBrace) || at_kw(ref p, Kw::If) || at_kw(ref p, Kw::While) || at_kw(ref p, Kw::For) || at_kw(ref p, Kw::Switch) || at_kw(ref p, Kw::Unsafe) || at_kw(ref p, Kw::Mode) {
+        // Like in C, these need no `;` when used as a statement.
+        Expr value = parse_primary(borrow p)?;
+        eat(borrow p, Punct::Semi);
+        return Stmt::Run(move value);
+    }
+
+    Expr value = parse_expr(borrow p)?;
+    expect(borrow p, Punct::Semi)?;
+    return Stmt::Run(move value);
+}
+
+// `[mut] [stack|heap] Type name [= value];`
+VarDecl!Diag parse_var_decl(borrow Parser p) {
+    Span start = span(ref p);
+    bool mutable = eat_kw(borrow p, Kw::Mut);
+    mut Storage storage = Storage::Auto;
+    if at_kw(ref p, Kw::Heap) && !at_ahead(ref p, 1, Punct::Lt) {
+        bump(borrow p);
+        storage = Storage::Heap;
+    } else if eat_kw(borrow p, Kw::Stack) {
+        storage = Storage::Stack;
+    }
+    Type ty = parse_type(borrow p)?;
+    String name = ident(borrow p, "a variable name")?;
+    return var_decl_rest(borrow p, copy start, false, copy mutable, copy storage, move ty, move name);
+}
+
+VarDecl!Diag var_decl_rest(borrow Parser p, copy Span start, copy bool constant, copy bool mutable, copy Storage storage, move Type ty, move String name) {
+    mut Expr? init = none;
+    if eat(borrow p, Punct::Eq) {
+        init = parse_expr(borrow p)?;
+    }
+    expect(borrow p, Punct::Semi)?;
+    return new VarDecl(copy constant, copy mutable, copy storage, move ty, move name, move init, since(ref p, copy start));
+}
+
+// ----- expressions -----
+
+Expr!Diag parse_expr(borrow Parser p) {
+    Span start = span(ref p);
+    Expr target = parse_range(borrow p)?;
+    mut BinOp? op = none;
+    if at(ref p, Punct::Eq) {
+        op = none;
+    } else if at(ref p, Punct::PlusEq) {
+        op = BinOp::Add;
+    } else if at(ref p, Punct::MinusEq) {
+        op = BinOp::Sub;
+    } else if at(ref p, Punct::StarEq) {
+        op = BinOp::Mul;
+    } else if at(ref p, Punct::SlashEq) {
+        op = BinOp::Div;
+    } else if at(ref p, Punct::PercentEq) {
+        op = BinOp::Rem;
+    } else {
+        return target;
+    }
+    bump(borrow p);
+    Expr value = parse_expr(borrow p)?;
+    return new Expr(ExprKind::Assign(copy op, heap move target, heap move value), since(ref p, copy start));
+}
+
+Expr!Diag parse_range(borrow Parser p) {
+    Span start = span(ref p);
+    Expr lo = parse_binary(borrow p, 1)?;
+    if !eat(borrow p, Punct::DotDot) {
+        return lo;
+    }
+    Expr hi = parse_binary(borrow p, 1)?;
+    return new Expr(ExprKind::Range(heap move lo, heap move hi), since(ref p, copy start));
+}
+
+// Whether two `>` with nothing between them, a right shift, are at the cursor.
+bool at_shift_right(ref Parser p) {
+    if !at(ref p, Punct::Gt) || !at_ahead(ref p, 1, Punct::Gt) {
+        return false;
+    }
+    return p.toks[index_ahead(ref p, 1)].span.start == p.toks[p.pos].span.end;
+}
+
+// How strongly the binary operator at the cursor binds, or 0 if there is none.
+int binop_prec(ref Parser p) {
+    if at(ref p, Punct::OrOr) {
+        return 1;
+    }
+    if at(ref p, Punct::AndAnd) {
+        return 2;
+    }
+    if at(ref p, Punct::EqEq) || at(ref p, Punct::Ne) || at(ref p, Punct::Lt) || at(ref p, Punct::Le) || at(ref p, Punct::Ge) {
+        return 3;
+    }
+    if at(ref p, Punct::Gt) {
+        if at_shift_right(ref p) {
+            return 7;
+        }
+        return 3;
+    }
+    if at(ref p, Punct::Pipe) {
+        return 4;
+    }
+    if at(ref p, Punct::Caret) {
+        return 5;
+    }
+    if at(ref p, Punct::Amp) {
+        return 6;
+    }
+    if at(ref p, Punct::Shl) {
+        return 7;
+    }
+    if at(ref p, Punct::Plus) || at(ref p, Punct::Minus) {
+        return 8;
+    }
+    if at(ref p, Punct::Star) || at(ref p, Punct::Slash) || at(ref p, Punct::Percent) {
+        return 9;
+    }
+    return 0;
+}
+
+// The binary operator at the cursor. Only asked where there is one.
+BinOp binop_here(ref Parser p) {
+    if at(ref p, Punct::OrOr) {
+        return BinOp::Or;
+    }
+    if at(ref p, Punct::AndAnd) {
+        return BinOp::And;
+    }
+    if at(ref p, Punct::EqEq) {
+        return BinOp::Eq;
+    }
+    if at(ref p, Punct::Ne) {
+        return BinOp::Ne;
+    }
+    if at(ref p, Punct::Lt) {
+        return BinOp::Lt;
+    }
+    if at(ref p, Punct::Le) {
+        return BinOp::Le;
+    }
+    if at(ref p, Punct::Ge) {
+        return BinOp::Ge;
+    }
+    if at(ref p, Punct::Gt) {
+        if at_shift_right(ref p) {
+            return BinOp::Shr;
+        }
+        return BinOp::Gt;
+    }
+    if at(ref p, Punct::Pipe) {
+        return BinOp::BitOr;
+    }
+    if at(ref p, Punct::Caret) {
+        return BinOp::BitXor;
+    }
+    if at(ref p, Punct::Amp) {
+        return BinOp::BitAnd;
+    }
+    if at(ref p, Punct::Shl) {
+        return BinOp::Shl;
+    }
+    if at(ref p, Punct::Plus) {
+        return BinOp::Add;
+    }
+    if at(ref p, Punct::Minus) {
+        return BinOp::Sub;
+    }
+    if at(ref p, Punct::Star) {
+        return BinOp::Mul;
+    }
+    if at(ref p, Punct::Slash) {
+        return BinOp::Div;
+    }
+    return BinOp::Rem;
+}
+
+Expr!Diag parse_binary(borrow Parser p, copy int min_prec) {
+    Span start = span(ref p);
+    mut Expr left = parse_cast(borrow p)?;
+    while true {
+        int prec = binop_prec(ref p);
+        if prec == 0 || prec < min_prec {
+            break;
+        }
+        BinOp op = binop_here(ref p);
+        if op == BinOp::Shr {
+            bump(borrow p);
+        }
+        bump(borrow p);
+        Expr right = parse_binary(borrow p, prec + 1)?;
+        left = new Expr(ExprKind::Binary(copy op, heap move left, heap move right), since(ref p, copy start));
+    }
+    return left;
+}
+
+Expr!Diag parse_cast(borrow Parser p) {
+    Span start = span(ref p);
+    mut Expr value = parse_unary(borrow p)?;
+    while eat_kw(borrow p, Kw::As) {
+        Type ty = parse_base_type(borrow p)?;
+        value = new Expr(ExprKind::Cast(heap move value, move ty), since(ref p, copy start));
+    }
+    return value;
+}
+
+Expr!Diag parse_unary(borrow Parser p) {
+    Span start = span(ref p);
+    if at(ref p, Punct::Minus) || at(ref p, Punct::Bang) || at(ref p, Punct::Tilde) || at(ref p, Punct::Star) {
+        mut UnOp op = UnOp::Deref;
+        if at(ref p, Punct::Minus) {
+            op = UnOp::Neg;
+        } else if at(ref p, Punct::Bang) {
+            op = UnOp::Not;
+        } else if at(ref p, Punct::Tilde) {
+            op = UnOp::BitNot;
+        }
+        bump(borrow p);
+        Expr inner = parse_unary(borrow p)?;
+        return new Expr(ExprKind::Unary(copy op, heap move inner), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Heap) {
+        bump(borrow p);
+        // `heap function ...`: the closure keeps what it captures in the allocation.
+        Expr held = parse_unary(borrow p)?;
+        return new Expr(ExprKind::Heap(heap move held), since(ref p, copy start));
+    }
+    if at_mode(ref p) {
+        Mode passing = mode_here(ref p);
+        bump(borrow p);
+        Expr inner = parse_unary(borrow p)?;
+        return new Expr(ExprKind::Passed(copy passing, heap move inner), since(ref p, copy start));
+    }
+    return parse_postfix(borrow p);
+}
+
+// Expressions with commas between them, up to the sign that closes the list.
+List<Expr>!Diag parse_expr_list(borrow Parser p, copy Punct close) {
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Expr> out = new List<Expr>();
+    while !at(ref p, copy close) {
+        (borrow out).push(parse_expr(borrow p)?);
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, copy close)?;
+    p.no_init = copy outer;
+    return out;
+}
+
+List<Expr>!Diag parse_args(borrow Parser p) {
+    expect(borrow p, Punct::LParen)?;
+    return parse_expr_list(borrow p, Punct::RParen);
+}
+
+Expr!Diag parse_postfix(borrow Parser p) {
+    Span start = span(ref p);
+    mut Expr value = parse_primary(borrow p)?;
+    while true {
+        if at(ref p, Punct::LParen) {
+            List<Expr> args = parse_args(borrow p)?;
+            value = new Expr(ExprKind::Call(heap move value, move args), since(ref p, copy start));
+        } else if at(ref p, Punct::Dot) {
+            bump(borrow p);
+            if at_int(ref p) {
+                uint64 index = int_here(ref p);
+                bump(borrow p);
+                value = new Expr(ExprKind::TupleField(heap move value, copy index), since(ref p, copy start));
+            } else {
+                String name = ident(borrow p, "a field or method name")?;
+                if at(ref p, Punct::LParen) {
+                    List<Expr> args = parse_args(borrow p)?;
+                    value = new Expr(ExprKind::MethodCall(heap move value, move name, move args), since(ref p, copy start));
+                } else {
+                    value = new Expr(ExprKind::Field(heap move value, move name), since(ref p, copy start));
+                }
+            }
+        } else if at(ref p, Punct::LBracket) {
+            bump(borrow p);
+            bool outer = copy p.no_init;
+            p.no_init = false;
+            Expr index = parse_expr(borrow p)?;
+            p.no_init = copy outer;
+            expect(borrow p, Punct::RBracket)?;
+            value = new Expr(ExprKind::Index(heap move value, heap move index), since(ref p, copy start));
+        } else if at(ref p, Punct::Question) {
+            bump(borrow p);
+            value = new Expr(ExprKind::Try(heap move value), since(ref p, copy start));
+        } else {
+            break;
+        }
+    }
+    return value;
+}
+
+// The pieces of the text to format at the cursor.
+List<FormatPiece> format_pieces(ref Parser p) {
+    switch by p.toks[p.pos].tok {
+        Tok::FormatStr pieces => { return deep pieces; }
+        default => {}
+    }
+    return new List<FormatPiece>();
+}
+
+bool at_format_text(ref Parser p) {
+    return switch by p.toks[p.pos].tok {
+        Tok::FormatStr => true,
+        default => false,
+    };
+}
+
+bool starts_upper(ref str text) {
+    if (ref text).len() == 0 {
+        return false;
+    }
+    uint8 first = (ref text).byte(0);
+    return first >= 'A' && first <= 'Z';
+}
+
+// What is between the braces of a `format` text: an expression.
+Expr!Diag parse_format_value(borrow Parser p, ref List<Token> code) {
+    mut Parser inner = new Parser(deep code, 0, false, new List<Diag>(), false);
+    Expr value = parse_expr(borrow inner)?;
+    if !at_eof(ref inner) {
+        return expected(ref inner, "`}`");
+    }
+    while (ref inner.diags).len() > 0 {
+        (borrow p.diags).push((borrow inner.diags).remove(0));
+    }
+    return value;
+}
+
+Expr!Diag parse_closure(borrow Parser p, copy Span start) {
+    bump(borrow p);
+    RetSpec ret = parse_ret_spec(borrow p)?;
+    if !at(ref p, Punct::LParen) {
+        return expected(ref p, "`(` to start the parameter list of the closure");
+    }
+    bump(borrow p);
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Param> params = new List<Param>();
+    while !at(ref p, Punct::RParen) {
+        Param param = parse_param(borrow p)?;
+        bool is_self = switch by param.kind {
+            ParamKind::SelfParam => true,
+            default => false,
+        };
+        if is_self {
+            return problem("a closure has no `self` parameter: capture it, as in `with (ref self)`", copy param.span);
+        }
+        (borrow params).push(move param);
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, Punct::RParen)?;
+    p.no_init = copy outer;
+    mut List<Expr> captures = new List<Expr>();
+    if eat_kw(borrow p, Kw::With) {
+        expect(borrow p, Punct::LParen)?;
+        bool outer_list = copy p.no_init;
+        p.no_init = false;
+        while !at(ref p, Punct::RParen) {
+            Span capture_start = span(ref p);
+            if !at_mode(ref p) {
+                return fail(ref p, "say how the closure captures this variable: `copy`, `ref` or `borrow`");
+            }
+            Mode passing = mode_here(ref p);
+            if passing == Mode::Deep {
+                return fail(ref p, "a closure captures with `copy`, `ref`, `borrow` or `move`");
+            }
+            bump(borrow p);
+            Span name_start = span(ref p);
+            if eat_kw(borrow p, Kw::SelfValue) {
+                Expr inner = new Expr(ExprKind::SelfValue, since(ref p, copy name_start));
+                (borrow captures).push(new Expr(ExprKind::Passed(copy passing, heap move inner), since(ref p, copy capture_start)));
+            } else {
+                String name = ident(borrow p, "the name of a variable to capture")?;
+                mut List<PathSegment> segments = new List<PathSegment>();
+                (borrow segments).push(new PathSegment(move name, new List<Type>()));
+                Expr inner = new Expr(ExprKind::Path(move segments), since(ref p, copy name_start));
+                (borrow captures).push(new Expr(ExprKind::Passed(copy passing, heap move inner), since(ref p, copy capture_start)));
+            }
+            if !eat(borrow p, Punct::Comma) {
+                break;
+            }
+        }
+        expect(borrow p, Punct::RParen)?;
+        p.no_init = copy outer_list;
+    }
+    Block body = parse_block(borrow p)?;
+    return new Expr(ExprKind::Closure(heap new Closure(move ret, move params, move captures, move body)), since(ref p, copy start));
+}
+
+Expr!Diag parse_primary(borrow Parser p) {
+    Span start = span(ref p);
+    if at_kw(ref p, Kw::Format) {
+        bump(borrow p);
+        if !at_format_text(ref p) {
+            return expected(ref p, "a text after `format`, as in `format \"total: {total}\"`");
+        }
+        List<FormatPiece> pieces = format_pieces(ref p);
+        bump(borrow p);
+        mut List<FormatPart> parts = new List<FormatPart>();
+        for (int i in 0..(ref pieces).len()) {
+            switch by pieces[i] {
+                FormatPiece::Text text => {
+                    (borrow parts).push(FormatPart::Text(new String(ref text)));
+                }
+                FormatPiece::Code code => {
+                    (borrow parts).push(FormatPart::Value(parse_format_value(borrow p, ref code)?));
+                }
+            }
+        }
+        return new Expr(ExprKind::Format(move parts), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Function) && !at_ahead(ref p, 1, Punct::Lt) {
+        return parse_closure(borrow p, copy start);
+    }
+    switch by p.toks[p.pos].tok {
+        Tok::Int value => {
+            uint64 found = copy value;
+            bump(borrow p);
+            return new Expr(ExprKind::Int(copy found), since(ref p, copy start));
+        }
+        Tok::Float value => {
+            float found = copy value;
+            bump(borrow p);
+            return new Expr(ExprKind::Float(copy found), since(ref p, copy start));
+        }
+        Tok::Char value => {
+            char found = copy value;
+            bump(borrow p);
+            return new Expr(ExprKind::Char(copy found), since(ref p, copy start));
+        }
+        default => {}
+    }
+    if at_str(ref p) {
+        String text = take_str(borrow p);
+        return new Expr(ExprKind::Str(move text), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::True) {
+        bump(borrow p);
+        return new Expr(ExprKind::Bool(true), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::False) {
+        bump(borrow p);
+        return new Expr(ExprKind::Bool(false), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::SelfValue) {
+        bump(borrow p);
+        return new Expr(ExprKind::SelfValue, since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::NoneValue) {
+        bump(borrow p);
+        return new Expr(ExprKind::None, since(ref p, copy start));
+    }
+    if is_ident(ref p, 0) || is_type_ident(ref p, 0) {
+        int saved = copy p.pos;
+        List<PathSegment> path = parse_expr_path(borrow p)?;
+        bool names_type = starts_upper(ref path[(ref path).len() - 1].name);
+        bool opens_init = at(ref p, Punct::LBrace) && (at_ahead(ref p, 1, Punct::RBrace) || (is_ident(ref p, 1) && at_ahead(ref p, 2, Punct::Eq)));
+        if names_type && opens_init && !p.no_init {
+            p.pos = copy saved;
+            Type ty = parse_path_type(borrow p)?;
+            List<FieldInit> fields = parse_field_inits(borrow p)?;
+            return new Expr(ExprKind::Init(move ty, move fields), since(ref p, copy start));
+        }
+        return new Expr(ExprKind::Path(move path), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::New) {
+        bump(borrow p);
+        Type ty = parse_base_type(borrow p)?;
+        if !at(ref p, Punct::LParen) {
+            return expected(ref p, "`(` with the constructor arguments");
+        }
+        List<Expr> args = parse_args(borrow p)?;
+        return new Expr(ExprKind::New(move ty, move args), since(ref p, copy start));
+    }
+    if at(ref p, Punct::LParen) {
+        bump(borrow p);
+        if eat(borrow p, Punct::RParen) {
+            return new Expr(ExprKind::Tuple(new List<Expr>()), since(ref p, copy start));
+        }
+        bool outer = copy p.no_init;
+        p.no_init = false;
+        Expr first = parse_expr(borrow p)?;
+        p.no_init = copy outer;
+        if eat(borrow p, Punct::RParen) {
+            // Parentheses only group; they leave no node behind.
+            return first;
+        }
+        expect(borrow p, Punct::Comma)?;
+        mut List<Expr> items = new List<Expr>();
+        (borrow items).push(move first);
+        mut List<Expr> rest = parse_expr_list(borrow p, Punct::RParen)?;
+        while (ref rest).len() > 0 {
+            (borrow items).push((borrow rest).remove(0));
+        }
+        return new Expr(ExprKind::Tuple(move items), since(ref p, copy start));
+    }
+    if at(ref p, Punct::LBracket) {
+        bump(borrow p);
+        mut List<Expr> items = new List<Expr>();
+        while !at(ref p, Punct::RBracket) {
+            (borrow items).push(parse_expr(borrow p)?);
+            // `[value; count]`
+            if (ref items).len() == 1 && eat(borrow p, Punct::Semi) {
+                Expr count = parse_expr(borrow p)?;
+                expect(borrow p, Punct::RBracket)?;
+                Expr value = (borrow items).remove(0);
+                return new Expr(ExprKind::Repeat(heap move value, heap move count), since(ref p, copy start));
+            }
+            if !eat(borrow p, Punct::Comma) {
+                break;
+            }
+        }
+        expect(borrow p, Punct::RBracket)?;
+        return new Expr(ExprKind::Array(move items), since(ref p, copy start));
+    }
+    if at(ref p, Punct::LBrace) {
+        Block body = parse_block(borrow p)?;
+        return new Expr(ExprKind::Nested(move body), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Unsafe) {
+        bump(borrow p);
+        Block body = parse_block(borrow p)?;
+        return new Expr(ExprKind::Unsafe(move body), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Mode) {
+        bump(borrow p);
+        if !at_mode(ref p) {
+            return expected(ref p, "a mode: `copy`, `deep`, `ref`, `borrow` or `move`");
+        }
+        Mode passing = mode_here(ref p);
+        bump(borrow p);
+        mut List<String>? vars = none;
+        if at(ref p, Punct::LParen) {
+            Span list_start = bump(borrow p);
+            bool outer = copy p.no_init;
+            p.no_init = false;
+            mut List<String> names = new List<String>();
+            while !at(ref p, Punct::RParen) {
+                if eat_kw(borrow p, Kw::SelfValue) {
+                    (borrow names).push(new String("self"));
+                } else {
+                    (borrow names).push(ident(borrow p, "a variable name")?);
+                }
+                if !eat(borrow p, Punct::Comma) {
+                    break;
+                }
+            }
+            expect(borrow p, Punct::RParen)?;
+            p.no_init = copy outer;
+            if (ref names).len() == 0 {
+                return problem("list at least one variable, or leave out the parentheses to cover all variables", since(ref p, copy list_start));
+            }
+            vars = move names;
+        }
+        Block body = parse_block(borrow p)?;
+        return new Expr(ExprKind::ModeBlock(copy passing, move vars, move body), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::If) {
+        return parse_if(borrow p);
+    }
+    if at_kw(ref p, Kw::While) {
+        bump(borrow p);
+        Expr cond = parse_header_expr(borrow p)?;
+        Block body = parse_block(borrow p)?;
+        return new Expr(ExprKind::While(heap move cond, move body), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::For) && is_ident(ref p, 1) {
+        // `for field in self { ... }`: the fields of a value, in an `auto` method.
+        bump(borrow p);
+        String name = ident(borrow p, "a name for the field")?;
+        expect_kw(borrow p, Kw::In)?;
+        if !eat_kw(borrow p, Kw::SelfValue) {
+            return fail(ref p, "the fields of a value are walked with `for field in self { ... }`; any other loop is written `for (Type name in values) { ... }`");
+        }
+        Block body = parse_block(borrow p)?;
+        return new Expr(ExprKind::FieldLoop(move name, move body), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::For) {
+        bump(borrow p);
+        if !eat(borrow p, Punct::LParen) {
+            return fail(ref p, "a `for` loop is written `for (Type name in values) { ... }`");
+        }
+        bool mutable = eat_kw(borrow p, Kw::Mut);
+        Type ty = parse_type(borrow p)?;
+        String name = ident(borrow p, "a loop variable name")?;
+        expect_kw(borrow p, Kw::In)?;
+        Expr iter = parse_expr(borrow p)?;
+        expect(borrow p, Punct::RParen)?;
+        Block body = parse_block(borrow p)?;
+        return new Expr(ExprKind::For(new ForLoop(copy mutable, move ty, move name, heap move iter, move body)), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Switch) {
+        bump(borrow p);
+        expect_kw(borrow p, Kw::By)?;
+        Expr subject = parse_header_expr(borrow p)?;
+        expect(borrow p, Punct::LBrace)?;
+        mut List<Arm> arms = new List<Arm>();
+        while !at(ref p, Punct::RBrace) {
+            (borrow arms).push(parse_arm(borrow p)?);
+        }
+        bump(borrow p);
+        return new Expr(ExprKind::Switch(heap move subject, move arms), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Return) {
+        bump(borrow p);
+        mut heap<Expr>? value = none;
+        if !at(ref p, Punct::Semi) && !at(ref p, Punct::RBrace) && !at(ref p, Punct::RParen) && !at(ref p, Punct::Comma) {
+            value = heap parse_expr(borrow p)?;
+        }
+        return new Expr(ExprKind::Return(move value), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Break) {
+        bump(borrow p);
+        return new Expr(ExprKind::Break, since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Continue) {
+        bump(borrow p);
+        return new Expr(ExprKind::Continue, since(ref p, copy start));
+    }
+    return expected(ref p, "an expression");
+}
+
+// An expression directly followed by the `{` of a body.
+Expr!Diag parse_header_expr(borrow Parser p) {
+    bool outer = copy p.no_init;
+    p.no_init = true;
+    Expr!Diag result = parse_expr(borrow p);
+    p.no_init = copy outer;
+    return result;
+}
+
+// The `{ data = data; size = size; }` of a field initialiser.
+List<FieldInit>!Diag parse_field_inits(borrow Parser p) {
+    expect(borrow p, Punct::LBrace)?;
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<FieldInit> fields = new List<FieldInit>();
+    while !at(ref p, Punct::RBrace) {
+        Span start = span(ref p);
+        String name = ident(borrow p, "a field name")?;
+        expect(borrow p, Punct::Eq)?;
+        Expr value = parse_expr(borrow p)?;
+        expect(borrow p, Punct::Semi)?;
+        (borrow fields).push(new FieldInit(move name, move value, since(ref p, copy start)));
+    }
+    bump(borrow p);
+    p.no_init = copy outer;
+    return fields;
+}
+
+// `x`, `std::io::read`, `Shape::Circle`, `List<int>::filled`, `max::<int>`.
+List<PathSegment>!Diag parse_expr_path(borrow Parser p) {
+    mut List<PathSegment> segments = new List<PathSegment>();
+    while true {
+        if !is_ident(ref p, 0) && !is_type_ident(ref p, 0) {
+            return expected(ref p, "a name");
+        }
+        bool is_type = is_type_ident(ref p, 0);
+        String name = take_name(borrow p);
+        // After an uppercase name, `<` always opens generic arguments.
+        mut List<Type> generics = new List<Type>();
+        if is_type && at(ref p, Punct::Lt) {
+            generics = parse_generic_args(borrow p)?;
+        }
+        // After a lowercase name they need `::<`, because `a < b` is a comparison.
+        if at(ref p, Punct::ColonColon) && at_ahead(ref p, 1, Punct::Lt) {
+            bump(borrow p);
+            generics = parse_generic_args(borrow p)?;
+        }
+        (borrow segments).push(new PathSegment(move name, move generics));
+        if !eat(borrow p, Punct::ColonColon) {
+            break;
+        }
+    }
+    return segments;
+}
+
+Expr!Diag parse_if(borrow Parser p) {
+    Span start = span(ref p);
+    expect_kw(borrow p, Kw::If)?;
+    Expr cond = parse_header_expr(borrow p)?;
+    Block then = parse_block(borrow p)?;
+    mut heap<Expr>? otherwise = none;
+    if eat_kw(borrow p, Kw::Else) {
+        if at_kw(ref p, Kw::If) {
+            otherwise = heap parse_if(borrow p)?;
+        } else {
+            Span block_start = span(ref p);
+            Block body = parse_block(borrow p)?;
+            otherwise = heap new Expr(ExprKind::Nested(move body), since(ref p, copy block_start));
+        }
+    }
+    return new Expr(ExprKind::If(heap move cond, move then, move otherwise), since(ref p, copy start));
+}
+
+Arm!Diag parse_arm(borrow Parser p) {
+    Span start = span(ref p);
+    Pattern pattern = parse_pattern(borrow p)?;
+    expect(borrow p, Punct::FatArrow)?;
+    if at(ref p, Punct::LBrace) {
+        // A block body ends the arm; a comma after it is optional.
+        Span block_start = span(ref p);
+        Block block = parse_block(borrow p)?;
+        eat(borrow p, Punct::Comma);
+        Expr body = new Expr(ExprKind::Nested(move block), since(ref p, copy block_start));
+        return new Arm(move pattern, move body, since(ref p, copy start));
+    }
+    Expr body = parse_expr(borrow p)?;
+    if !at(ref p, Punct::RBrace) {
+        expect(borrow p, Punct::Comma)?;
+    }
+    return new Arm(move pattern, move body, since(ref p, copy start));
+}
+
+// Whether a pattern starts `ahead` tokens further on. Decides whether
+// `Shape::Circle` or `some` is followed by a pattern for what it carries.
+bool pattern_ahead(ref Parser p, copy int ahead) {
+    return is_ident(ref p, copy ahead) || is_type_ident(ref p, copy ahead) || is_literal(ref p, copy ahead) || at_ahead(ref p, copy ahead, Punct::Minus) || kw_ahead(ref p, copy ahead, Kw::True) || kw_ahead(ref p, copy ahead, Kw::False) || kw_ahead(ref p, copy ahead, Kw::NoneValue);
+}
+
+Pattern!Diag parse_pattern(borrow Parser p) {
+    Span start = span(ref p);
+    if at_kw(ref p, Kw::Default) {
+        bump(borrow p);
+        return new Pattern(PatternKind::Default, since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::Else) {
+        return fail(ref p, "the catch-all arm is written `default => ...`");
+    }
+    if is_literal(ref p, 0) || at(ref p, Punct::Minus) || at_kw(ref p, Kw::True) || at_kw(ref p, Kw::False) {
+        Expr literal = parse_unary(borrow p)?;
+        return new Pattern(PatternKind::Literal(move literal), since(ref p, copy start));
+    }
+    if at_kw(ref p, Kw::NoneValue) {
+        bump(borrow p);
+        return new Pattern(PatternKind::Case(Outcome::None, none), since(ref p, copy start));
+    }
+    if is_ident(ref p, 0) && !at_ahead(ref p, 1, Punct::ColonColon) {
+        // `some`, `ok` and `error` are ordinary names everywhere else, and here too
+        // when nothing follows them that they could carry.
+        String word = name_ahead(ref p, 0);
+        bool is_case = (ref word).equals("some") || (ref word).equals("ok") || (ref word).equals("error");
+        if is_case && (p.pos == 0 || !p.in_parts || pattern_ahead(ref p, 1)) {
+            mut Outcome outcome = Outcome::Error;
+            if (ref word).equals("some") {
+                outcome = Outcome::Some;
+            } else if (ref word).equals("ok") {
+                outcome = Outcome::Ok;
+            }
+            bump(borrow p);
+            mut heap<Pattern>? inner = none;
+            if pattern_ahead(ref p, 0) {
+                inner = heap parse_sub_pattern(borrow p)?;
+            }
+            return new Pattern(PatternKind::Case(copy outcome, move inner), since(ref p, copy start));
+        }
+        String name = ident(borrow p, "a name for the value")?;
+        return new Pattern(PatternKind::Binding(move name), since(ref p, copy start));
+    }
+    if is_type_ident(ref p, 0) || is_ident(ref p, 0) {
+        TypePath path = parse_type_path(borrow p)?;
+        // What the variant carries: several patterns in parentheses, or one without.
+        mut List<Pattern> parts = new List<Pattern>();
+        if eat(borrow p, Punct::LParen) {
+            bool outer = copy p.no_init;
+            p.no_init = false;
+            while !at(ref p, Punct::RParen) {
+                (borrow parts).push(parse_sub_pattern(borrow p)?);
+                if !eat(borrow p, Punct::Comma) {
+                    break;
+                }
+            }
+            expect(borrow p, Punct::RParen)?;
+            p.no_init = copy outer;
+        } else if pattern_ahead(ref p, 0) {
+            (borrow parts).push(parse_sub_pattern(borrow p)?);
+        }
+        return new Pattern(PatternKind::Variant(move path, move parts), since(ref p, copy start));
+    }
+    return expected(ref p, "a pattern: an enum variant, a literal, a name or `default`");
+}
+
+// A pattern for something a variant or a case carries.
+Pattern!Diag parse_sub_pattern(borrow Parser p) {
+    bool outer = copy p.in_parts;
+    p.in_parts = true;
+    Pattern!Diag result = parse_pattern(borrow p);
+    p.in_parts = copy outer;
+    return result;
+}

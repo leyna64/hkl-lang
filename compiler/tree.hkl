@@ -1,0 +1,715 @@
+// Prints a syntax tree in a fixed form: one line per node, children indented below
+// it. The compiler written in Rust prints the same (`hklc tree`), which is how the
+// two parsers are kept in step.
+
+import std::list;
+import std::string;
+import ast;
+import hex;
+import token;
+
+// The tree of a module, then one line per error.
+public void tree(ref Module module, ref List<Diag> diags, borrow String out) {
+    put(borrow out, "module\n");
+    for (int i in 0..(ref module.items).len()) {
+        dump_item(borrow out, 1, ref module.items[i]);
+    }
+    for (int i in 0..(ref diags).len()) {
+        put(borrow out, "error ");
+        put_span(borrow out, copy diags[i].span);
+        put(borrow out, " ");
+        put(borrow out, ref diags[i].message);
+        put(borrow out, "\n");
+    }
+}
+
+void put(borrow String out, ref str text) {
+    (borrow out).push_str(ref text);
+}
+
+// Starts a line at a depth.
+void open(borrow String out, copy int depth, ref str text) {
+    for (int i in 0..depth) {
+        (borrow out).push_str("  ");
+    }
+    (borrow out).push_str(ref text);
+}
+
+// A whole line at a depth.
+void line(borrow String out, copy int depth, ref str text) {
+    open(borrow out, copy depth, ref text);
+    (borrow out).push_str("\n");
+}
+
+void put_span(borrow String out, copy Span span) {
+    (borrow out).push_int(copy span.start);
+    (borrow out).push_str("..");
+    (borrow out).push_int(copy span.end);
+}
+
+// Ends a line with where the node is.
+void close(borrow String out, copy Span span) {
+    (borrow out).push_str(" ");
+    put_span(borrow out, copy span);
+    (borrow out).push_str("\n");
+}
+
+void put_flag(borrow String out, copy bool value) {
+    if value {
+        (borrow out).push_str("1");
+    } else {
+        (borrow out).push_str("0");
+    }
+}
+
+// A name that may be missing: then `-`.
+void put_or_dash(borrow String out, ref String? name) {
+    switch by name {
+        some text => { (borrow out).push_str(ref text); }
+        none => { (borrow out).push_str("-"); }
+    }
+}
+
+void put_joined(borrow String out, ref List<String> names, ref str between) {
+    for (int i in 0..(ref names).len()) {
+        if i > 0 {
+            (borrow out).push_str(ref between);
+        }
+        (borrow out).push_str(ref names[i]);
+    }
+}
+
+str mode_word(copy Mode passing) {
+    return switch by passing {
+        Mode::Copy => "copy",
+        Mode::Deep => "deep",
+        Mode::Ref => "ref",
+        Mode::Borrow => "borrow",
+        Mode::Move => "move",
+    };
+}
+
+str binop_word(copy BinOp op) {
+    return switch by op {
+        BinOp::Or => "or",
+        BinOp::And => "and",
+        BinOp::Eq => "eq",
+        BinOp::Ne => "ne",
+        BinOp::Lt => "lt",
+        BinOp::Gt => "gt",
+        BinOp::Le => "le",
+        BinOp::Ge => "ge",
+        BinOp::BitOr => "bitor",
+        BinOp::BitXor => "bitxor",
+        BinOp::BitAnd => "bitand",
+        BinOp::Shl => "shl",
+        BinOp::Shr => "shr",
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::Div => "div",
+        BinOp::Rem => "rem",
+    };
+}
+
+void dump_item(borrow String out, copy int outer, ref Item item) {
+    open(borrow out, copy outer, "item public=");
+    put_flag(borrow out, copy item.is_public);
+    close(borrow out, copy item.span);
+    int depth = outer + 1;
+    switch by item.kind {
+        ItemKind::Import decl => {
+            open(borrow out, copy depth, "import ");
+            put_joined(borrow out, ref decl.path, "::");
+            put(borrow out, " alias=");
+            put_or_dash(borrow out, ref decl.alias);
+            put(borrow out, " names=");
+            switch by decl.names {
+                some names => { put_joined(borrow out, ref names, ","); }
+                none => { put(borrow out, "*"); }
+            }
+            put(borrow out, "\n");
+        }
+        ItemKind::Alias decl => {
+            open(borrow out, copy depth, "alias ");
+            put(borrow out, ref decl.name);
+            put(borrow out, "\n");
+            dump_generics(borrow out, depth + 1, ref decl.generics);
+            dump_type(borrow out, depth + 1, ref decl.target);
+        }
+        ItemKind::Type decl => {
+            open(borrow out, copy depth, "type ");
+            put(borrow out, ref decl.name);
+            put(borrow out, "\n");
+            dump_generics(borrow out, depth + 1, ref decl.generics);
+            for (int i in 0..(ref decl.fields).len()) {
+                ref Field field = ref decl.fields[i];
+                open(borrow out, depth + 1, "field ");
+                put(borrow out, ref field.name);
+                put(borrow out, " public=");
+                put_flag(borrow out, copy field.is_public);
+                close(borrow out, copy field.span);
+                dump_type(borrow out, depth + 2, ref field.ty);
+            }
+        }
+        ItemKind::Enum decl => {
+            open(borrow out, copy depth, "enum ");
+            put(borrow out, ref decl.name);
+            put(borrow out, "\n");
+            dump_generics(borrow out, depth + 1, ref decl.generics);
+            for (int i in 0..(ref decl.variants).len()) {
+                ref Variant variant = ref decl.variants[i];
+                open(borrow out, depth + 1, "variant ");
+                put(borrow out, ref variant.name);
+                close(borrow out, copy variant.span);
+                dump_types(borrow out, depth + 2, ref variant.payload);
+            }
+        }
+        ItemKind::Interface decl => {
+            open(borrow out, copy depth, "interface ");
+            put(borrow out, ref decl.name);
+            put(borrow out, "\n");
+            dump_generics(borrow out, depth + 1, ref decl.generics);
+            line(borrow out, depth + 1, "supers");
+            dump_types(borrow out, depth + 2, ref decl.supers);
+            line(borrow out, depth + 1, "methods");
+            dump_functions(borrow out, depth + 2, ref decl.methods);
+            line(borrow out, depth + 1, "autos");
+            dump_functions(borrow out, depth + 2, ref decl.autos);
+        }
+        ItemKind::Extend decl => {
+            line(borrow out, copy depth, "extend");
+            dump_generics(borrow out, depth + 1, ref decl.generics);
+            dump_type(borrow out, depth + 1, ref decl.target);
+            switch by decl.implements {
+                some interface_type => {
+                    line(borrow out, depth + 1, "with");
+                    dump_type(borrow out, depth + 2, ref interface_type);
+                }
+                none => { line(borrow out, depth + 1, "alone"); }
+            }
+            if decl.is_auto {
+                line(borrow out, depth + 1, "auto");
+            } else {
+                line(borrow out, depth + 1, "methods");
+                dump_functions(borrow out, depth + 2, ref decl.methods);
+            }
+        }
+        ItemKind::Fn decl => { dump_function(borrow out, copy depth, ref decl); }
+        ItemKind::Global decl => { dump_var(borrow out, copy depth, ref decl); }
+        ItemKind::Extern block => {
+            open(borrow out, copy depth, "extern ");
+            push_hex_bytes(borrow out, ref block.abi);
+            put(borrow out, "\n");
+            dump_functions(borrow out, depth + 1, ref block.fns);
+        }
+    }
+}
+
+void dump_generics(borrow String out, copy int depth, ref List<GenericParam> generics) {
+    for (int i in 0..(ref generics).len()) {
+        ref GenericParam generic = ref generics[i];
+        open(borrow out, copy depth, "generic ");
+        put(borrow out, ref generic.name);
+        if generic.is_lifetime {
+            put(borrow out, " lifetime");
+        } else {
+            put(borrow out, " type");
+        }
+        close(borrow out, copy generic.span);
+        dump_types(borrow out, depth + 1, ref generic.bounds);
+    }
+}
+
+void dump_functions(borrow String out, copy int depth, ref List<FnDecl> functions) {
+    for (int i in 0..(ref functions).len()) {
+        dump_function(borrow out, copy depth, ref functions[i]);
+    }
+}
+
+void dump_function(borrow String out, copy int depth, ref FnDecl decl) {
+    open(borrow out, copy depth, "fn ");
+    put(borrow out, ref decl.name);
+    put(borrow out, " public=");
+    put_flag(borrow out, copy decl.is_public);
+    put(borrow out, " ret=");
+    put(borrow out, mode_word(copy decl.ret.passing));
+    put(borrow out, " lifetime=");
+    put_or_dash(borrow out, ref decl.ret.lifetime);
+    put(borrow out, " c_name=");
+    switch by decl.c_name {
+        some name => { push_hex_bytes(borrow out, ref name); }
+        none => { put(borrow out, "none"); }
+    }
+    put(borrow out, " variadic=");
+    put_flag(borrow out, copy decl.variadic);
+    close(borrow out, copy decl.span);
+    dump_type(borrow out, depth + 1, ref decl.ret.ty);
+    dump_generics(borrow out, depth + 1, ref decl.generics);
+    dump_params(borrow out, depth + 1, ref decl.params);
+    switch by decl.body {
+        some body => { dump_block(borrow out, depth + 1, ref body); }
+        none => { line(borrow out, depth + 1, "nobody"); }
+    }
+}
+
+void dump_params(borrow String out, copy int depth, ref List<Param> params) {
+    for (int i in 0..(ref params).len()) {
+        ref Param param = ref params[i];
+        open(borrow out, copy depth, "param ");
+        put(borrow out, mode_word(copy param.passing));
+        put(borrow out, " lifetime=");
+        put_or_dash(borrow out, ref param.lifetime);
+        switch by param.kind {
+            ParamKind::SelfParam => {
+                put(borrow out, " self");
+                close(borrow out, copy param.span);
+            }
+            ParamKind::Named (ty, name) => {
+                put(borrow out, " name ");
+                put(borrow out, ref name);
+                close(borrow out, copy param.span);
+                dump_type(borrow out, depth + 1, ref ty);
+            }
+        }
+    }
+}
+
+void dump_types(borrow String out, copy int depth, ref List<Type> types) {
+    for (int i in 0..(ref types).len()) {
+        dump_type(borrow out, copy depth, ref types[i]);
+    }
+}
+
+void dump_type(borrow String out, copy int depth, ref Type ty) {
+    open(borrow out, copy depth, "ty ");
+    int inner = depth + 1;
+    switch by ty.kind {
+        TypeKind::Primitive prim => {
+            put(borrow out, "prim ");
+            put(borrow out, prim_word(copy prim));
+            close(borrow out, copy ty.span);
+        }
+        TypeKind::Path path => {
+            put(borrow out, "path ");
+            put_joined(borrow out, ref path.segments, "::");
+            close(borrow out, copy ty.span);
+            dump_types(borrow out, copy inner, ref path.generics);
+        }
+        TypeKind::Failable held => {
+            put(borrow out, "failable");
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Errorable (value, wrong) => {
+            put(borrow out, "errorable");
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref value);
+            switch by wrong {
+                some error_type => { dump_type(borrow out, copy inner, ref error_type); }
+                none => {}
+            }
+        }
+        TypeKind::Heap held => {
+            put(borrow out, "heap");
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Ptr held => {
+            put(borrow out, "ptr");
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Dynamic types => {
+            put(borrow out, "dynamic");
+            close(borrow out, copy ty.span);
+            dump_types(borrow out, copy inner, ref types);
+        }
+        TypeKind::Tuple types => {
+            put(borrow out, "tuple");
+            close(borrow out, copy ty.span);
+            dump_types(borrow out, copy inner, ref types);
+        }
+        TypeKind::Array (held, length) => {
+            put(borrow out, "array ");
+            (borrow out).push_uint(copy length);
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::ArrayNamed (held, length) => {
+            put(borrow out, "arraynamed ");
+            put(borrow out, ref length);
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Slice held => {
+            put(borrow out, "slice");
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Ref (lifetime, held) => {
+            put(borrow out, "ref lifetime=");
+            put_or_dash(borrow out, ref lifetime);
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Borrow (lifetime, held) => {
+            put(borrow out, "borrow lifetime=");
+            put_or_dash(borrow out, ref lifetime);
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref held);
+        }
+        TypeKind::Function function_type => {
+            put(borrow out, "function ret=");
+            put(borrow out, mode_word(copy function_type.ret_passing));
+            close(borrow out, copy ty.span);
+            dump_type(borrow out, copy inner, ref function_type.ret);
+            for (int i in 0..(ref function_type.params).len()) {
+                open(borrow out, copy inner, "takes ");
+                put(borrow out, mode_word(copy function_type.params[i].passing));
+                put(borrow out, "\n");
+                dump_type(borrow out, inner + 1, ref function_type.params[i].ty);
+            }
+        }
+        TypeKind::Lifetime name => {
+            put(borrow out, "lifetime ");
+            put(borrow out, ref name);
+            close(borrow out, copy ty.span);
+        }
+    }
+}
+
+void dump_block(borrow String out, copy int depth, ref Block block) {
+    open(borrow out, copy depth, "block");
+    close(borrow out, copy block.span);
+    for (int i in 0..(ref block.stmts).len()) {
+        switch by block.stmts[i] {
+            Stmt::Let decl => { dump_var(borrow out, depth + 1, ref decl); }
+            Stmt::Run value => { dump_expr(borrow out, depth + 1, ref value, false); }
+        }
+    }
+}
+
+void dump_var(borrow String out, copy int depth, ref VarDecl decl) {
+    open(borrow out, copy depth, "var ");
+    put(borrow out, ref decl.name);
+    put(borrow out, " const=");
+    put_flag(borrow out, copy decl.constant);
+    put(borrow out, " mut=");
+    put_flag(borrow out, copy decl.mutable);
+    put(borrow out, " storage=");
+    put(borrow out, switch by decl.storage {
+        Storage::Auto => "auto",
+        Storage::Stack => "stack",
+        Storage::Heap => "heap",
+    });
+    close(borrow out, copy decl.span);
+    dump_type(borrow out, depth + 1, ref decl.ty);
+    switch by decl.init {
+        some value => { dump_expr(borrow out, depth + 1, ref value, false); }
+        none => {}
+    }
+}
+
+void dump_exprs(borrow String out, copy int depth, ref List<Expr> exprs) {
+    for (int i in 0..(ref exprs).len()) {
+        dump_expr(borrow out, copy depth, ref exprs[i], false);
+    }
+}
+
+// A node that has only a name, and its children below it.
+void head(borrow String out, copy int depth, ref str name, copy Span span) {
+    open(borrow out, copy depth, ref name);
+    close(borrow out, copy span);
+}
+
+// `under_heap`: the expression stands directly after `heap`. A closure there keeps
+// what it captures in the allocation.
+void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under_heap) {
+    int inner = depth + 1;
+    Span span = copy expr.span;
+    switch by expr.kind {
+        ExprKind::Int value => {
+            open(borrow out, copy depth, "int ");
+            (borrow out).push_uint(copy value);
+            close(borrow out, copy span);
+        }
+        ExprKind::Float value => {
+            open(borrow out, copy depth, "float ");
+            push_float_bits(borrow out, copy value);
+            close(borrow out, copy span);
+        }
+        ExprKind::Str value => {
+            open(borrow out, copy depth, "str ");
+            push_hex_bytes(borrow out, ref value);
+            close(borrow out, copy span);
+        }
+        ExprKind::Char value => {
+            open(borrow out, copy depth, "char ");
+            (borrow out).push_int(value as int);
+            close(borrow out, copy span);
+        }
+        ExprKind::Bool value => {
+            open(borrow out, copy depth, "bool ");
+            put_flag(borrow out, copy value);
+            close(borrow out, copy span);
+        }
+        ExprKind::None => { head(borrow out, copy depth, "none", copy span); }
+        ExprKind::Path segments => {
+            head(borrow out, copy depth, "path", copy span);
+            for (int i in 0..(ref segments).len()) {
+                open(borrow out, copy inner, "seg ");
+                put(borrow out, ref segments[i].name);
+                put(borrow out, "\n");
+                dump_types(borrow out, inner + 1, ref segments[i].generics);
+            }
+        }
+        ExprKind::SelfValue => { head(borrow out, copy depth, "self", copy span); }
+        ExprKind::New (ty, args) => {
+            head(borrow out, copy depth, "new", copy span);
+            dump_type(borrow out, copy inner, ref ty);
+            dump_exprs(borrow out, copy inner, ref args);
+        }
+        ExprKind::Init (ty, fields) => {
+            head(borrow out, copy depth, "init", copy span);
+            dump_type(borrow out, copy inner, ref ty);
+            for (int i in 0..(ref fields).len()) {
+                open(borrow out, copy inner, "set ");
+                put(borrow out, ref fields[i].name);
+                close(borrow out, copy fields[i].span);
+                dump_expr(borrow out, inner + 1, ref fields[i].value, false);
+            }
+        }
+        ExprKind::Call (callee, args) => {
+            head(borrow out, copy depth, "call", copy span);
+            dump_expr(borrow out, copy inner, ref callee, false);
+            dump_exprs(borrow out, copy inner, ref args);
+        }
+        ExprKind::MethodCall (receiver, name, args) => {
+            open(borrow out, copy depth, "methodcall ");
+            put(borrow out, ref name);
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref receiver, false);
+            dump_exprs(borrow out, copy inner, ref args);
+        }
+        ExprKind::Field (receiver, name) => {
+            open(borrow out, copy depth, "field ");
+            put(borrow out, ref name);
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref receiver, false);
+        }
+        ExprKind::TupleField (receiver, index) => {
+            open(borrow out, copy depth, "tuplefield ");
+            (borrow out).push_uint(copy index);
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref receiver, false);
+        }
+        ExprKind::Index (receiver, index) => {
+            head(borrow out, copy depth, "index", copy span);
+            dump_expr(borrow out, copy inner, ref receiver, false);
+            dump_expr(borrow out, copy inner, ref index, false);
+        }
+        ExprKind::Try value => {
+            head(borrow out, copy depth, "try", copy span);
+            dump_expr(borrow out, copy inner, ref value, false);
+        }
+        ExprKind::Cast (value, ty) => {
+            head(borrow out, copy depth, "cast", copy span);
+            dump_expr(borrow out, copy inner, ref value, false);
+            dump_type(borrow out, copy inner, ref ty);
+        }
+        ExprKind::Passed (passing, value) => {
+            open(borrow out, copy depth, "mode ");
+            put(borrow out, mode_word(copy passing));
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref value, false);
+        }
+        ExprKind::Heap value => {
+            head(borrow out, copy depth, "heap", copy span);
+            dump_expr(borrow out, copy inner, ref value, true);
+        }
+        ExprKind::Unary (op, value) => {
+            open(borrow out, copy depth, "unary ");
+            put(borrow out, switch by op {
+                UnOp::Neg => "neg",
+                UnOp::Not => "not",
+                UnOp::BitNot => "bitnot",
+                UnOp::Deref => "deref",
+            });
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref value, false);
+        }
+        ExprKind::Binary (op, left, right) => {
+            open(borrow out, copy depth, "binary ");
+            put(borrow out, binop_word(copy op));
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref left, false);
+            dump_expr(borrow out, copy inner, ref right, false);
+        }
+        ExprKind::Assign (op, target, value) => {
+            open(borrow out, copy depth, "assign ");
+            switch by op {
+                some found => { put(borrow out, binop_word(copy found)); }
+                none => { put(borrow out, "set"); }
+            }
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref target, false);
+            dump_expr(borrow out, copy inner, ref value, false);
+        }
+        ExprKind::Range (lo, hi) => {
+            head(borrow out, copy depth, "range", copy span);
+            dump_expr(borrow out, copy inner, ref lo, false);
+            dump_expr(borrow out, copy inner, ref hi, false);
+        }
+        ExprKind::Tuple items => {
+            head(borrow out, copy depth, "tuple", copy span);
+            dump_exprs(borrow out, copy inner, ref items);
+        }
+        ExprKind::Array items => {
+            head(borrow out, copy depth, "array", copy span);
+            dump_exprs(borrow out, copy inner, ref items);
+        }
+        ExprKind::Repeat (value, count) => {
+            head(borrow out, copy depth, "repeat", copy span);
+            dump_expr(borrow out, copy inner, ref value, false);
+            dump_expr(borrow out, copy inner, ref count, false);
+        }
+        ExprKind::Nested block => {
+            head(borrow out, copy depth, "blockexpr", copy span);
+            dump_block(borrow out, copy inner, ref block);
+        }
+        ExprKind::Unsafe block => {
+            head(borrow out, copy depth, "unsafe", copy span);
+            dump_block(borrow out, copy inner, ref block);
+        }
+        ExprKind::ModeBlock (passing, vars, body) => {
+            open(borrow out, copy depth, "modeblock ");
+            put(borrow out, mode_word(copy passing));
+            put(borrow out, " vars=");
+            switch by vars {
+                some names => { put_joined(borrow out, ref names, ","); }
+                none => { put(borrow out, "*"); }
+            }
+            close(borrow out, copy span);
+            dump_block(borrow out, copy inner, ref body);
+        }
+        ExprKind::If (cond, then, otherwise) => {
+            head(borrow out, copy depth, "if", copy span);
+            dump_expr(borrow out, copy inner, ref cond, false);
+            dump_block(borrow out, copy inner, ref then);
+            switch by otherwise {
+                some value => { dump_expr(borrow out, copy inner, ref value, false); }
+                none => {}
+            }
+        }
+        ExprKind::While (cond, body) => {
+            head(borrow out, copy depth, "while", copy span);
+            dump_expr(borrow out, copy inner, ref cond, false);
+            dump_block(borrow out, copy inner, ref body);
+        }
+        ExprKind::For loop => {
+            open(borrow out, copy depth, "for ");
+            put(borrow out, ref loop.name);
+            put(borrow out, " mut=");
+            put_flag(borrow out, copy loop.mutable);
+            close(borrow out, copy span);
+            dump_type(borrow out, copy inner, ref loop.ty);
+            dump_expr(borrow out, copy inner, ref loop.iter, false);
+            dump_block(borrow out, copy inner, ref loop.body);
+        }
+        ExprKind::Switch (subject, arms) => {
+            head(borrow out, copy depth, "switch", copy span);
+            dump_expr(borrow out, copy inner, ref subject, false);
+            for (int i in 0..(ref arms).len()) {
+                open(borrow out, copy inner, "arm");
+                close(borrow out, copy arms[i].span);
+                dump_pattern(borrow out, inner + 1, ref arms[i].pattern);
+                dump_expr(borrow out, inner + 1, ref arms[i].body, false);
+            }
+        }
+        ExprKind::Return value => {
+            head(borrow out, copy depth, "return", copy span);
+            switch by value {
+                some found => { dump_expr(borrow out, copy inner, ref found, false); }
+                none => {}
+            }
+        }
+        ExprKind::Break => { head(borrow out, copy depth, "break", copy span); }
+        ExprKind::Continue => { head(borrow out, copy depth, "continue", copy span); }
+        ExprKind::Closure closure => {
+            open(borrow out, copy depth, "closure ret=");
+            put(borrow out, mode_word(copy closure.ret.passing));
+            put(borrow out, " owning=");
+            put_flag(borrow out, copy under_heap);
+            close(borrow out, copy span);
+            dump_type(borrow out, copy inner, ref closure.ret.ty);
+            dump_params(borrow out, copy inner, ref closure.params);
+            line(borrow out, copy inner, "captures");
+            dump_exprs(borrow out, inner + 1, ref closure.captures);
+            dump_block(borrow out, copy inner, ref closure.body);
+        }
+        ExprKind::FieldLoop (name, body) => {
+            open(borrow out, copy depth, "fieldloop ");
+            put(borrow out, ref name);
+            close(borrow out, copy span);
+            dump_block(borrow out, copy inner, ref body);
+        }
+        ExprKind::Format parts => {
+            head(borrow out, copy depth, "format", copy span);
+            for (int i in 0..(ref parts).len()) {
+                switch by parts[i] {
+                    FormatPart::Text text => {
+                        open(borrow out, copy inner, "text ");
+                        push_hex_bytes(borrow out, ref text);
+                        put(borrow out, "\n");
+                    }
+                    FormatPart::Value value => { dump_expr(borrow out, copy inner, ref value, false); }
+                }
+            }
+        }
+    }
+}
+
+void dump_pattern(borrow String out, copy int depth, ref Pattern pattern) {
+    open(borrow out, copy depth, "pat ");
+    Span span = copy pattern.span;
+    switch by pattern.kind {
+        PatternKind::Default => {
+            put(borrow out, "default");
+            close(borrow out, copy span);
+        }
+        PatternKind::Literal value => {
+            put(borrow out, "literal");
+            close(borrow out, copy span);
+            dump_expr(borrow out, depth + 1, ref value, false);
+        }
+        PatternKind::Binding name => {
+            put(borrow out, "binding ");
+            put(borrow out, ref name);
+            close(borrow out, copy span);
+        }
+        PatternKind::Variant (path, parts) => {
+            put(borrow out, "variant ");
+            put_joined(borrow out, ref path.segments, "::");
+            close(borrow out, copy span);
+            dump_types(borrow out, depth + 1, ref path.generics);
+            for (int i in 0..(ref parts).len()) {
+                dump_pattern(borrow out, depth + 1, ref parts[i]);
+            }
+        }
+        PatternKind::Case (outcome, held) => {
+            put(borrow out, "outcome ");
+            put(borrow out, switch by outcome {
+                Outcome::Some => "some",
+                Outcome::None => "none",
+                Outcome::Ok => "ok",
+                Outcome::Error => "error",
+            });
+            close(borrow out, copy span);
+            switch by held {
+                some found => { dump_pattern(borrow out, depth + 1, ref found); }
+                none => {}
+            }
+        }
+    }
+}

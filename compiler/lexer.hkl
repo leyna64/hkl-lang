@@ -622,8 +622,14 @@ Token!LexError next_token(ref str src, borrow Cursor c) {
 // The tokens of `src`, ending with `Eof`. `base` is where `src` starts in the whole
 // program: every position in the result has it added.
 public List<Token>!LexError lex_at(ref str src, copy int base) {
-    mut Cursor c = new Cursor(0, copy base, false, false);
     mut List<Token> tokens = new List<Token>();
+    lex_into(ref src, copy base, borrow tokens)?;
+    return tokens;
+}
+
+// Adds the tokens of `src` to `tokens`, ending with `Eof`.
+public void!LexError lex_into(ref str src, copy int base, borrow List<Token> tokens) {
+    mut Cursor c = new Cursor(0, copy base, false, false);
     while true {
         Token token = next_token(ref src, borrow c)?;
         bool done = switch by token.tok {
@@ -632,10 +638,10 @@ public List<Token>!LexError lex_at(ref str src, copy int base) {
         };
         (borrow tokens).push(move token);
         if done {
-            return tokens;
+            return;
         }
     }
-    return tokens;
+    return;
 }
 
 public List<Token>!LexError lex(ref str src) {

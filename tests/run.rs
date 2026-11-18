@@ -1646,3 +1646,39 @@ fn a_character_written_out_can_be_a_number() {
     fails("int main() { char c = 'a'; uint8 b = copy c; return 0; }", "expected `uint8`, found `char`");
     fails("int main() { char c = 'a'; float f = 'a'; return 0; }", "expected `float`, found `char`");
 }
+
+#[test]
+fn deep_copies_reach_through_heap_and_optional_values() {
+    let decls = format!(
+        "{SHOW}
+        enum Tree {{ int Leaf, (heap<Tree>, heap<Tree>) Branch, heap<Tree>? Maybe, (String, int)[2] Named }}
+        extend Tree with Deepcopy auto;
+        type Holder {{ String? name; heap<String> text; (String, heap<int>) pair; int!String outcome; }}
+        extend Holder with Deepcopy auto;
+        int total(ref Tree tree) {{
+            return switch by tree {{
+                Tree::Leaf n => n,
+                Tree::Branch (left, right) => total(ref left) + total(ref right),
+                Tree::Maybe inner => switch by inner {{ some held => total(ref held) + 100, none => 1000, }},
+                Tree::Named pairs => pairs[0].1 + pairs[1].1 + (ref pairs[1].0).len(),
+            }};
+        }}"
+    );
+    let body = "
+        Tree tree = Tree::Branch(
+            heap Tree::Branch(heap Tree::Leaf(1), heap Tree::Maybe(heap Tree::Leaf(2))),
+            heap Tree::Branch(heap Tree::Maybe(none), heap Tree::Named([(new String(\"ab\"), 10), (new String(\"cde\"), 20)])));
+        Tree again = deep tree;
+        show(total(ref tree)); show(total(ref again));
+        mut String? name = none;
+        name = new String(\"ann\");
+        Holder first = new Holder(move name, heap new String(\"text\"), (new String(\"p\"), heap 7), new String(\"bad\"));
+        Holder second = deep first;
+        show((ref second.text).len()); show((ref second.pair.0).len());
+        switch by second.name { some found => { show((ref found).len()); } none => { show(0); } }
+        switch by second.outcome { ok value => { show(copy value); } error why => { show((ref why).len() + 40); } }
+        // Both are released on their own: nothing is shared.
+        show((ref first.text).len());";
+    let Some(text) = output("deep_heap", &decls, body) else { return };
+    assert_eq!(text, "1136\n1136\n4\n1\n3\n43\n4\n");
+}

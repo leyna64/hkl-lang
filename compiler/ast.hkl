@@ -1,0 +1,388 @@
+// The syntax tree the parser makes.
+
+import std::list;
+import std::string;
+import token;
+
+// Something wrong with the program, and where.
+public type Diag {
+    public String message;
+    public Span span;
+}
+
+public Diag problem(ref str message, copy Span span) {
+    return new Diag(new String(ref message), copy span);
+}
+
+public type Module {
+    public List<Item> items;
+}
+
+public type Item {
+    public bool is_public;
+    public ItemKind kind;
+    public Span span;
+}
+
+public enum ItemKind {
+    ImportDecl Import,
+    AliasDecl Alias,
+    TypeDecl Type,
+    EnumDecl Enum,
+    InterfaceDecl Interface,
+    ExtendDecl Extend,
+    FnDecl Fn,
+    // A module-level variable.
+    VarDecl Global,
+    ExternBlock Extern,
+}
+
+// `import geometry::shapes;`, `import geometry::shapes as geo;` or
+// `import geometry::shapes::{area, Rect};`
+public type ImportDecl {
+    public List<String> path;
+    // The name the module is written with in front of its names: `geo::area`.
+    public String? alias;
+    // The names taken from the module, if only some are.
+    public List<String>? names;
+}
+
+public type GenericParam {
+    public String name;
+    // Lowercase name: `a` in `ref<a> str longest<a>(...)`. Otherwise a type
+    // parameter, with optional interface bounds: `T: Ordered + Deepcopy`.
+    public bool is_lifetime;
+    public List<Type> bounds;
+    public Span span;
+}
+
+public type TypeDecl {
+    public String name;
+    public List<GenericParam> generics;
+    public List<Field> fields;
+}
+
+public type Field {
+    public bool is_public;
+    public Type ty;
+    public String name;
+    public Span span;
+}
+
+public type EnumDecl {
+    public String name;
+    public List<GenericParam> generics;
+    public List<Variant> variants;
+}
+
+public type Variant {
+    public String name;
+    // Empty for `Empty,`; one type for `float32 Circle,`; several for `(A, B) Ellipse,`.
+    public List<Type> payload;
+    public Span span;
+}
+
+// `type Compare = function<bool(ref int, ref int)>;`: another name for a type.
+public type AliasDecl {
+    public String name;
+    public List<GenericParam> generics;
+    public Type target;
+}
+
+public type InterfaceDecl {
+    public String name;
+    public List<GenericParam> generics;
+    // Interfaces this one requires: `interface Ordered: Equal { ... }`.
+    public List<Type> supers;
+    public List<FnDecl> methods;
+    // `auto` versions of methods: how `extend T with I auto;` writes them for a type.
+    public List<FnDecl> autos;
+}
+
+public type ExtendDecl {
+    public List<GenericParam> generics;
+    public Type target;
+    public Type? implements;
+    // `extend Player with Deepcopy auto;`: then there are no methods.
+    public bool is_auto;
+    public List<FnDecl> methods;
+}
+
+// The result of a function: how it is handed back, and its type.
+public type RetSpec {
+    // `ref float32 f()`. `Move` when not written.
+    public Mode passing;
+    // Only for `ref<a>` and `borrow<a>` results.
+    public String? lifetime;
+    public Type ty;
+    // Whether the mode was written out.
+    public bool explicit;
+}
+
+public type FnDecl {
+    public bool is_public;
+    public RetSpec ret;
+    public String name;
+    public List<GenericParam> generics;
+    public List<Param> params;
+    // `none` for interface method signatures and extern declarations.
+    public Block? body;
+    // For an `extern` function whose declaration got another name inside the
+    // compiler: the name of the C function.
+    public String? c_name;
+    public Span span;
+    // For a C function: it takes more arguments after the declared ones, like `printf`.
+    public bool variadic;
+}
+
+public type Param {
+    public Mode passing;
+    // Only for `ref<a>` and `borrow<a>`.
+    public String? lifetime;
+    public ParamKind kind;
+    public Span span;
+}
+
+public enum ParamKind {
+    SelfParam,
+    (Type, String) Named,
+}
+
+public enum Mode {
+    Copy,
+    Deep,
+    Ref,
+    Borrow,
+    Move,
+}
+
+public type ExternBlock {
+    public String abi;
+    public List<FnDecl> fns;
+}
+
+public type Type {
+    public TypeKind kind;
+    public Span span;
+}
+
+public enum TypeKind {
+    Prim Primitive,
+    TypePath Path,
+    // `T?` or `failable<T>`.
+    heap<Type> Failable,
+    // `T!`, `T!E` or `errorable<T, E>`. No error type means the built-in `Error`.
+    (heap<Type>, heap<Type>?) Errorable,
+    heap<Type> Heap,
+    heap<Type> Ptr,
+    List<Type> Dynamic,
+    List<Type> Tuple,
+    // `T[N]`
+    (heap<Type>, uint64) Array,
+    // `int[size]`: an array whose length is a constant.
+    (heap<Type>, String) ArrayNamed,
+    // `T[]`
+    heap<Type> Slice,
+    // The lifetime, if one is written, and what is referred to.
+    (String?, heap<Type>) Ref,
+    (String?, heap<Type>) Borrow,
+    // A function value: `function<bool(ref int, ref int)>`.
+    FunctionType Function,
+    // A lifetime used as a generic argument: `a` in `Parser<a>`.
+    String Lifetime,
+}
+
+public type FunctionType {
+    public List<Taken> params;
+    public Mode ret_passing;
+    public heap<Type> ret;
+}
+
+// The passing mode and type of one parameter of a function type.
+public type Taken {
+    public Mode passing;
+    public Type ty;
+}
+
+// `std::io::File`, `Shape::Circle`, `List<int>`.
+public type TypePath {
+    public List<String> segments;
+    public List<Type> generics;
+}
+
+extend Mode with Deepcopy auto;
+extend Type with Deepcopy auto;
+extend TypeKind with Deepcopy auto;
+extend FunctionType with Deepcopy auto;
+extend Taken with Deepcopy auto;
+extend TypePath with Deepcopy auto;
+
+public type Block {
+    public List<Stmt> stmts;
+    public Span span;
+}
+
+public enum Stmt {
+    VarDecl Let,
+    Expr Run,
+}
+
+public type VarDecl {
+    // `const`: the value is worked out when the program is compiled.
+    public bool constant;
+    public bool mutable;
+    public Storage storage;
+    public Type ty;
+    public String name;
+    public Expr? init;
+    public Span span;
+}
+
+public enum Storage {
+    // Unannotated: inline or on the stack.
+    Auto,
+    Stack,
+    Heap,
+}
+
+public type Expr {
+    public ExprKind kind;
+    public Span span;
+}
+
+public enum ExprKind {
+    uint64 Int,
+    float Float,
+    String Str,
+    char Char,
+    bool Bool,
+    // `none`: the empty value of a `T?`.
+    None,
+    List<PathSegment> Path,
+    SelfValue,
+    (Type, List<Expr>) New,
+    // `Memory { data = data; size = size; }`: builds a value field by field.
+    (Type, List<FieldInit>) Init,
+    (heap<Expr>, List<Expr>) Call,
+    (heap<Expr>, String, List<Expr>) MethodCall,
+    (heap<Expr>, String) Field,
+    (heap<Expr>, uint64) TupleField,
+    (heap<Expr>, heap<Expr>) Index,
+    // Postfix `?`.
+    heap<Expr> Try,
+    (heap<Expr>, Type) Cast,
+    // `ref x`, `borrow x`, `move x`, `copy x`, `deep x`.
+    (Mode, heap<Expr>) Passed,
+    // `heap value`: moves the value into its own heap allocation, giving a `heap<T>`.
+    // A closure directly below it keeps what it captures in that allocation.
+    heap<Expr> Heap,
+    (UnOp, heap<Expr>) Unary,
+    (BinOp, heap<Expr>, heap<Expr>) Binary,
+    // No operator for plain `=`, and the operator for `+=` and friends.
+    (BinOp?, heap<Expr>, heap<Expr>) Assign,
+    (heap<Expr>, heap<Expr>) Range,
+    List<Expr> Tuple,
+    List<Expr> Array,
+    // `[value; count]`: an array with `count` places that all hold `value`.
+    (heap<Expr>, heap<Expr>) Repeat,
+    Block Nested,
+    Block Unsafe,
+    // `mode borrow (a, b) { ... }`: gives the listed variables (all variables when
+    // there is no list) this mode wherever they appear in the block without one.
+    (Mode, List<String>?, Block) ModeBlock,
+    // What follows `else` is a block or another `if`.
+    (heap<Expr>, Block, heap<Expr>?) If,
+    (heap<Expr>, Block) While,
+    // `for (int index in 0..n) { ... }`.
+    ForLoop For,
+    (heap<Expr>, List<Arm>) Switch,
+    heap<Expr>? Return,
+    Break,
+    Continue,
+    // `function int(copy int x) with (copy n, borrow total) { ... }`
+    heap<Closure> Closure,
+    // `for field in self { ... }` in an `auto` method: the body, once for every
+    // field of the type the method is written for.
+    (String, Block) FieldLoop,
+    // `format "sum: {a + b}"`: a new `String` made of the text and the values.
+    List<FormatPart> Format,
+}
+
+public type ForLoop {
+    public bool mutable;
+    public Type ty;
+    public String name;
+    public heap<Expr> iter;
+    public Block body;
+}
+
+// A part of a `format` text: text as it is, or a value to be written out.
+public enum FormatPart {
+    String Text,
+    Expr Value,
+}
+
+// A function written where it is used. It sees the variables around it only through
+// the list after `with`, which says how each one is captured.
+public type Closure {
+    public RetSpec ret;
+    public List<Param> params;
+    // Each one is `copy name`, `ref name`, `borrow name` or, in a closure made with
+    // `heap`, `move name`; the name may be `self`.
+    public List<Expr> captures;
+    public Block body;
+}
+
+public type FieldInit {
+    public String name;
+    public Expr value;
+    public Span span;
+}
+
+// One part of a path in an expression: `List<int>` in `List<int>::new`.
+public type PathSegment {
+    public String name;
+    public List<Type> generics;
+}
+
+public enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+    Deref,
+}
+
+public enum BinOp {
+    Or, And, Eq, Ne, Lt, Gt, Le, Ge, BitOr, BitXor, BitAnd, Shl, Shr, Add, Sub, Mul, Div, Rem,
+}
+
+public type Arm {
+    public Pattern pattern;
+    public Expr body;
+    public Span span;
+}
+
+public type Pattern {
+    public PatternKind kind;
+    public Span span;
+}
+
+public enum PatternKind {
+    // `default => ...` matches everything not listed.
+    Default,
+    Expr Literal,
+    // A name for whatever is there: `r` in `Shape::Circle r`. `_` names nothing.
+    String Binding,
+    // `Shape::Circle r`, `Shape::Ellipse (rx, ry)`, `Shape::Empty`. Each part is a
+    // pattern itself. No parts at all ignores what the variant carries.
+    (TypePath, List<Pattern>) Variant,
+    // `some value`, `none`, `ok value`, `error why`: the cases of a `T?` or `T!`.
+    (Outcome, heap<Pattern>?) Case,
+}
+
+public enum Outcome {
+    Some,
+    None,
+    Ok,
+    Error,
+}

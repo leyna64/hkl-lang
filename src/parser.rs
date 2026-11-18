@@ -301,12 +301,12 @@ impl Parser {
         loop {
             // `import a::b::{x, Y};` takes only the listed names.
             if !path.is_empty() && self.eat(Tok::LBrace) {
-                let listed = self.comma_list(Tok::RBrace, |p| match p.bump().tok {
-                    Tok::Ident(name) | Tok::TypeIdent(name) => Ok(name),
-                    _ => {
-                        p.pos -= 1;
-                        p.expected("a name to import")
+                let listed = self.comma_list(Tok::RBrace, |p| match p.peek().clone() {
+                    Tok::Ident(name) | Tok::TypeIdent(name) => {
+                        p.bump();
+                        Ok(name)
                     }
+                    _ => p.expected("a name to import"),
                 })?;
                 if listed.is_empty() {
                     return self.err("list at least one name, or leave out `::{}` to import everything");
@@ -314,12 +314,12 @@ impl Parser {
                 names = Some(listed);
                 break;
             }
-            match self.bump().tok {
-                Tok::Ident(name) | Tok::TypeIdent(name) => path.push(name),
-                _ => {
-                    self.pos -= 1;
-                    return self.expected("a module name");
+            match self.peek().clone() {
+                Tok::Ident(name) | Tok::TypeIdent(name) => {
+                    self.bump();
+                    path.push(name);
                 }
+                _ => return self.expected("a module name"),
             }
             if !self.eat(Tok::ColonColon) {
                 break;
@@ -337,9 +337,13 @@ impl Parser {
         }
         self.comma_list(Tok::Gt, |p| {
             let span = p.span();
-            match p.bump().tok {
-                Tok::Ident(name) => Ok(GenericParam { name, kind: GenericParamKind::Lifetime, span }),
+            match p.peek().clone() {
+                Tok::Ident(name) => {
+                    p.bump();
+                    Ok(GenericParam { name, kind: GenericParamKind::Lifetime, span })
+                }
                 Tok::TypeIdent(name) => {
+                    p.bump();
                     let mut bounds = Vec::new();
                     if p.eat(Tok::Colon) {
                         loop {
@@ -351,10 +355,7 @@ impl Parser {
                     }
                     Ok(GenericParam { name, kind: GenericParamKind::Type { bounds }, span: span.to(p.prev_span()) })
                 }
-                _ => {
-                    p.pos -= 1;
-                    p.expected("a type parameter (uppercase) or a lifetime (lowercase)")
-                }
+                _ => p.expected("a type parameter (uppercase) or a lifetime (lowercase)"),
             }
         })
     }

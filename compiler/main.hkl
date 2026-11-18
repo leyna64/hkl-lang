@@ -1,49 +1,21 @@
-// The hkl compiler, written in hkl. So far it has the lexer:
+// The hkl compiler, written in hkl. So far it has the lexer and the parser:
 //
 //   hklc2 tokens <file.hkl>    print the tokens of a file
+//   hklc2 tree <file.hkl>      print the syntax tree of a file
 //
-// What it prints is the same, line for line, as `hklc tokens` of the compiler written
-// in Rust, which is how the two are kept in step.
+// What it prints is the same, line for line, as `hklc tokens` and `hklc tree` of the
+// compiler written in Rust, which is how the two are kept in step.
 
 import std::fs;
 import std::io;
 import std::list;
 import std::string;
+import ast;
+import hex;
 import lexer;
+import parser;
 import token;
-
-// One hex digit.
-void push_hex_digit(borrow String out, copy uint64 digit) {
-    if digit < 10 {
-        (borrow out).push_byte((48 + digit) as uint8);
-    } else {
-        (borrow out).push_byte((87 + digit) as uint8);
-    }
-}
-
-// The bytes of a text as hex digits, or `-` for an empty text.
-void push_hex_bytes(borrow String out, ref str text) {
-    if (ref text).len() == 0 {
-        (borrow out).push_str("-");
-        return;
-    }
-    for (int i in 0..(ref text).len()) {
-        uint64 b = (ref text).byte(copy i) as uint64;
-        push_hex_digit(borrow out, b / 16);
-        push_hex_digit(borrow out, b % 16);
-    }
-}
-
-// The 64 bits a number with a fraction is stored in.
-uint64 float_bits(copy float value) {
-    ptr<uint8> room = hkl_mem_alloc(8);
-    unsafe {
-        (room as ptr<float>)[0] = copy value;
-    }
-    uint64 bits = unsafe { (room as ptr<uint64>)[0]; };
-    hkl_mem_free(copy room);
-    return bits;
-}
+import tree;
 
 // Writes one line per token: where it is, what kind it is, and its text or value.
 void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out) {
@@ -78,10 +50,7 @@ void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out
             }
             Tok::Float value => {
                 (borrow out).push_str("float ");
-                uint64 bits = float_bits(copy value);
-                for (int k in 0..16) {
-                    push_hex_digit(borrow out, (bits >> (60 - (k as uint64) * 4)) & 15);
-                }
+                push_float_bits(borrow out, copy value);
             }
             Tok::Str value => {
                 (borrow out).push_str("str ");
@@ -128,12 +97,19 @@ void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out
 }
 
 int! main(copy str[] args) {
-    if (ref args).len() != 3 || args[1] != "tokens" {
+    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree") {
         eprintln("usage: hklc2 tokens <file.hkl>");
+        eprintln("       hklc2 tree <file.hkl>");
         return 2;
     }
     String source = read_file(ref args[2])?;
     mut String out = new String("");
+    if args[1] == "tree" {
+        Parsed parsed = parse(ref source);
+        tree(ref parsed.module, ref parsed.diags, borrow out);
+        print(ref out);
+        return 0;
+    }
     switch by lex(ref source) {
         ok tokens => {
             dump(ref tokens, ref source, "", borrow out);

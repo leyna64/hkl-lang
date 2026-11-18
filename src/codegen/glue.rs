@@ -228,11 +228,15 @@ impl<'a> Gen<'a> {
         name
     }
 
-    /// The function that deep-copies a `type` or `enum` instance. It takes a pointer
-    /// to the value and returns the copy.
+    /// The function that deep-copies a value: a `type` or `enum` instance, or something
+    /// that holds one, like a `heap<T>` or a `T?`. It takes a pointer to the value and
+    /// returns the copy.
     pub(super) fn deep_fn(&mut self, ty: &Ty, span: Span) -> String {
-        if let Some(instance) = self.find_method(ty, "deepcopy", &HashMap::new(), span) {
-            return instance.c;
+        // Only a `type` or `enum` has a `deepcopy` of its own; a `heap<T>` is copied here.
+        if matches!(ty, Ty::Named(..)) {
+            if let Some(instance) = self.find_method(ty, "deepcopy", &HashMap::new(), span) {
+                return instance.c;
+            }
         }
         let name = format!("hkl_deep_{}", self.mangle(ty));
         if !self.emitted.insert(name.clone()) {
@@ -246,17 +250,70 @@ impl<'a> Gen<'a> {
         let result = self.alloca(&ll);
         let plain = self.load(&ll, v);
         self.store(&ll, &plain, &result);
-        let copy_part = |g: &mut Self, part: &Ty, from: &str, to: &str| match part {
-            Ty::Named(..) => {
+        let copy_part = |g: &mut Self, part: &Ty, from: &str, to: &str| {
+            if matches!(part, Ty::Named(..)) || g.droppable(part) {
                 let f = g.deep_fn(part, span);
                 let part_ll = g.ll(part, span);
                 let copied = g.call(&part_ll, &format!("@{f}"), &[(p.to_string(), from.to_string())]);
                 g.store(&part_ll, &copied, to);
             }
-            other if g.droppable(other) => g.unsupported(&format!("deep-copying a `{other}`"), span),
-            _ => {}
         };
-        if let Some(fields) = self.fields_of(ty) {
+        if let Ty::Failable(inner) = ty {
+            let (has, _) = self.part_ptr(ty, v, 0, span);
+            let has = self.load("i1", &has);
+            self.when(&has, |g| {
+                let (from, _) = g.part_ptr(ty, v, 1, span);
+                let (to, _) = g.part_ptr(ty, &result, 1, span);
+                copy_part(g, inner, &from, &to);
+            });
+        } else if let Ty::Errorable(value, error) = ty {
+            let (ok, _) = self.part_ptr(ty, v, 0, span);
+            let ok = self.load("i1", &ok);
+            if self.droppable(value) {
+                self.when(&ok, |g| {
+                    let (from, _) = g.part_ptr(ty, v, 1, span);
+                    let (to, _) = g.part_ptr(ty, &result, 1, span);
+                    copy_part(g, value, &from, &to);
+                });
+            }
+            if self.droppable(error) {
+                let failed = self.def(format!("xor i1 {ok}, true"));
+                self.when(&failed, |g| {
+                    let (from, _) = g.part_ptr(ty, v, Self::error_index(value), span);
+                    let (to, _) = g.part_ptr(ty, &result, Self::error_index(value), span);
+                    copy_part(g, error, &from, &to);
+                });
+            }
+        } else if let Ty::Heap(inner) = ty {
+            if self.object_of(ty).is_some() || matches!(**inner, Ty::Function(..)) {
+                self.unsupported(&format!("deep-copying a `{ty}`"), span);
+            } else {
+                // A new allocation that holds a deep copy of what the old one holds.
+                let held = self.load(p, v);
+                let inner_ll = self.ll(inner, span);
+                let size = self.size_of(&inner_ll);
+                let room = self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)]);
+                let plain = self.load(&inner_ll, &held);
+                self.store(&inner_ll, &plain, &room);
+                copy_part(self, inner, &held, &room);
+                self.store(p, &room, &result);
+            }
+        } else if let Ty::Tuple(parts) = ty {
+            for (i, part) in parts.iter().enumerate() {
+                let (from, _) = self.part_ptr(ty, v, i, span);
+                let (to, _) = self.part_ptr(ty, &result, i, span);
+                copy_part(self, part, &from, &to);
+            }
+        } else if let Ty::Array(inner, len) = ty {
+            let inner_ll = self.ll(inner, span);
+            self.count_up(&len.to_string(), |g, i| {
+                let from = g.element(&inner_ll, v, i);
+                let to = g.element(&inner_ll, &result, i);
+                copy_part(g, inner, &from, &to);
+            });
+        } else if !matches!(ty, Ty::Named(..)) {
+            self.unsupported(&format!("deep-copying a `{ty}`"), span);
+        } else if let Some(fields) = self.fields_of(ty) {
             for (i, (_, field_ty)) in fields.iter().enumerate() {
                 if matches!(field_ty, Ty::Named(..)) || self.droppable(field_ty) {
                     let (from, _) = self.part_ptr(ty, v, i, span);

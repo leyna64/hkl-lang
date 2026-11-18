@@ -138,3 +138,130 @@ public Prim? prim_from_word(ref str word) {
     }
     return none;
 }
+
+// How a reserved word is written.
+public str kw_word(copy Kw kw) {
+    return switch by kw {
+        Kw::Type => "type",
+        Kw::Enum => "enum",
+        Kw::Interface => "interface",
+        Kw::Extend => "extend",
+        Kw::With => "with",
+        Kw::Auto => "auto",
+        Kw::Mut => "mut",
+        Kw::Const => "const",
+        Kw::Format => "format",
+        Kw::Mode => "mode",
+        Kw::New => "new",
+        Kw::Return => "return",
+        Kw::Switch => "switch",
+        Kw::By => "by",
+        Kw::Default => "default",
+        Kw::If => "if",
+        Kw::Else => "else",
+        Kw::While => "while",
+        Kw::For => "for",
+        Kw::In => "in",
+        Kw::Break => "break",
+        Kw::Continue => "continue",
+        Kw::Copy => "copy",
+        Kw::Deep => "deep",
+        Kw::Ref => "ref",
+        Kw::Borrow => "borrow",
+        Kw::Move => "move",
+        Kw::Dynamic => "dynamic",
+        Kw::Function => "function",
+        Kw::Failable => "failable",
+        Kw::Errorable => "errorable",
+        Kw::Heap => "heap",
+        Kw::Stack => "stack",
+        Kw::Ptr => "ptr",
+        Kw::Import => "import",
+        Kw::Public => "public",
+        Kw::Unsafe => "unsafe",
+        Kw::Extern => "extern",
+        Kw::As => "as",
+        Kw::True => "true",
+        Kw::False => "false",
+        Kw::NoneValue => "none",
+        Kw::SelfValue => "self",
+    };
+}
+
+// How a built-in type is written.
+public str prim_word(copy Prim prim) {
+    return switch by prim {
+        Prim::Int => "int",
+        Prim::Int8 => "int8",
+        Prim::Int16 => "int16",
+        Prim::Int32 => "int32",
+        Prim::Int64 => "int64",
+        Prim::Uint8 => "uint8",
+        Prim::Uint16 => "uint16",
+        Prim::Uint32 => "uint32",
+        Prim::Uint64 => "uint64",
+        Prim::Float => "float",
+        Prim::Float16 => "float16",
+        Prim::Float32 => "float32",
+        Prim::Float64 => "float64",
+        Prim::Float128 => "float128",
+        Prim::Float256 => "float256",
+        Prim::Bool => "bool",
+        Prim::Char => "char",
+        Prim::Void => "void",
+        Prim::Str => "str",
+    };
+}
+
+// How a sign is written.
+public str punct_text(copy Punct sign) {
+    return switch by sign {
+        Punct::LParen => "(",
+        Punct::RParen => ")",
+        Punct::LBrace => "{",
+        Punct::RBrace => "}",
+        Punct::LBracket => "[",
+        Punct::RBracket => "]",
+        Punct::Comma => ",",
+        Punct::Semi => ";",
+        Punct::Dot => ".",
+        Punct::DotDot => "..",
+        Punct::Colon => ":",
+        Punct::ColonColon => "::",
+        Punct::FatArrow => "=>",
+        Punct::Eq => "=",
+        Punct::EqEq => "==",
+        Punct::Ne => "!=",
+        Punct::Lt => "<",
+        Punct::Gt => ">",
+        Punct::Le => "<=",
+        Punct::Ge => ">=",
+        Punct::Plus => "+",
+        Punct::Minus => "-",
+        Punct::Star => "*",
+        Punct::Slash => "/",
+        Punct::Percent => "%",
+        Punct::Bang => "!",
+        Punct::Question => "?",
+        Punct::AndAnd => "&&",
+        Punct::OrOr => "||",
+        Punct::Amp => "&",
+        Punct::Pipe => "|",
+        Punct::Caret => "^",
+        Punct::Tilde => "~",
+        Punct::Shl => "<<",
+        Punct::PlusEq => "+=",
+        Punct::MinusEq => "-=",
+        Punct::StarEq => "*=",
+        Punct::SlashEq => "/=",
+        Punct::PercentEq => "%=",
+    };
+}
+
+extend Span with Deepcopy auto;
+extend Kw with Deepcopy auto;
+extend Prim with Deepcopy auto;
+extend Punct with Deepcopy auto;
+extend FormatPiece with Deepcopy auto;
+extend Tok with Deepcopy auto;
+extend Token with Deepcopy auto;

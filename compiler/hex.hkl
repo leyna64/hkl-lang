@@ -1,0 +1,38 @@
+// Values written as hex digits, for the fixed forms the compiler prints.
+
+import std::string;
+
+// One hex digit.
+public void push_hex_digit(borrow String out, copy uint64 digit) {
+    if digit < 10 {
+        (borrow out).push_byte(('0' + digit) as uint8);
+    } else {
+        (borrow out).push_byte(('a' + digit - 10) as uint8);
+    }
+}
+
+// The bytes of a text as hex digits, or `-` for an empty text.
+public void push_hex_bytes(borrow String out, ref str text) {
+    if (ref text).len() == 0 {
+        (borrow out).push_str("-");
+        return;
+    }
+    for (int i in 0..(ref text).len()) {
+        uint64 b = (ref text).byte(copy i) as uint64;
+        push_hex_digit(borrow out, b / 16);
+        push_hex_digit(borrow out, b % 16);
+    }
+}
+
+// The 64 bits a number with a fraction is stored in, as 16 hex digits.
+public void push_float_bits(borrow String out, copy float value) {
+    ptr<uint8> room = hkl_mem_alloc(8);
+    unsafe {
+        (room as ptr<float>)[0] = copy value;
+    }
+    uint64 bits = unsafe { (room as ptr<uint64>)[0]; };
+    hkl_mem_free(copy room);
+    for (int k in 0..16) {
+        push_hex_digit(borrow out, (bits >> (60 - (k as uint64) * 4)) & 15);
+    }
+}

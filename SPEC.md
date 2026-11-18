@@ -492,6 +492,8 @@ extend Vec2 {
 - Generics are monomorphised and bounded by interfaces: `T max<T: Ordered>(copy T a, copy T b)`.
 - Built-in interfaces: `Drop` (destructor), `Deepcopy` (enables `deep`), `From<E>` (error conversion).
 - `extend Player with Deepcopy auto;` asks the compiler to generate the implementation.
+  A deep copy reaches through what a value holds: a `heap<T>` gets an allocation of its
+  own, and a `T?`, `T!E`, tuple or array has its parts copied.
   It requires every field to implement `Deepcopy`. Write the body by hand for special cases.
 - `auto` works with every built-in interface. User interfaces can support it too, by
   defining how their automatic implementation is generated (syntax still to be designed).
@@ -996,9 +998,11 @@ The built-in declarations and the standard library are described under "Modules 
 3. Rewrite the compiler in hkl. Started: the compiler written in hkl is the package in
    `compiler/`. It is ported stage by stage from the Rust source. Every stage that
    exists in both prints its result in a fixed form (`hklc tokens file.hkl` for the
-   lexer), and a test runs both compilers on every hkl file in the repository and on
-   a list of hard cases, and compares what they print line for line. Done so far: the
-   lexer. Next: the syntax tree and the parser.
+   lexer, `hklc tree file.hkl` for the parser), and a test runs both compilers on
+   every hkl file in the repository, on a list of hard cases, and on broken and
+   damaged programs, and compares what they print line for line. Done so far: the
+   lexer, the syntax tree and the parser. Next: putting the files of a program
+   together, and name resolution.
 
 ## Open questions
 
