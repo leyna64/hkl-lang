@@ -1,17 +1,30 @@
 // `std::time`: the clock.
 
 extern "C" {
-    int hkl_now_ms();
-    int hkl_cpu_ms();
+    int32 time_now(copy ptr<uint8> spec, copy int32 base) as "timespec_get" windows "_timespec64_get";
+    int clock();
 }
 
 // Milliseconds since the start of 1970.
 public int now_ms() {
-    return unsafe { hkl_now_ms(); };
+    // The C library fills in 64 bits of seconds, then the nanoseconds.
+    ptr<uint8> spec = hkl_mem_alloc(16);
+    unsafe {
+        time_now(copy spec, 1);
+    }
+    int seconds = unsafe { (spec as ptr<int>)[0]; };
+    int32 nanos = unsafe { (spec as ptr<int32>)[2]; };
+    hkl_mem_free(copy spec);
+    return seconds * 1000 + (nanos as int) / 1000000;
 }
 
 // Milliseconds of processor time this program has used so far. The difference
 // between two calls says how long the work between them took.
 public int cpu_ms() {
-    return unsafe { hkl_cpu_ms(); };
+    int ticks = unsafe { clock(); };
+    // Windows counts in milliseconds, in 32 bits; the others in microseconds.
+    if on_windows() {
+        return (ticks as int32) as int;
+    }
+    return ticks / 1000;
 }

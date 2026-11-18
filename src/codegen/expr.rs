@@ -451,7 +451,7 @@ impl<'a> Gen<'a> {
         let ll = self.ll(held, span);
         let p = self.p();
         let size = self.size_of(&ll);
-        let room = self.call(p, "@hkl_alloc", &[("i64".to_string(), size)]);
+        let room = self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)]);
         self.store(&ll, &op, &room);
         let slot = self.temp(&room, &ty, span);
         self.own(&slot, &ty);
@@ -547,7 +547,7 @@ impl<'a> Gen<'a> {
             }
         };
         let i64s = |op: &str| ("i64".to_string(), op.to_string());
-        self.call("void", "@hkl_range", &[i64s(&lo), i64s(&hi), i64s(&len)]);
+        self.call("void", "@hkl_f_hkl_range", &[i64s(&lo), i64s(&hi), i64s(&len)]);
         let element_ll = self.ll(&element, span);
         let first = self.element(&element_ll, &base, &lo);
         let count = self.def(format!("sub i64 {hi}, {lo}"));
@@ -609,7 +609,7 @@ impl<'a> Gen<'a> {
                 let i = number(self, &index_val);
                 let (start, len) = (self.part(&r, 0, span), self.part(&r, 1, span));
                 let (start, len) = (self.operand(&start, span), self.operand(&len, span));
-                let checked = self.call("i64", "@hkl_index", &[i64s(&i), i64s(&len)]);
+                let checked = self.call("i64", "@hkl_f_hkl_index", &[i64s(&i), i64s(&len)]);
                 match ty {
                     Ty::Slice(inner) => {
                         let ll = self.ll(&inner, span);
@@ -624,7 +624,7 @@ impl<'a> Gen<'a> {
             Ty::Array(inner, len) => {
                 let r = self.settled(recv_val, span);
                 let i = number(self, &index_val);
-                let checked = self.call("i64", "@hkl_index", &[i64s(&i), i64s(&len.to_string())]);
+                let checked = self.call("i64", "@hkl_f_hkl_index", &[i64s(&i), i64s(&len.to_string())]);
                 let ll = self.ll(&inner, span);
                 place(self.element(&ll, &r.op, &checked), *inner)
             }
@@ -958,7 +958,7 @@ impl<'a> Gen<'a> {
 
     /// Calls a C function. Numbers and pointers go as they are; anything else is
     /// handed over through a pointer, and comes back through one passed first.
-    fn extern_call(&mut self, name: &str, params: &[Ty], ret: Ty, ops: Vec<String>, want: bool, span: Span) -> Val {
+    fn extern_call(&mut self, name: &str, params: &[Ty], ret: Ty, ops: Vec<String>, more: Option<Vec<(String, String)>>, want: bool, span: Span) -> Val {
         self.flush_consumes();
         let (ret_ll, list, through) = self.extern_types(params, &ret, span);
         let p = self.p();
@@ -977,6 +977,19 @@ impl<'a> Gen<'a> {
             typed.insert(0, (p.to_string(), out.clone()));
             self.call("void", &format!("@{name}"), &typed);
             self.load(&ll, &out)
+        } else if let Some(more) = more {
+            // A function like `printf`: the call says what the declared parameters are.
+            let mut declared = list.clone();
+            declared.push("...".to_string());
+            typed.extend(more);
+            let args: Vec<String> = typed.iter().map(|(ll, op)| format!("{ll} {op}")).collect();
+            let call = format!("call {ret_ll} ({}) @{name}({})", declared.join(", "), args.join(", "));
+            if ret_ll == "void" {
+                self.ins(call);
+                String::new()
+            } else {
+                self.def(call)
+            }
         } else {
             self.call(&ret_ll, &format!("@{name}"), &typed)
         };
@@ -1003,6 +1016,41 @@ impl<'a> Gen<'a> {
                     return immediate(self.size_of(&ll), Ty::Prim(PrimTy::Int64));
                 }
             }
+            // The few functions of the built-in file that only the compiler can write.
+            if !is_extern && self.local(first).is_none() {
+                let int = Ty::Prim(PrimTy::Int64);
+                let text = Ty::Prim(PrimTy::Str);
+                match (first, args.len()) {
+                    ("str_start" | "str_length", 1) => {
+                        let (expected, _) = self.signature(decl, None, &map);
+                        let ops = self.args(args, &expected);
+                        self.flush_consumes();
+                        let index = if first == "str_start" { 0 } else { 1 };
+                        let (at, part) = self.part_ptr(&text, &ops[0], index, span);
+                        let ll = self.ll(&part, span);
+                        return immediate(self.load(&ll, &at), part);
+                    }
+                    ("str_from", 2) => {
+                        let (expected, _) = self.signature(decl, None, &map);
+                        let ops = self.args(args, &expected);
+                        self.flush_consumes();
+                        let ll = self.ll(&text, span);
+                        let p = self.p();
+                        let view = self.build(&ll, &[(p.to_string(), ops[0].clone()), ("i64".to_string(), ops[1].clone())]);
+                        return immediate(view, text);
+                    }
+                    ("wrapping_add" | "wrapping_sub" | "wrapping_mul", 2) => {
+                        let (expected, ret) = self.signature(decl, None, &map);
+                        let ops = self.args(args, &expected);
+                        self.flush_consumes();
+                        let how = &first["wrapping_".len()..];
+                        return immediate(self.def(format!("{how} i64 {}, {}", ops[0], ops[1])), ret);
+                    }
+                    ("on_windows", 0) => return immediate(cfg!(windows).to_string(), Ty::Prim(PrimTy::Bool)),
+                    _ => {}
+                }
+                let _ = int;
+            }
             // `slice_of::<T>(data, len)` is a view of `len` elements starting at `data`.
             if first == "slice_of" && args.len() == 2 {
                 if let Some(element) = map.get("T").cloned() {
@@ -1026,7 +1074,25 @@ impl<'a> Gen<'a> {
                     }
                 }
                 let name = decl.c_name.clone().unwrap_or_else(|| first.to_string());
-                return self.extern_call(&name, &expected, ret, ops, want, span);
+                // What goes after the declared parameters is widened the way C does it.
+                let more = if decl.variadic {
+                    let mut more = Vec::new();
+                    for arg in args.iter().skip(expected.len()) {
+                        let value = self.value(arg);
+                        let op = self.operand(&value, arg.span);
+                        let wide = match num(&value.ty) {
+                            Some(Num::Float { .. }) => Ty::Prim(PrimTy::Float64),
+                            Some(Num::Int { bits, signed }) if bits < 32 => Ty::Prim(if signed { PrimTy::Int32 } else { PrimTy::Uint32 }),
+                            _ => value.ty.clone(),
+                        };
+                        let op = self.convert(op, &value.ty, &wide);
+                        more.push((self.ll(&wide, arg.span), op));
+                    }
+                    Some(more)
+                } else {
+                    None
+                };
+                return self.extern_call(&name, &expected, ret, ops, more, want, span);
             }
             let c = format!("hkl_f_{first}{}", self.suffix(&type_param_names(&decl.generics), &map, span));
             if Self::has_dynamic(decl) {

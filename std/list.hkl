@@ -1,11 +1,5 @@
 // `std::list`: a growable list.
 
-extern "C" {
-    ptr<uint8> hkl_mem_alloc(copy int size);
-    ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size);
-    void hkl_mem_free(copy ptr<uint8> data);
-}
-
 // A growable list. Its elements live in one block of memory that the list owns.
 public type List<T> {
     ptr<T> data;

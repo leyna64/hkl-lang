@@ -484,6 +484,8 @@ struct Sig {
     params: Vec<Ty>,
     ret: Ty,
     is_extern: bool,
+    /// A C function that takes more arguments after the declared ones.
+    variadic: bool,
     /// Identifies the declaration.
     id: usize,
     /// The interfaces each generic parameter must implement.
@@ -700,7 +702,7 @@ impl<'a> Checker<'a> {
             bounds.extend(owner.bounds.clone());
         }
         let id = info.decl as *const FnDecl as usize;
-        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, id, bounds }
+        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, variadic: info.decl.variadic, id, bounds }
     }
 
     // ----- collecting declarations -----
@@ -1457,13 +1459,20 @@ impl<'a> Checker<'a> {
         if sig.is_extern && self.unsafe_depth == 0 {
             self.err(format!("{what} is declared `extern`: calling it needs an `unsafe` block"), span);
         }
-        if args.len() != sig.params.len() {
+        if args.len() != sig.params.len() && !(sig.variadic && args.len() > sig.params.len()) {
             let n = sig.params.len();
             let plural = if n == 1 { "" } else { "s" };
             self.err(format!("{what} takes {n} argument{plural}, but {} were given", args.len()), span);
         }
         for (i, arg) in args.iter().enumerate() {
             let actual = self.infer(arg);
+            // What a C function takes after its declared parameters: numbers and pointers.
+            if sig.variadic && i >= sig.params.len() {
+                let value = strip(&actual);
+                if !is_number(value) && !matches!(value, Ty::Ptr(_) | Ty::Prim(PrimTy::Bool | PrimTy::Char) | Ty::Unknown) {
+                    self.err(format!("only numbers and `ptr` values can be passed here, not a `{value}`"), arg.span);
+                }
+            }
             if let Some(param) = sig.params.get(i) {
                 bind(param, &actual, &mut map);
                 let expected = subst(param, &map);
@@ -2360,6 +2369,7 @@ impl<'a> Checker<'a> {
                 params: Vec::new(),
                 ret: Ty::Prim(PrimTy::Int64),
                 is_extern: false,
+                variadic: false,
                 id: 0,
                 bounds: HashMap::new(),
             };

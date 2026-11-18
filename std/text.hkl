@@ -3,13 +3,6 @@
 import std::list;
 import std::string;
 
-extern "C" {
-    ptr<uint8> hkl_mem_alloc(copy int size);
-    void hkl_mem_free(copy ptr<uint8> data);
-    str hkl_str_from(copy ptr<uint8> data, copy int len);
-    int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size);
-}
-
 // ----- single bytes -----
 
 public bool is_digit(copy uint8 byte) {

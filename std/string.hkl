@@ -2,13 +2,6 @@
 
 import std::list;
 
-extern "C" {
-    str hkl_str_from(copy ptr<uint8> data, copy int len);
-    ptr<uint8> hkl_mem_alloc(copy int size);
-    void hkl_mem_free(copy ptr<uint8> data);
-    int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size);
-}
-
 // Owned UTF-8 text.
 public type String {
     List<uint8> bytes;
@@ -69,7 +62,7 @@ extend String {
     public str as_str(ref self) {
         ptr<uint8> data = (ref self.bytes).as_ptr();
         int len = (ref self.bytes).len();
-        return unsafe { hkl_str_from(copy data, copy len); };
+        return unsafe { str_from(copy data, copy len); };
     }
 
     public bool equals(ref self, ref str other) {
@@ -134,7 +127,7 @@ extend String {
     public void push_float(borrow self, copy float value) {
         ptr<uint8> buffer = unsafe { hkl_mem_alloc(64); };
         int length = unsafe { hkl_float_text(copy value, copy buffer, 64); };
-        (borrow self).push_str(unsafe { hkl_str_from(copy buffer, copy length); });
+        (borrow self).push_str(unsafe { str_from(copy buffer, copy length); });
         unsafe {
             hkl_mem_free(copy buffer);
         }

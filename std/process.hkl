@@ -1,19 +1,20 @@
 // `std::process`: ending the program and starting others.
 
 extern "C" {
-    void hkl_exit(copy int code);
-    int hkl_system(ref str command);
+    int32 system(copy ptr<uint8> command);
+    int32 fflush(copy ptr<uint8> stream);
 }
 
 // Ends the program at once with this exit code. Nothing after the call runs, and
 // values that are still alive are not released.
 public void exit(copy int code) {
-    unsafe {
-        hkl_exit(copy code);
-    }
+    hkl_exit(copy code);
 }
 
 // Runs a command the way a shell would, waits for it, and gives its exit code.
 public int run(ref str command) {
-    return unsafe { hkl_system(ref command); };
+    ptr<uint8> line = hkl_c_string(ref command);
+    int32 result = unsafe { fflush(0 as ptr<uint8>); system(copy line); };
+    hkl_c_string_free(copy line);
+    return result as int;
 }

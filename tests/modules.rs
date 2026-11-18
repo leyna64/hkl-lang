@@ -196,7 +196,7 @@ fn the_standard_library_is_imported_by_name() {
 
 #[test]
 fn library_internals_are_out_of_reach() {
-    one_error("library_private", &[("main.hkl", "import std::io; int main() { unsafe { hkl_print_int(1); } return 0; }")], "`hkl_print_int` is private");
+    one_error("library_private", &[("main.hkl", "import std::io; int main() { unsafe { getchar(); } return 0; }")], "`getchar` is private");
     one_error(
         "library_field",
         &[("main.hkl", "import std::list; int main() { List<int> xs = new List<int>(); int n = copy xs.len; return 0; }")],
@@ -453,4 +453,60 @@ int plain(copy int n, copy ptr<int> data) { return n; }
         "function<int(copy int, copy ptr<int>)> f = plain; int r = unsafe { each_number(3, copy f, (ref data).as_ptr()); };",
         "only a function named right here can be handed to C",
     );
+}
+
+#[test]
+fn a_program_is_one_file_of_llvm_ir() {
+    // Nothing is compiled beside the generated code: the runtime is part of it.
+    let main = program("no_c", &[("main.hkl", "import std::io; int main() { println(\"hi\"); return 0; }")]);
+    let (map, result) = driver::check_files(&main);
+    let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
+    let ir = driver::emit(&checked).unwrap();
+    for defined in ["define internal i8* @hkl_f_hkl_alloc(", "define internal ptr @hkl_f_hkl_alloc("] {
+        if ir.contains(defined) {
+            // What it needs from the system are functions of the C library.
+            assert!(ir.contains("@malloc(") && ir.contains("@putchar("));
+            assert!(ir.lines().filter(|line| line.starts_with("declare ")).all(|line| !line.contains("@hkl_")), "a function is left to C");
+            return;
+        }
+    }
+    panic!("the runtime is not part of the program");
+}
+
+#[test]
+fn c_functions_with_more_arguments_and_other_names() {
+    let source = "import std::io; import std::string;
+extern \"C\" {
+    int32 snprintf(copy ptr<uint8> buffer, copy uint64 size, copy ptr<uint8> pattern, ...);
+    float root(copy float value) as \"sqrt\";
+    float power(copy float base, copy float exponent) as \"pow\" windows \"pow\" linux \"pow\" macos \"pow\";
+}
+int main() {
+    ptr<uint8> buffer = hkl_mem_alloc(64);
+    int8 small = -3;
+    float32 half = 0.5;
+    int32 count = unsafe { snprintf(copy buffer, 64, str_start(\"%d %g %g %s\"), copy small, copy half, root(power(2.0, 4.0)), str_start(\"end\")); };
+    println(str_from(copy buffer, count as int));
+    hkl_mem_free(copy buffer);
+    return 0;
+}
+";
+    let path = program("c_variadic", &[("main.hkl", source)]);
+    let Some((out, err, code)) = hklc_run(&path) else { return };
+    assert_eq!((out.as_str(), code), ("-3 0.5 4 end\n", 0), "{err}");
+
+    let fails = |name: &str, source: &str, text: &str| {
+        let path = program(name, &[("main.hkl", source)]);
+        let (map, result) = driver::check_files(&path);
+        let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
+        assert!(rendered.iter().any(|r| r.contains(text)), "expected {text:?} in {rendered:#?}");
+    };
+    fails(
+        "c_variadic_text",
+        "extern \"C\" { int32 printf(copy ptr<uint8> pattern, ...); } int main() { unsafe { printf(str_start(\"%s\"), \"text\"); } return 0; }",
+        "only numbers and `ptr` values can be passed here, not a `str`",
+    );
+    fails("c_variadic_few", "extern \"C\" { int32 printf(copy ptr<uint8> pattern, ...); } int main() { unsafe { printf(); } return 0; }", "takes 1 argument, but 0 were given");
+    fails("c_name_system", "extern \"C\" { int32 f() as \"f\" amiga \"g\"; } int main() { return 0; }", "`amiga` is not a system this knows");
+    fails("c_dots_elsewhere", "int f(copy int a, ...) { return a; } int main() { return 0; }", "only a C function, declared in `extern`, takes more arguments");
 }

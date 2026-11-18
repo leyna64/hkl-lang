@@ -64,7 +64,7 @@ impl<'a> Gen<'a> {
         }
         if local.heap {
             let p = self.p();
-            self.call("void", "@hkl_dealloc", &[(p.to_string(), local.c.clone())]);
+            self.call("void", "@hkl_f_hkl_dealloc", &[(p.to_string(), local.c.clone())]);
         }
     }
 
@@ -263,7 +263,7 @@ impl<'a> Gen<'a> {
         let c = if heap {
             let size = self.size_of(&ll);
             let p = self.p();
-            self.call(p, "@hkl_alloc", &[("i64".to_string(), size)])
+            self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)])
         } else {
             self.alloca(&ll)
         };

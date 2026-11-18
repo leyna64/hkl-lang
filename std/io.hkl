@@ -4,66 +4,68 @@
 import std::string;
 
 extern "C" {
-    void hkl_print_str(ref str text);
-    void hkl_print_int(copy int value);
-    void hkl_print_float(copy float value);
-    void hkl_print_char(copy char value);
-    int hkl_line_read();
-    str hkl_line_text();
-    void hkl_print_err(ref str text);
+    int32 getchar();
 }
 
 // The next line of the input, without its line break. Gives `none` at the end.
 public String? read_line() {
-    int length = unsafe { hkl_line_read(); };
-    if length < 0 {
+    mut int32 byte = unsafe { getchar(); };
+    if byte < 0 {
         return none;
     }
-    return new String(unsafe { hkl_line_text(); });
+    mut String line = new String("");
+    // A line may end in "\r\n": a carriage return counts only if more follows.
+    mut bool held = false;
+    while byte >= 0 && byte != 10 {
+        if held {
+            (borrow line).push_byte(13);
+            held = false;
+        }
+        if byte == 13 {
+            held = true;
+        } else {
+            (borrow line).push_byte(byte as uint8);
+        }
+        byte = unsafe { getchar(); };
+    }
+    return line;
 }
 
 // Writes to the error output, which stays visible when the normal output is
 // sent to a file.
 public void eprint(ref str text) {
-    unsafe {
-        hkl_print_err(ref text);
-    }
+    hkl_err(str_start(ref text), (ref text).len());
 }
 
 public void eprintln(ref str text) {
-    unsafe {
-        hkl_print_err(ref text);
-        hkl_print_err("\n");
-    }
+    eprint(ref text);
+    eprint("\n");
 }
 
 public void print(ref str text) {
-    unsafe {
-        hkl_print_str(ref text);
-    }
+    hkl_out(str_start(ref text), (ref text).len());
 }
 
 public void println(ref str text) {
-    unsafe {
-        hkl_print_str(ref text);
-        hkl_print_char('\n');
-    }
+    print(ref text);
+    print("\n");
 }
 
 public void print_int(copy int value) {
-    unsafe {
-        hkl_print_int(copy value);
-    }
+    mut String digits = new String("");
+    (borrow digits).push_int(copy value);
+    print(ref digits);
 }
 
 public void print_float(copy float value) {
-    unsafe {
-        hkl_print_float(copy value);
-    }
+    mut String digits = new String("");
+    (borrow digits).push_float(copy value);
+    print(ref digits);
 }
 
+// Writes one character as UTF-8.
 public void print_char(copy char value) {
-    unsafe {
-        hkl_print_char(copy value);
-    }
+    mut String text = new String("");
+    (borrow text).push_char(copy value);
+    print(ref text);
 }

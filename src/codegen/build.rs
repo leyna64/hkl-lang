@@ -208,12 +208,13 @@ impl<'a> Gen<'a> {
                         _ => bytes.push_str(&format!("\\{byte:02X}")),
                     }
                 }
-                self.strings.push_str(&format!("@{name} = private unnamed_addr constant [{len} x i8] c\"{bytes}\"\n"));
+                // A zero byte follows the text, so that its start is also a text as C wants it.
+                self.strings.push_str(&format!("@{name} = private unnamed_addr constant [{} x i8] c\"{bytes}\\00\"\n", len + 1));
                 self.string_names.insert(text.to_string(), name.clone());
                 name
             }
         };
-        let pointer = self.global_pointer(&name, &format!("[{len} x i8]"));
+        let pointer = self.global_pointer(&name, &format!("[{} x i8]", len + 1));
         format!("{{ {p} {pointer}, i64 {len} }}", p = self.p())
     }
 
@@ -368,24 +369,10 @@ impl<'a> Gen<'a> {
 
     // ----- what every program starts with -----
 
-    /// The functions of the runtime that generated code calls, and arithmetic on whole
-    /// numbers. That stops the program when a result does not fit its type or a
+    /// Arithmetic on whole numbers. It stops the program when a result does not fit its type or a
     /// division is by zero; a release build leaves the checks out.
     pub(super) fn preamble(&self) -> String {
-        let p = self.p();
-        let mut out = format!(
-            "declare zeroext i1 @hkl_str_eq({p}, {p})\n\
-             declare {p} @hkl_alloc(i64)\n\
-             declare void @hkl_dealloc({p})\n\
-             declare void @hkl_main_failed(i64)\n\
-             declare void @hkl_set_args(i32, {p})\n\
-             declare i64 @hkl_arg_count()\n\
-             declare {p} @hkl_arg_list()\n\
-             declare i64 @hkl_index(i64, i64)\n\
-             declare void @hkl_range(i64, i64, i64)\n\
-             declare void @hkl_overflow()\n\
-             declare void @hkl_div_zero()\n\n"
-        );
+        let mut out = String::new();
         let release = self.options.release;
         for (name, bits, signed) in INTS {
             let t = format!("i{bits}");
@@ -399,7 +386,7 @@ impl<'a> Gen<'a> {
                 let sign = if signed { 's' } else { 'u' };
                 let pair = format!("{{ {t}, i1 }}");
                 out.push_str(&format!(
-                    "  %r = call {pair} @llvm.{sign}{op}.with.overflow.{t}({t} %a, {t} %b)\n  %o = extractvalue {pair} %r, 1\n  br i1 %o, label %bad, label %ok\nbad:\n  call void @hkl_overflow()\n  br label %ok\nok:\n  %v = extractvalue {pair} %r, 0\n  ret {t} %v\n}}\n\n"
+                    "  %r = call {pair} @llvm.{sign}{op}.with.overflow.{t}({t} %a, {t} %b)\n  %o = extractvalue {pair} %r, 1\n  br i1 %o, label %bad, label %ok\nbad:\n  call void @hkl_f_hkl_overflow()\n  br label %ok\nok:\n  %v = extractvalue {pair} %r, 0\n  ret {t} %v\n}}\n\n"
                 ));
             }
             for (op, plain) in [("div", "div"), ("rem", "rem")] {
@@ -410,7 +397,7 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 out.push_str(&format!(
-                    "  %z = icmp eq {t} %b, 0\n  br i1 %z, label %zero, label %some\nzero:\n  call void @hkl_div_zero()\n  br label %some\nsome:\n"
+                    "  %z = icmp eq {t} %b, 0\n  br i1 %z, label %zero, label %some\nzero:\n  call void @hkl_f_hkl_div_zero()\n  br label %some\nsome:\n"
                 ));
                 if signed {
                     // The smallest number divided by -1 does not fit; the remainder is 0.
@@ -434,13 +421,5 @@ impl<'a> Gen<'a> {
             }
         }
         out
-    }
-
-    /// The names the generated code itself declares. A program that declares one of
-    /// them again uses the same declaration.
-    pub(super) fn reserve_runtime(&mut self) {
-        for name in ["hkl_str_eq", "hkl_alloc", "hkl_dealloc", "hkl_main_failed", "hkl_set_args", "hkl_arg_count", "hkl_arg_list", "hkl_index", "hkl_range", "hkl_overflow", "hkl_div_zero"] {
-            self.emitted.insert(format!("extern {name}"));
-        }
     }
 }

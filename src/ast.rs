@@ -155,6 +155,8 @@ pub struct FnDecl {
     /// compiler: the name of the C function.
     pub c_name: Option<String>,
     pub span: Span,
+    /// For a C function: it takes more arguments after the declared ones, like `printf`.
+    pub variadic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

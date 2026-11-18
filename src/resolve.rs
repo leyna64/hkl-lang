@@ -1091,6 +1091,8 @@ impl<'a> Resolver<'a> {
             return match self.values.get(first).copied() {
                 Some(ValueDef::Fn(f)) => {
                     match call {
+                        // A C function like `printf` takes any number of further arguments.
+                        Some(given) if f.variadic && given >= f.params.len() => {}
                         Some(given) => self.arg_count(&format!("`{first}`"), f.params.len(), given, span),
                         // Named without a call, a function is a value that can be passed on.
                         None => {}

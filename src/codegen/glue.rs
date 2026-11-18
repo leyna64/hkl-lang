@@ -184,7 +184,7 @@ impl<'a> Gen<'a> {
             Ty::Heap(inner) => {
                 let held = self.load(p, v);
                 release(self, inner, &held);
-                self.call("void", "@hkl_dealloc", &[(p.to_string(), held)]);
+                self.call("void", "@hkl_f_hkl_dealloc", &[(p.to_string(), held)]);
             }
             Ty::Tuple(parts) => {
                 for (i, part) in parts.iter().enumerate() {
@@ -274,7 +274,7 @@ impl<'a> Gen<'a> {
         let p = self.p();
         let pair = [(p.to_string(), a.to_string()), (p.to_string(), b.to_string())];
         match ty {
-            Ty::Prim(PrimTy::Str) => self.call("zeroext i1", "@hkl_str_eq", &pair),
+            Ty::Prim(PrimTy::Str) => self.call("i1", "@hkl_f_hkl_str_eq", &pair),
             Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) => {
                 let (x, y) = (self.load(p, a), self.load(p, b));
                 self.def(format!("icmp eq {p} {x}, {y}"))
@@ -451,7 +451,10 @@ impl<'a> Gen<'a> {
     /// Declares a C function.
     fn declare_extern(&mut self, f: &FnDecl, c_name: &str) {
         let (params, ret) = self.signature(f, None, &HashMap::new());
-        let (ret_ll, list, _) = self.extern_types(&params, &ret, f.span);
+        let (ret_ll, mut list, _) = self.extern_types(&params, &ret, f.span);
+        if f.variadic {
+            list.push("...".to_string());
+        }
         self.externs.push_str(&format!("declare {ret_ll} @{c_name}({})\n", list.join(", ")));
     }
 
@@ -459,7 +462,6 @@ impl<'a> Gen<'a> {
 
     pub(super) fn module(&mut self, module: &'a Module) {
         let none = HashMap::new();
-        self.reserve_runtime();
         // Everything without generic parameters is generated; the rest follows from its uses.
         for item in &module.items {
             match &item.kind {
@@ -534,8 +536,9 @@ impl<'a> Gen<'a> {
         if let Some((main, _)) = self.fns.get("main").copied() {
             let ret = self.lower(&main.ret, None, &none);
             let saved = self.enter_fn(Ty::Prim(PrimTy::Int32));
-            self.call("void", "@hkl_set_args", &[("i32".to_string(), "%argc".to_string()), (p.to_string(), "%argv".to_string())]);
+            // The module-level variables first: the runtime keeps the arguments in some.
             self.call("void", "@hkl_start", &[]);
+            self.call("void", "@hkl_f_hkl_set_args", &[("i32".to_string(), "%argc".to_string()), (p.to_string(), "%argv".to_string())]);
             let int32 = Ty::Prim(PrimTy::Int32);
             // `main` may take the arguments of the program: `int main(copy str[] args)`.
             let (params, _) = self.signature(main, None, &none);
@@ -546,8 +549,8 @@ impl<'a> Gen<'a> {
                 if *crate::typeck::strip(param) == texts {
                     fits = true;
                     let ll = self.ll(&texts, main.span);
-                    let list = self.call(p, "@hkl_arg_list", &[]);
-                    let count = self.call("i64", "@hkl_arg_count", &[]);
+                    let list = self.call(p, "@hkl_f_hkl_arg_list", &[]);
+                    let count = self.call("i64", "@hkl_f_hkl_arg_count", &[]);
                     let view = self.def(format!("insertvalue {ll} zeroinitializer, {p} {list}, 0"));
                     let view = self.def(format!("insertvalue {ll} {view}, i64 {count}, 1"));
                     // By value, or as a reference to a slot that holds it.
@@ -579,7 +582,7 @@ impl<'a> Gen<'a> {
                         } else {
                             "-1".to_string()
                         };
-                        g.call("void", "@hkl_main_failed", &[("i64".to_string(), which)]);
+                        g.call("void", "@hkl_f_hkl_main_failed", &[("i64".to_string(), which)]);
                         g.ret("i32 1");
                     });
                     if is_void(value) {

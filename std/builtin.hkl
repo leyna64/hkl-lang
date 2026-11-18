@@ -2,18 +2,27 @@
 // the interfaces behind `==` and `<`, the error type behind `T!`, the methods of `str`,
 // and the few functions the compiler knows by name.
 
+// The C library. It is the only thing a program is linked with.
 extern "C" {
-    void hkl_panic(ref str message);
-    int hkl_str_len(ref str text);
-    uint8 hkl_str_byte(ref str text, copy int index);
-    int hkl_str_cmp(ref str first, ref str second);
+    ptr<uint8> malloc(copy uint64 size);
+    ptr<uint8> realloc(copy ptr<uint8> data, copy uint64 size);
+    void free(copy ptr<uint8> data);
+    void exit(copy int32 code);
+    void exit_at_once(copy int32 code) as "_Exit";
+    int32 atexit(copy function<void()> action);
+    ptr<uint8> getenv(copy ptr<uint8> name);
+    int32 memcmp(copy ptr<uint8> first, copy ptr<uint8> second, copy uint64 count);
+    ptr<uint8> memcpy(copy ptr<uint8> to, copy ptr<uint8> from, copy uint64 count);
+    uint64 strlen(copy ptr<uint8> text);
+    int32 putchar(copy int32 byte);
+    int32 fflush(copy ptr<uint8> stream);
+    int write_bytes(copy int32 file, copy ptr<uint8> data, copy uint64 count) as "write" windows "_write";
+    int32 snprintf(copy ptr<uint8> buffer, copy uint64 size, copy ptr<uint8> pattern, ...);
 }
 
 // Stops the program with a message.
 public void panic(ref str message) {
-    unsafe {
-        hkl_panic(ref message);
-    }
+    hkl_stop(ref message);
 }
 
 // The size of a `T` in bytes. The compiler replaces every call with the real size.
@@ -99,10 +108,17 @@ extend char with Ordered {
     }
 }
 
+// Text is ordered byte by byte; of two texts that start the same, the shorter is first.
 extend str with Ordered {
     bool less(ref self, ref str other) {
-        int order = unsafe { hkl_str_cmp(ref self, ref other); };
-        return order < 0;
+        int mine = str_length(ref self);
+        int theirs = str_length(ref other);
+        int shared = if mine < theirs { mine; } else { theirs; };
+        int32 order = unsafe { memcmp(str_start(ref self), str_start(ref other), shared as uint64); };
+        if order != 0 {
+            return order < 0;
+        }
+        return mine < theirs;
     }
 }
 
@@ -129,7 +145,7 @@ public enum Error {
 extend str {
     // The number of bytes.
     public int len(ref self) {
-        return unsafe { hkl_str_len(ref self); };
+        return str_length(ref self);
     }
 
     public bool is_empty(ref self) {
@@ -137,7 +153,8 @@ extend str {
     }
 
     public uint8 byte(ref self, copy int index) {
-        return unsafe { hkl_str_byte(ref self, copy index); };
+        int checked = hkl_index(copy index, str_length(ref self));
+        return unsafe { str_start(ref self)[checked]; };
     }
 }
 
@@ -493,4 +510,274 @@ extend float with Neg {
     float negate(ref self) {
         return -self;
     }
+}
+
+// ----- what only the compiler can write -----
+//
+// The compiler replaces every call of these with the real thing.
+
+// Where the bytes of a text start. A text written in the program is followed by a
+// zero byte, so its start is also a text as C wants it.
+public ptr<uint8> str_start(ref str text) {
+    return 0 as ptr<uint8>;
+}
+
+// The number of bytes of a text.
+public int str_length(ref str text) {
+    return 0;
+}
+
+// The text of `len` bytes that starts at `start`. Nothing is copied: the text is only
+// valid while those bytes are.
+public str str_from(copy ptr<uint8> start, copy int len) {
+    return "";
+}
+
+// Arithmetic that wraps around instead of stopping the program when the result does
+// not fit. Hashing wants that.
+public uint64 wrapping_add(copy uint64 first, copy uint64 second) {
+    return 0;
+}
+
+public uint64 wrapping_sub(copy uint64 first, copy uint64 second) {
+    return 0;
+}
+
+public uint64 wrapping_mul(copy uint64 first, copy uint64 second) {
+    return 0;
+}
+
+// Whether the program is built for Windows, where a few things of the C library have
+// other names and sizes.
+public bool on_windows() {
+    return false;
+}
+
+// ----- the runtime -----
+//
+// What every program needs while it runs. The compiler calls some of these by name:
+// `hkl_alloc`, `hkl_dealloc`, `hkl_index`, `hkl_range`, `hkl_overflow`, `hkl_div_zero`,
+// `hkl_str_eq`, `hkl_set_args`, `hkl_arg_count`, `hkl_arg_list` and `hkl_main_failed`.
+
+// Allocations that have not been freed yet. With the environment variable
+// `HKL_LEAK_CHECK` set, a program that ends with any left over says so and exits with
+// code 102. These start out as zero and are not given values when the program
+// starts, because memory may be allocated before that.
+mut int hkl_live;
+mut bool hkl_stopped;
+mut bool hkl_reporting;
+
+// The command line.
+mut int hkl_argc;
+mut ptr<ptr<uint8>> hkl_argv;
+mut ptr<str> hkl_arg_texts;
+
+// Writes bytes to the output.
+public void hkl_out(copy ptr<uint8> data, copy int count) {
+    for (int i in 0..count) {
+        unsafe {
+            putchar(data[i] as int32);
+        }
+    }
+}
+
+// Writes bytes to the error output. What was written to the output so far goes out first.
+public void hkl_err(copy ptr<uint8> data, copy int count) {
+    unsafe {
+        fflush(0 as ptr<uint8>);
+        write_bytes(2, copy data, count as uint64);
+    }
+}
+
+// Stops the program. Exit code 101 means "the program gave up".
+void hkl_stop(ref str message) {
+    hkl_stopped = true;
+    hkl_err(str_start("hkl: "), 5);
+    hkl_err(str_start(ref message), str_length(ref message));
+    hkl_err(str_start("\n"), 1);
+    unsafe {
+        exit(101);
+    }
+}
+
+// Returns `i` if it is a valid index into something of length `len`.
+int hkl_index(copy int i, copy int len) {
+    if i < 0 || i >= len {
+        hkl_stop("index out of range");
+    }
+    return i;
+}
+
+// Checks that `lo..hi` lies inside something of length `len`.
+void hkl_range(copy int lo, copy int hi, copy int len) {
+    if lo < 0 || hi < lo || hi > len {
+        hkl_stop("range out of bounds");
+    }
+}
+
+void hkl_overflow() {
+    hkl_stop("a whole number left the range of its type");
+}
+
+void hkl_div_zero() {
+    hkl_stop("division by zero");
+}
+
+bool hkl_str_eq(ref str first, ref str second) {
+    int count = str_length(ref first);
+    if count != str_length(ref second) {
+        return false;
+    }
+    int32 order = unsafe { memcmp(str_start(ref first), str_start(ref second), count as uint64); };
+    return order == 0;
+}
+
+void hkl_report_leaks() {
+    // A program that gave up did not get to release what it held.
+    if hkl_stopped || hkl_live == 0 {
+        return;
+    }
+    ptr<uint8> wanted = unsafe { getenv(str_start("HKL_LEAK_CHECK")); };
+    if (wanted as int) == 0 {
+        return;
+    }
+    ptr<uint8> line = unsafe { malloc(96); };
+    int32 count = unsafe { snprintf(copy line, 96, str_start("hkl: %lld allocation(s) were never freed\n"), copy hkl_live); };
+    hkl_err(copy line, count as int);
+    unsafe {
+        exit_at_once(102);
+    }
+}
+
+ptr<uint8> hkl_alloc(copy int size) {
+    uint64 bytes = if size > 0 { size as uint64; } else { 1; };
+    ptr<uint8> room = unsafe { malloc(copy bytes); };
+    if (room as int) == 0 {
+        hkl_stop("out of memory");
+    }
+    if !hkl_reporting {
+        hkl_reporting = true;
+        unsafe {
+            atexit(hkl_report_leaks);
+        }
+    }
+    hkl_live += 1;
+    return room;
+}
+
+void hkl_dealloc(copy ptr<uint8> room) {
+    if (room as int) != 0 {
+        hkl_live -= 1;
+    }
+    unsafe {
+        free(copy room);
+    }
+}
+
+// Raw memory, for the types that manage their own: `size` bytes that belong to the
+// caller until they are given back with `hkl_mem_free`.
+public ptr<uint8> hkl_mem_alloc(copy int size) {
+    return hkl_alloc(copy size);
+}
+
+// The same memory with another size. Its content is kept as far as it fits.
+public ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size) {
+    uint64 bytes = if size > 0 { size as uint64; } else { 1; };
+    ptr<uint8> room = unsafe { realloc(copy data, copy bytes); };
+    if (room as int) == 0 {
+        hkl_stop("out of memory");
+    }
+    return room;
+}
+
+public void hkl_mem_free(copy ptr<uint8> data) {
+    hkl_dealloc(copy data);
+}
+
+void hkl_set_args(copy int32 argc, copy ptr<ptr<uint8>> argv) {
+    hkl_argc = argc as int;
+    hkl_argv = copy argv;
+}
+
+int hkl_arg_count() {
+    return hkl_argc;
+}
+
+// All arguments as texts. The list is made once and lives as long as the program.
+ptr<str> hkl_arg_list() {
+    if (hkl_arg_texts as int) == 0 {
+        int count = if hkl_argc > 0 { hkl_argc; } else { 1; };
+        hkl_arg_texts = unsafe { malloc((count * size_of::<str>()) as uint64); } as ptr<str>;
+        for (int i in 0..hkl_argc) {
+            unsafe {
+                ptr<uint8> word = copy hkl_argv[i];
+                hkl_arg_texts[i] = str_from(copy word, strlen(copy word) as int);
+            }
+        }
+    }
+    return hkl_arg_texts;
+}
+
+// The words the program was started with. The first one is the program itself.
+public str[] program_args() {
+    ptr<str> texts = hkl_arg_list();
+    return slice_of::<str>(copy texts, copy hkl_argc);
+}
+
+// `error` is the variant of the built-in `Error` enum, in the order it declares them,
+// or -1 for another error type.
+void hkl_main_failed(copy int error) {
+    str message = switch by error {
+        0 => "hkl: main returned the error OutOfMemory\n",
+        1 => "hkl: main returned the error NotFound\n",
+        2 => "hkl: main returned the error PermissionDenied\n",
+        3 => "hkl: main returned the error InvalidArgument\n",
+        4 => "hkl: main returned the error Io\n",
+        default => "hkl: main returned an error\n",
+    };
+    hkl_err(str_start(ref message), str_length(ref message));
+}
+
+// Ends the program at once. Ending early is a choice: what is still alive is not
+// counted as lost.
+public void hkl_exit(copy int code) {
+    hkl_stopped = true;
+    unsafe {
+        fflush(0 as ptr<uint8>);
+        exit(code as int32);
+    }
+}
+
+// A copy of a text that ends with a zero byte, as C wants file names and commands.
+// It is given back with `hkl_c_string_free`.
+public ptr<uint8> hkl_c_string(ref str text) {
+    int count = str_length(ref text);
+    ptr<uint8> copied = unsafe { malloc((count + 1) as uint64); };
+    if (copied as int) == 0 {
+        hkl_stop("out of memory");
+    }
+    unsafe {
+        memcpy(copy copied, str_start(ref text), count as uint64);
+        copied[count] = 0;
+    }
+    return copied;
+}
+
+public void hkl_c_string_free(copy ptr<uint8> text) {
+    unsafe {
+        free(copy text);
+    }
+}
+
+// Writes a number with a fraction into `buffer`, which has room for `size` bytes, in
+// the shortest form that reads well. Returns how many bytes were written.
+public int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size) {
+    int32 written = unsafe { snprintf(copy buffer, size as uint64, str_start("%g"), copy value); };
+    if written < 0 {
+        return 0;
+    }
+    if (written as int) >= size {
+        return size - 1;
+    }
+    return written as int;
 }

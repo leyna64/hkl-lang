@@ -264,7 +264,7 @@ impl Linker<'_> {
                 for f in &mut block.fns {
                     // The C function keeps its real name, whatever this file's
                     // declaration of it is called inside the compiler.
-                    if self.shared.contains(&f.name) {
+                    if self.shared.contains(&f.name) && f.c_name.is_none() {
                         f.c_name = Some(f.name.clone());
                     }
                     self.own(&mut f.name);

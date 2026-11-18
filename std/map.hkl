@@ -3,9 +3,25 @@
 import std::list;
 import std::string;
 
-extern "C" {
-    uint64 hkl_hash_str(ref str text);
-    uint64 hkl_hash_int(copy int value);
+// FNV-1a.
+uint64 hash_text(ref str text) {
+    mut uint64 hash = 0xcbf29ce484222325;
+    for (int i in 0..(ref text).len()) {
+        hash = hash ^ ((ref text).byte(copy i) as uint64);
+        hash = wrapping_mul(copy hash, 0x100000001b3);
+    }
+    return hash;
+}
+
+// The finishing step of splitmix64: spreads nearby numbers far apart.
+uint64 hash_number(copy int value) {
+    mut uint64 x = value as uint64;
+    x = x ^ (x >> 30);
+    x = wrapping_mul(copy x, 0xbf58476d1ce4e5b9);
+    x = x ^ (x >> 27);
+    x = wrapping_mul(copy x, 0x94d049bb133111eb);
+    x = x ^ (x >> 31);
+    return x;
 }
 
 // A type that can be a key of a `Map`. Two keys that are equal must have the same hash.
@@ -15,73 +31,73 @@ public interface Hash {
 
 extend int with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(copy self); };
+        return unsafe { hash_number(copy self); };
     }
 }
 
 extend int8 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend int16 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend int32 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend uint8 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend uint16 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend uint32 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend uint64 with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend char with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend bool with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_int(self as int); };
+        return unsafe { hash_number(self as int); };
     }
 }
 
 extend str with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_str(ref self); };
+        return unsafe { hash_text(ref self); };
     }
 }
 
 extend String with Hash {
     uint64 hash(ref self) {
-        return unsafe { hkl_hash_str((ref self).as_str()); };
+        return unsafe { hash_text((ref self).as_str()); };
     }
 }
 

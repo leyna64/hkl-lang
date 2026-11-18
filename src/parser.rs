@@ -504,7 +504,47 @@ impl Parser {
             return self.expected("`(` to start the parameter list");
         }
         self.bump();
-        let params = self.comma_list(Tok::RParen, |p| p.param())?;
+        // `...` after the parameters of a C function: it takes more arguments, like `printf`.
+        let mut variadic = false;
+        let mut params = Vec::new();
+        while !self.at(Tok::RParen) {
+            if self.at(Tok::DotDot) && *self.peek_at(1) == Tok::Dot {
+                self.bump();
+                self.bump();
+                variadic = true;
+                break;
+            }
+            params.push(self.param()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen)?;
+        // `as "name"`: what the function is called in C, if not the same. A name may be
+        // given for one system only: `as "write" windows "_write"`.
+        let mut c_name = None;
+        if allow_no_body && self.eat_kw(Kw::As) {
+            let Tok::Str(general) = self.peek().clone() else {
+                return self.expected("the name the function has in C, as a text");
+            };
+            self.bump();
+            c_name = Some(general);
+            while let Tok::Ident(system) = self.peek().clone() {
+                self.bump();
+                let Tok::Str(special) = self.peek().clone() else {
+                    return self.expected("the name the function has on that system, as a text");
+                };
+                self.bump();
+                match system.as_str() {
+                    "windows" | "linux" | "macos" => {
+                        if system == std::env::consts::OS {
+                            c_name = Some(special);
+                        }
+                    }
+                    _ => return self.err(format!("`{system}` is not a system this knows: `windows`, `linux` or `macos`")),
+                }
+            }
+        }
         let body = if self.at(Tok::Semi) {
             if !allow_no_body {
                 return self.err("a function needs a body here");
@@ -514,6 +554,9 @@ impl Parser {
         } else {
             Some(self.block()?)
         };
+        if variadic && body.is_some() {
+            return Err(Diag::new("only a C function, declared in `extern`, takes more arguments with `...`", start.to(self.prev_span())));
+        }
         Ok(FnDecl {
             public,
             ret_mode: ret.mode,
@@ -523,7 +566,8 @@ impl Parser {
             generics,
             params,
             body,
-            c_name: None,
+            c_name,
+            variadic,
             span: start.to(self.prev_span()),
         })
     }

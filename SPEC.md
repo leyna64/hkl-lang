@@ -562,13 +562,39 @@ The standard library:
 - Indexing a type calls its `at` method with whatever `at` takes: a whole number for a
   list, a key by reference for a map. A `for` loop needs an `at` that takes a whole
   number, so a map is walked through its `entries()`, which is a list.
-- All of it is written in hkl. Where it needs the operating system it calls a small set
-  of C functions in the runtime through `extern "C"`.
+- All of it is written in hkl, the runtime included. There is no C code in the
+  compiler or in a program: where something needs the operating system, it calls the
+  C library (`malloc`, `putchar`, `fopen`, ...) through `extern "C"`.
 
 ## Unsafe and C interop
 
 - `unsafe { }` blocks allow raw pointer use.
-- `extern "C"` declares C functions.
+- `extern "C"` declares C functions. A program is linked with the C library, so its
+  functions can be declared and called:
+
+  ```
+  extern "C" {
+      ptr<uint8> malloc(copy uint64 size);
+      int32 snprintf(copy ptr<uint8> buffer, copy uint64 size, copy ptr<uint8> pattern, ...);
+      float c_sqrt(copy float value) as "sqrt";
+      int write_bytes(copy int32 file, copy ptr<uint8> data, copy uint64 count) as "write" windows "_write";
+  }
+  ```
+
+- `...` after the parameters says that the function takes more arguments, like
+  `printf`. What is passed there is a number or a `ptr`; small numbers are widened the
+  way C does it.
+- `as "name"` gives the name the function has in C when it should have another one in
+  hkl. A name for one system can follow: `windows`, `linux` or `macos`.
+- A text written in the program is followed by a zero byte in memory, so
+  `str_start("%d\n")` is also a text as C wants it. A `str` that was cut out of another
+  one is not: `hkl_c_string(ref text)` makes a copy that is, to be given back with
+  `hkl_c_string_free`.
+- For code at this level the built-in declarations have: `str_start(ref text)` and
+  `str_from(start, len)` to get at the bytes of a text and to make a text from bytes;
+  `hkl_mem_alloc`, `hkl_mem_realloc` and `hkl_mem_free` for raw memory that the leak
+  check counts; `wrapping_add`, `wrapping_sub` and `wrapping_mul` on `uint64`, which
+  wrap around instead of stopping the program; `on_windows()`; and `program_args()`.
 
 ## Provisional syntax chosen while writing the parser
 
@@ -667,8 +693,10 @@ unknown type, which fits everywhere.
 ## Code generation
 
 The compiler generates LLVM IR. `hklc build file.hkl [-o program]` writes `program.ll`
-(the generated code) and `hkl_runtime.c` (a small runtime, written in C) next to the
-program and compiles both with clang. `hklc run file.hkl` builds and runs.
+next to the program and compiles it with clang. That one file is the whole program:
+the runtime (memory, output, the checks that stop a program) is hkl code in the
+built-in declarations and is compiled along with everything else. The only thing a
+program is linked with is the C library. `hklc run file.hkl` builds and runs.
 `hklc emit-llvm` prints the IR.
 
 - clang is the only tool needed. The IR is written for the LLVM the clang on the
@@ -812,7 +840,7 @@ How values are represented:
   every statement, and every variable with its type.
 
 The built-in declarations and the standard library are described under "Modules and packages".
-`List` and `String` use `unsafe`, `ptr<T>` and a few C functions for raw memory
+`List` and `String` use `unsafe`, `ptr<T>` and the built-in functions for raw memory
 (`hkl_mem_alloc`, `hkl_mem_realloc`, `hkl_mem_free`), the way Rust's standard library does.
 
 ## Compiler plan
@@ -828,6 +856,8 @@ The built-in declarations and the standard library are described under "Modules 
    for every function, statement and variable, so a debugger for native code steps
    through the hkl source and shows its variables. The VS Code extension uses it for F5.
 4. Done: the compiler generates LLVM IR instead of C.
+5. Done: the runtime is written in hkl. Nothing in the project is C any more; a
+   program relies on the C library and on clang to build it.
 3. Rewrite the compiler in hkl.
 
 ## Open questions

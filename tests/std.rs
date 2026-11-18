@@ -37,14 +37,11 @@ fn run_with(name: &str, source: &str, args: &[&str]) -> Option<(String, i32)> {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("std").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let c_path = dir.join("program.ll");
-    let runtime_path = dir.join("hkl_runtime.c");
     let exe = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&c_path, c).unwrap();
-    std::fs::write(&runtime_path, driver::RUNTIME_C).unwrap();
     let compiled = driver::compiler()
-        .args(["-std=c11", "-O1", "-w", "-fno-builtin"])
+        .args(["-O1", "-w"])
         .arg(&c_path)
-        .arg(&runtime_path)
         .arg("-o")
         .arg(&exe)
         .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })

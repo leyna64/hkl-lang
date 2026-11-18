@@ -36,15 +36,12 @@ fn run(name: &str, source: &str) -> Option<(String, i32)> {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let c_path = dir.join("program.ll");
-    let runtime_path = dir.join("hkl_runtime.c");
     let exe = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&c_path, c).unwrap();
-    std::fs::write(&runtime_path, driver::RUNTIME_C).unwrap();
 
     let compiled = driver::compiler()
-        .args(["-std=c11", "-O1", "-w", "-fno-builtin"])
+        .args(["-O1", "-w"])
         .arg(&c_path)
-        .arg(&runtime_path)
         .arg("-o")
         .arg(&exe)
         .output()
@@ -775,11 +772,11 @@ fn temporaries_are_released_with_their_statement() {
 #[test]
 fn the_leak_check_catches_a_leak() {
     // Raw memory that is never given back. Safe hkl code cannot do this.
-    let leaky = "extern \"C\" { ptr<uint8> hkl_mem_alloc(copy int size); void hkl_mem_free(copy ptr<uint8> data); } int main() { unsafe { ptr<uint8> lost = hkl_mem_alloc(8); } println(\"done\"); return 0; }";
+    let leaky = "int main() { unsafe { ptr<uint8> lost = hkl_mem_alloc(8); } println(\"done\"); return 0; }";
     let Some((text, code)) = run("leak", leaky) else { return };
     assert_eq!(text, "done\n");
     assert_eq!(code, 102);
-    let tidy = "extern \"C\" { ptr<uint8> hkl_mem_alloc(copy int size); void hkl_mem_free(copy ptr<uint8> data); } int main() { unsafe { ptr<uint8> kept = hkl_mem_alloc(8); hkl_mem_free(copy kept); } println(\"done\"); return 0; }";
+    let tidy = "int main() { unsafe { ptr<uint8> kept = hkl_mem_alloc(8); hkl_mem_free(copy kept); } println(\"done\"); return 0; }";
     let Some((_, code)) = run("no_leak", tidy) else { return };
     assert_eq!(code, 0);
 }

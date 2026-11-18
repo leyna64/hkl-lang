@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn the_helpers_of_the_library_are_private() {
-        let analysis = alone("import std::io;\n\nint main() {\n    unsafe { hkl_print_int(1); }\n    return 0;\n}\n");
+        let analysis = alone("import std::io;\n\nint main() {\n    unsafe { getchar(); }\n    return 0;\n}\n");
         assert_eq!(analysis.problems.len(), 1, "{:?}", analysis.problems);
         assert!(analysis.problems[0].message.contains("private"), "{:?}", analysis.problems);
     }

@@ -29,9 +29,6 @@ const STD: &[(&str, &str)] = &[
 /// type behind `T!`, the methods of `str`. Every file sees it; it is not a module.
 pub const BUILTIN: &str = include_str!("../std/builtin.hkl");
 
-/// C support code that every program is linked with.
-pub const RUNTIME_C: &str = include_str!("runtime.c");
-
 /// How the built-in declarations are told apart from the modules of a program.
 pub const BUILTIN_KEY: &str = "builtin";
 

@@ -67,21 +67,17 @@ fn compile(file: &str, kind: Kind) -> Option<(String, driver::Link)> {
     }
 }
 
-/// Writes the generated code and the runtime next to the program and compiles them
-/// with clang.
+/// Writes the generated code next to the program and compiles it with clang. The
+/// program is linked with the C library and nothing else.
 fn build(file: &str, exe: &Path, kind: Kind) -> bool {
     let Some((ir, link)) = compile(file, kind) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
     let ir_path = dir.join(format!("{stem}.ll"));
-    let runtime_path = dir.join("hkl_runtime.c");
-    for (path, text) in [(&ir_path, ir.as_str()), (&runtime_path, driver::RUNTIME_C)] {
-        if let Err(e) = std::fs::write(path, text) {
-            eprintln!("cannot write {}: {e}", path.display());
-            return false;
-        }
+    if let Err(e) = std::fs::write(&ir_path, &ir) {
+        eprintln!("cannot write {}: {e}", ir_path.display());
+        return false;
     }
-    // `-fno-builtin`: the program may declare C functions like `malloc` with its own types.
     // A release build optimises harder; its code was generated without overflow checks.
     // A debug build is not optimised, so every line and variable is there to look at.
     let mode: &[&str] = match kind {
@@ -90,10 +86,9 @@ fn build(file: &str, exe: &Path, kind: Kind) -> bool {
         Kind::Plain => &["-O1"],
     };
     let status = driver::compiler()
-        .args(["-std=c11", "-w", "-fno-builtin"])
+        .arg("-w")
         .args(mode)
         .arg(&ir_path)
-        .arg(&runtime_path)
         // What `[link]` in `hkl.toml` asks for.
         .args(&link.sources)
         .args(link.search.iter().map(|dir| format!("-L{}", dir.display())))
