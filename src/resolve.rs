@@ -32,6 +32,7 @@ pub fn resolve_modes(module: &Module) -> (Vec<Diag>, HashMap<Span, Mode>) {
         in_interface: false,
         in_pattern: false,
         has_self: false,
+        outer_locals: Vec::new(),
         loops: 0,
         mode_blocks: Vec::new(),
         block_modes: HashMap::new(),
@@ -94,6 +95,9 @@ struct Resolver<'a> {
     in_pattern: bool,
     /// Whether the current function has a `self` parameter.
     has_self: bool,
+    /// Inside a closure: the variables of the functions around it. They are out of
+    /// reach unless captured.
+    outer_locals: Vec<&'a str>,
     loops: u32,
     /// Enclosing `mode` blocks, innermost last: the mode and the variables it covers
     /// (`None` covers all).
@@ -920,7 +924,55 @@ impl<'a> Resolver<'a> {
                     self.err("`break` and `continue` are only allowed inside a loop", expr.span);
                 }
             }
+            ExprKind::Closure(closure) => self.closure(closure),
         }
+    }
+
+    fn closure(&mut self, closure: &'a Closure) {
+        self.ty(&closure.ret);
+        // The body sees its parameters and what it captures, nothing else of the
+        // function around it.
+        let mut scope = HashSet::new();
+        let mut has_self = false;
+        for capture in &closure.captures {
+            let Some((_, name)) = capture_of(capture) else { continue };
+            if name == "self" {
+                has_self = true;
+            } else if !self.is_local(name) {
+                let msg = if self.values.contains_key(name) {
+                    format!("`{name}` is not a local variable: the closure can use it without capturing it")
+                } else {
+                    format!("cannot find `{name}`")
+                };
+                self.err(msg, capture.span);
+                continue;
+            }
+            self.expr(capture);
+            if !scope.insert(name) {
+                self.err(format!("`{name}` is captured twice"), capture.span);
+            }
+        }
+        for param in &closure.params {
+            if let ParamKind::Named { ty, name } = &param.kind {
+                self.ty(ty);
+                if !scope.insert(name.as_str()) {
+                    self.err(format!("`{name}` is already a parameter or a captured variable of this closure"), param.span);
+                }
+            }
+        }
+        let reachable = self.outer_locals.len();
+        let visible: Vec<&'a str> = self.scopes.iter().flat_map(|scope| scope.iter().copied()).collect();
+        self.outer_locals.extend(visible);
+        let outer_loops = std::mem::replace(&mut self.loops, 0);
+        let outer_scopes = std::mem::replace(&mut self.scopes, vec![scope]);
+        let outer_modes = std::mem::take(&mut self.mode_blocks);
+        let outer_self = std::mem::replace(&mut self.has_self, has_self);
+        self.block(&closure.body);
+        self.has_self = outer_self;
+        self.mode_blocks = outer_modes;
+        self.scopes = outer_scopes;
+        self.loops = outer_loops;
+        self.outer_locals.truncate(reachable);
     }
 
     fn init(&mut self, ty: &'a Type, fields: &'a [FieldInit], span: Span) {
@@ -997,6 +1049,13 @@ impl<'a> Resolver<'a> {
                     Some(f.params.as_slice())
                 }
                 Some(ValueDef::Global) => {
+                    None
+                }
+                None if self.outer_locals.contains(&first) => {
+                    self.err(
+                        format!("`{first}` belongs to the function around this closure: capture it, as in `with (copy {first})` or `with (ref {first})`"),
+                        span,
+                    );
                     None
                 }
                 None => {

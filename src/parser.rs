@@ -557,7 +557,9 @@ impl Parser {
     fn can_start_type(&self) -> bool {
         match self.peek() {
             Tok::Prim(_) | Tok::TypeIdent(_) | Tok::LParen => true,
-            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function) => true,
+            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic) => true,
+            // `function<...>` is a type; `function int(...) { ... }` is a closure.
+            Tok::Kw(Kw::Function) => *self.peek_at(1) == Tok::Lt,
             Tok::Ident(_) => *self.peek_at(1) == Tok::ColonColon,
             _ => false,
         }
@@ -998,6 +1000,45 @@ impl Parser {
     fn primary(&mut self) -> PResult<Expr> {
         let start = self.span();
         let kind = match self.peek().clone() {
+            Tok::Kw(Kw::Function) if *self.peek_at(1) != Tok::Lt => {
+                self.bump();
+                let ret = self.ret_spec()?;
+                if !self.at(Tok::LParen) {
+                    return self.expected("`(` to start the parameter list of the closure");
+                }
+                self.bump();
+                let params = self.comma_list(Tok::RParen, |p| {
+                    let param = p.param()?;
+                    if matches!(param.kind, ParamKind::SelfParam) {
+                        return Err(Diag::new("a closure has no `self` parameter: capture it, as in `with (ref self)`", param.span));
+                    }
+                    Ok(param)
+                })?;
+                let captures = if self.eat_kw(Kw::With) {
+                    self.expect(Tok::LParen)?;
+                    self.comma_list(Tok::RParen, |p| {
+                        let start = p.span();
+                        let mode = match p.mode() {
+                            Some(mode @ (Mode::Copy | Mode::Ref | Mode::Borrow)) => mode,
+                            Some(_) => return p.err("a closure captures with `copy`, `ref` or `borrow`: it cannot own a value"),
+                            None => return p.err("say how the closure captures this variable: `copy`, `ref` or `borrow`"),
+                        };
+                        p.bump();
+                        let at = p.span();
+                        let kind = if p.eat_kw(Kw::SelfValue) {
+                            ExprKind::SelfValue
+                        } else {
+                            ExprKind::Path(vec![PathSegment { name: p.ident("the name of a variable to capture")?, generics: Vec::new() }])
+                        };
+                        let inner = Expr { kind, span: at.to(p.prev_span()) };
+                        Ok(Expr { kind: ExprKind::Mode { mode, expr: Box::new(inner) }, span: start.to(p.prev_span()) })
+                    })?
+                } else {
+                    Vec::new()
+                };
+                let body = self.block()?;
+                ExprKind::Closure(Box::new(Closure { ret_mode: ret.mode, ret: ret.ty, params, captures, body }))
+            }
             Tok::Int(v) => {
                 self.bump();
                 ExprKind::Int(v)

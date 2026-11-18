@@ -48,6 +48,8 @@ pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mo
         out: String::new(),
         indent: 1,
         counter: 0,
+        closures: 0,
+        hoisted: String::new(),
         scopes: Vec::new(),
         loops: Vec::new(),
         ret: void(),
@@ -195,6 +197,11 @@ struct Gen<'a> {
     out: String,
     indent: usize,
     counter: u32,
+    /// How many closures were written so far.
+    closures: u32,
+    /// Declarations that go to the top of the function: where closures keep what
+    /// they capture.
+    hoisted: String,
     scopes: Vec<Vec<Local>>,
     /// For each enclosing loop, the number of scopes that were open outside it.
     loops: Vec<usize>,
@@ -682,16 +689,17 @@ impl<'a> Gen<'a> {
                 name
             }
             Ty::Function(params, ret) => {
-                // A pointer to a C function.
+                // A pointer to a C function, and a pointer to what it captured. The
+                // function takes that as its first argument.
                 let name = format!("hkl_{}", self.mangle(ty));
                 if self.emitted.insert(name.clone()) {
                     let ret_c = self.ctype(ret, span);
-                    let mut params_c = Vec::new();
+                    let mut params_c = vec!["void*".to_string()];
                     for param in params {
                         params_c.push(self.ctype(param, span));
                     }
-                    let list = if params_c.is_empty() { "void".to_string() } else { params_c.join(", ") };
-                    self.decls.push_str(&format!("typedef {ret_c} (*{name})({list});\n"));
+                    let list = params_c.join(", ");
+                    self.decls.push_str(&format!("typedef struct {{ void* env; {ret_c} (*code)({list}); }} {name};\n"));
                 }
                 name
             }
@@ -953,6 +961,7 @@ impl<'a> Gen<'a> {
         self.scopes = vec![Vec::new()];
         self.loops.clear();
         self.out.clear();
+        self.hoisted.clear();
         self.indent = 1;
         let mut release = String::new();
         for item in &module.items {
@@ -1051,6 +1060,7 @@ impl<'a> Gen<'a> {
         self.scopes = vec![Vec::new()];
         self.loops.clear();
         self.out.clear();
+        self.hoisted.clear();
         self.indent = 1;
 
         let (ret_c, params_c) = self.prototype(f, &instance.c, instance.self_ty.as_ref(), &instance.map, false);
@@ -1078,7 +1088,7 @@ impl<'a> Gen<'a> {
 
         self.stmts(&body.stmts, None);
         self.drops_down_to(0);
-        let out = std::mem::take(&mut self.out);
+        let out = std::mem::take(&mut self.hoisted) + &std::mem::take(&mut self.out);
         let list = if names.is_empty() { "void".to_string() } else { names.join(", ") };
         self.code.push_str(&format!("static {ret_c} {}({list}) {{\n{out}}}\n\n", instance.c));
     }
@@ -1859,6 +1869,7 @@ impl<'a> Gen<'a> {
                 self.return_stmt(value.as_deref(), span);
                 Val { code: String::new(), ty: Ty::Never, lvalue: false }
             }
+            ExprKind::Closure(closure) => self.closure(closure, expr),
             ExprKind::Break | ExprKind::Continue => {
                 let depth = self.loops.last().copied().unwrap_or(0);
                 self.drops_down_to(depth);
@@ -2065,9 +2076,11 @@ impl<'a> Gen<'a> {
     fn eq_code(&mut self, a: &str, b: &str, ty: &Ty, span: Span) -> String {
         match ty {
             Ty::Prim(PrimTy::Str) => format!("hkl_str_eq({a}, {b})"),
-            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) | Ty::Function(..) => {
+            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) => {
                 format!("({a} == {b})")
             }
+            // The same function, with the same captured values.
+            Ty::Function(..) => format!("({a}.code == {b}.code && {a}.env == {b}.env)"),
             other => {
                 let f = self.eq_fn(other, span);
                 format!("{f}(&{a}, &{b})")
@@ -2356,7 +2369,30 @@ impl<'a> Gen<'a> {
                 if type_param_names(&decl.generics).is_empty() && !Self::has_dynamic(decl) {
                     let c = format!("hkl_f_{first}");
                     self.request(Instance { decl, c: c.clone(), self_ty: None, map: HashMap::new(), narrow: Vec::new() });
-                    return Val { code: c, ty: self.ty_of(expr), lvalue: false };
+                    let ty = self.ty_of(expr);
+                    let Ty::Function(params, ret) = ty.clone() else {
+                        self.unsupported("this function used as a value", expr.span);
+                        return nothing();
+                    };
+                    // A function value is called with what it captured in front of its
+                    // arguments. A plain function captured nothing, so this passes the rest on.
+                    let fn_c = self.ctype(&ty, expr.span);
+                    let thunk = format!("hkl_thunk_{first}");
+                    if self.emitted.insert(thunk.clone()) {
+                        let ret_c = self.ctype(&ret, expr.span);
+                        let mut list = vec!["void* hkl_envp".to_string()];
+                        let mut passed = Vec::new();
+                        for (i, param) in params.iter().enumerate() {
+                            list.push(format!("{} a{i}", self.ctype(param, expr.span)));
+                            passed.push(format!("a{i}"));
+                        }
+                        let list = list.join(", ");
+                        let call = format!("{c}({})", passed.join(", "));
+                        let body = if is_void(&ret) { format!("{call};") } else { format!("return {call};") };
+                        self.protos.push_str(&format!("static {ret_c} {thunk}({list});\n"));
+                        self.code.push_str(&format!("static {ret_c} {thunk}({list}) {{ {body} }}\n\n"));
+                    }
+                    return Val { code: format!("(({fn_c}){{ NULL, {thunk} }})"), ty, lvalue: false };
                 }
                 self.unsupported("a function with `dynamic` parameters used as a value", expr.span);
                 return nothing();
@@ -2393,8 +2429,104 @@ impl<'a> Gen<'a> {
             self.unsupported("this call", span);
             return nothing();
         };
-        let codes = self.args(args, &params);
-        self.emit_call(format!("{}({})", callee.code, codes.join(", ")), *ret, want, span)
+        let function = if callee.lvalue { callee.code.clone() } else { self.temp(&callee.code, &callee.ty, span) };
+        let mut codes = vec![format!("{function}.env")];
+        codes.extend(self.args(args, &params));
+        self.emit_call(format!("{function}.code({})", codes.join(", ")), *ret, want, span)
+    }
+
+    /// A closure: writes its body as a C function of its own, stores what it captures
+    /// in a variable of the function around it, and gives the pair of both.
+    fn closure(&mut self, closure: &'a Closure, expr: &'a Expr) -> Val {
+        let span = expr.span;
+        let fn_ty = self.ty_of(expr);
+        let Ty::Function(param_tys, ret) = fn_ty.clone() else {
+            self.unsupported("this closure", span);
+            return nothing();
+        };
+        let fn_c = self.ctype(&fn_ty, span);
+        self.closures += 1;
+        let id = self.closures;
+        let code_name = format!("hkl_closure_{id}");
+
+        // What it captures is worked out here, in the function around it.
+        let mut captured: Vec<(String, Ty, String)> = Vec::new();
+        let mut env_code = "NULL".to_string();
+        if !closure.captures.is_empty() {
+            let env = format!("hkl_env{id}");
+            let mut fields = String::new();
+            for capture in &closure.captures {
+                let Some((mode, name)) = capture_of(capture) else { continue };
+                let ty = with_mode(mode, strip(&self.ty_of(capture)).clone());
+                let c_ty = self.ctype(&ty, capture.span);
+                let value = self.expr(capture, true);
+                let code = self.coerce(value, &ty, capture.span);
+                let k = captured.len();
+                fields.push_str(&format!(" {c_ty} _{k};"));
+                self.line(format!("{env}._{k} = {code};"));
+                captured.push((name.to_string(), ty, c_ty));
+            }
+            self.decls.push_str(&format!("struct hkl_env_{id} {{{fields} }};\n"));
+            self.hoisted.push_str(&format!("    struct hkl_env_{id} {env};\n"));
+            env_code = format!("&{env}");
+        }
+
+        // The body is a function of its own.
+        let out = std::mem::take(&mut self.out);
+        let hoisted = std::mem::take(&mut self.hoisted);
+        let indent = std::mem::replace(&mut self.indent, 1);
+        let scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+        let loops = std::mem::take(&mut self.loops);
+        let outer_ret = std::mem::replace(&mut self.ret, (*ret).clone());
+        let owned = std::mem::take(&mut self.owned);
+        let defer = self.defer.take();
+        let call_consumes = std::mem::take(&mut self.call_consumes);
+
+        let ret_c = self.ctype(&ret, closure.ret.span);
+        let mut names = vec!["void* hkl_envp".to_string()];
+        if !captured.is_empty() {
+            self.line(format!("struct hkl_env_{id}* hkl_envv = hkl_envp;"));
+        }
+        for (k, (name, ty, c_ty)) in captured.into_iter().enumerate() {
+            let c = self.fresh(&name);
+            self.line(format!("{c_ty} {c} = hkl_envv->_{k};"));
+            self.scopes[0].push(Local { name, c, ty, live: None, heap: false, variant: None });
+        }
+        let named = closure.params.iter().filter_map(|param| match &param.kind {
+            ParamKind::Named { name, .. } => Some((name.clone(), param.span)),
+            ParamKind::SelfParam => None,
+        });
+        for ((name, param_span), ty) in named.zip(param_tys) {
+            let c_ty = self.ctype(&ty, param_span);
+            let c = self.fresh(&name);
+            names.push(format!("{c_ty} {c}"));
+            // A parameter passed by value belongs to the closure, which releases it.
+            let live = if self.droppable(&ty) {
+                let live = self.fresh("live");
+                self.line(format!("bool {live} = true;"));
+                Some(live)
+            } else {
+                None
+            };
+            self.scopes[0].push(Local { name, c, ty, live, heap: false, variant: None });
+        }
+        self.stmts(&closure.body.stmts, None);
+        self.drops_down_to(0);
+        let body = std::mem::take(&mut self.hoisted) + &std::mem::take(&mut self.out);
+        let list = names.join(", ");
+        self.protos.push_str(&format!("static {ret_c} {code_name}({list});\n"));
+        self.code.push_str(&format!("static {ret_c} {code_name}({list}) {{\n{body}}}\n\n"));
+
+        self.out = out;
+        self.hoisted = hoisted;
+        self.indent = indent;
+        self.scopes = scopes;
+        self.loops = loops;
+        self.ret = outer_ret;
+        self.owned = owned;
+        self.defer = defer;
+        self.call_consumes = call_consumes;
+        Val { code: format!("(({fn_c}){{ {env_code}, {code_name} }})"), ty: fn_ty, lvalue: false }
     }
 
     /// Writes a call as its own statement and returns its result.
@@ -2571,7 +2703,7 @@ impl<'a> Gen<'a> {
             }
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Function(..));
+            let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_));
             if left.ty == Ty::Prim(PrimTy::Str) || right.ty == Ty::Prim(PrimTy::Str) {
                 let not = if op == BinOp::Ne { "!" } else { "" };
                 return Val { code: format!("({not}hkl_str_eq({}, {}))", left.code, right.code), ty, lvalue: false };

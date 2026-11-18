@@ -43,6 +43,7 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
         returns_ref: false,
         globals: HashSet::new(),
         discard: false,
+        loop_depths: Vec::new(),
     };
     for item in &module.items {
         match &item.kind {
@@ -126,6 +127,8 @@ struct Var {
     /// Stands for a value that is not stored in a variable. It is gone at the end of
     /// the statement that made it.
     temp: bool,
+    /// Stands for the place where a closure keeps what it captures.
+    env: bool,
 }
 
 /// The state of every variable at one point of the function.
@@ -164,6 +167,8 @@ struct Checker<'a> {
     globals: HashSet<String>,
     /// The value of the expression checked next is not used by anything.
     discard: bool,
+    /// For every loop around the current point: how deep its body is nested.
+    loop_depths: Vec<usize>,
 }
 
 /// The names a pattern gives to parts of the value it matches.
@@ -211,7 +216,7 @@ impl<'a> Checker<'a> {
     /// a slice, a `str`, or a type with such a field.
     fn syntax_view(&self, ty: &Type, seen: &mut HashSet<String>) -> bool {
         match &ty.kind {
-            TypeKind::Ref { .. } | TypeKind::Borrow { .. } | TypeKind::Slice(_) | TypeKind::Prim(PrimTy::Str) => true,
+            TypeKind::Ref { .. } | TypeKind::Borrow { .. } | TypeKind::Slice(_) | TypeKind::Prim(PrimTy::Str) | TypeKind::Function { .. } => true,
             TypeKind::Path(path) => {
                 path.generics.iter().any(|g| self.syntax_view(g, seen)) || self.named_view(&path.segments[0], seen)
             }
@@ -240,7 +245,8 @@ impl<'a> Checker<'a> {
 
     fn ty_view(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Ref(_) | Ty::Borrow(_) | Ty::Slice(_) | Ty::Prim(PrimTy::Str) => true,
+            // A function value may be a closure, which refers to what it captures.
+            Ty::Ref(_) | Ty::Borrow(_) | Ty::Slice(_) | Ty::Prim(PrimTy::Str) | Ty::Function(..) => true,
             Ty::Named(name, args) => args.iter().any(|a| self.ty_view(a)) || self.named_view(name, &mut HashSet::new()),
             Ty::Variant(name, _) => self.named_view(name, &mut HashSet::new()),
             Ty::Failable(inner) | Ty::Heap(inner) | Ty::Array(inner, _) => self.ty_view(inner),
@@ -293,6 +299,7 @@ impl<'a> Checker<'a> {
             dead: false,
             alive_until: 0,
             temp: false,
+            env: false,
         });
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(id);
@@ -315,13 +322,41 @@ impl<'a> Checker<'a> {
             dead: false,
             alive_until: 0,
             temp: true,
+            env: false,
+        });
+        id
+    }
+
+    /// A stand-in for the place where a closure keeps what it captures. That place
+    /// belongs to the function, and is filled again each time a loop comes round: so
+    /// the closure may not leave the function, nor the loop it is made in.
+    fn env_var(&mut self) -> usize {
+        let id = self.vars.len();
+        self.vars.push(Var {
+            name: "what the closure captures".to_string(),
+            depth: self.loop_depths.last().copied().unwrap_or(0),
+            state: State::Set,
+            kind: Kind::Value,
+            from_caller: false,
+            view: false,
+            holds: Vec::new(),
+            dead: false,
+            alive_until: 0,
+            temp: false,
+            env: true,
         });
         id
     }
 
     /// How a variable is named in a message.
     fn shown(&self, id: usize) -> String {
-        if self.vars[id].temp { "a temporary value".to_string() } else { format!("`{}`", self.vars[id].name) }
+        if self.vars[id].temp {
+            "a temporary value".to_string()
+        } else if self.vars[id].env {
+            "what a closure captures".to_string()
+        } else {
+            format!("`{}`", self.vars[id].name)
+        }
     }
 
     /// Reports a value that leaves a block or an arm while it still refers to a
@@ -398,7 +433,12 @@ impl<'a> Checker<'a> {
         for loan in loans {
             let target = &self.vars[loan.on];
             if target.depth > self.vars[holder].depth && !target.from_caller {
-                let msg = if target.temp {
+                let msg = if target.env {
+                    format!(
+                        "`{}` would keep a closure made inside this loop, but what the closure captures is replaced when the loop comes round again: use the closure inside the loop",
+                        self.vars[holder].name
+                    )
+                } else if target.temp {
                     format!(
                         "`{}` would keep a reference to a temporary value, which is gone at the end of the statement",
                         self.vars[holder].name
@@ -571,6 +611,8 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Return(Some(value)) => self.mentions(value, loop_end),
+            // Only what it captures; its body is a function of its own.
+            ExprKind::Closure(closure) => each(self, &closure.captures),
             _ => {}
         }
     }
@@ -816,9 +858,25 @@ impl<'a> Checker<'a> {
                     None => Vec::new(),
                 }
             }
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call { callee, args } => {
+                let held = self.callee(callee, args);
                 let args: Vec<&Expr> = args.iter().collect();
-                self.call(false, &args, expr)
+                let mut loans = self.call(false, &args, expr);
+                // What a closure hands back may point at what it captured.
+                if self.is_view(expr) {
+                    loans.extend(held);
+                }
+                loans
+            }
+            ExprKind::Closure(closure) => {
+                let captures: Vec<&Expr> = closure.captures.iter().collect();
+                let mut loans = self.call(false, &captures, expr);
+                if !captures.is_empty() {
+                    let env = self.env_var();
+                    loans.push(Loan { on: env, mutable: false });
+                }
+                self.closure_body(closure);
+                loans
             }
             ExprKind::MethodCall { recv, args, .. } => {
                 let mut all: Vec<&Expr> = vec![recv];
@@ -960,6 +1018,7 @@ impl<'a> Checker<'a> {
         let before = self.snapshot();
         let mut exits = vec![before.clone()];
         let mut entries = vec![before];
+        self.loop_depths.push(self.scopes.len());
         for _ in 0..2 {
             self.join(&entries);
             self.diverged = false;
@@ -975,8 +1034,102 @@ impl<'a> Checker<'a> {
             exits.extend(ctx.continues);
             exits.extend(ctx.breaks);
         }
+        self.loop_depths.pop();
         self.diverged = false;
         self.join(&exits);
+    }
+
+    /// The function of a call. Calling a function kept in a variable uses whatever that
+    /// function captured: returns the loans it carries.
+    fn callee(&mut self, callee: &Expr, args: &[Expr]) -> Vec<Loan> {
+        let ExprKind::Path(segments) = &callee.kind else {
+            return self.expr(callee);
+        };
+        let Some(id) = (segments.len() == 1).then(|| self.lookup(&segments[0].name)).flatten() else { return Vec::new() };
+        let name = self.vars[id].name.clone();
+        let held = self.read(id, callee.span);
+        let pos = callee.span.start;
+        for loan in &held {
+            if loan.on == id {
+                continue;
+            }
+            let target = self.vars[loan.on].name.clone();
+            // Something else that refers to a captured variable is in the way, just as
+            // if the variable were used here directly.
+            let other = self.vars.iter().enumerate().find_map(|(holder, var)| {
+                let in_the_way = holder != id
+                    && holder != loan.on
+                    && self.alive(holder, pos)
+                    && var.holds.iter().any(|l| l.on == loan.on && (loan.mutable || l.mutable));
+                in_the_way.then(|| var.name.clone())
+            });
+            if let Some(other) = other {
+                let what = if loan.mutable { "changes" } else { "reads" };
+                self.err(format!("calling `{name}` {what} `{target}`, but `{other}` still refers to it"), callee.span);
+            }
+            // An argument that hands over the same variable.
+            for arg in args {
+                let Some((mode, place)) = self.mode_of(arg) else { continue };
+                if self.root(place) != Some(loan.on) {
+                    continue;
+                }
+                if mode == Mode::Borrow || (loan.mutable && mode == Mode::Ref) {
+                    self.err(format!("`{target}` is passed to `{name}`, which has captured it already, and one of the two changes it"), arg.span);
+                }
+            }
+        }
+        held
+    }
+
+    /// Checks the body of a closure. It is a function of its own: what it captures
+    /// comes in like a parameter passed with that mode.
+    fn closure_body(&mut self, closure: &Closure) {
+        let vars = std::mem::take(&mut self.vars);
+        let scopes = std::mem::take(&mut self.scopes);
+        let loops = std::mem::take(&mut self.loops);
+        let loop_depths = std::mem::take(&mut self.loop_depths);
+        let last_use = std::mem::take(&mut self.last_use);
+        let outer = (self.diverged, self.returns_view, self.returns_ref, self.discard);
+
+        self.diverged = false;
+        self.returns_ref = matches!(closure.ret_mode, Mode::Ref | Mode::Borrow);
+        self.returns_view = self.returns_ref || self.syntax_view(&closure.ret, &mut HashSet::new());
+        self.mentions_block(&closure.body, None);
+        self.open_scope();
+        let mut incoming: Vec<(&str, Mode, bool)> = Vec::new();
+        for capture in &closure.captures {
+            if let Some((mode, name)) = capture_of(capture) {
+                incoming.push((name, mode, self.is_view(capture)));
+            }
+        }
+        for param in &closure.params {
+            if let ParamKind::Named { ty, name } = &param.kind {
+                incoming.push((name, param.mode, self.syntax_view(ty, &mut HashSet::new())));
+            }
+        }
+        for (name, mode, is_view) in incoming {
+            let kind = match mode {
+                Mode::Ref => Kind::Shared,
+                Mode::Borrow => Kind::Mut,
+                _ if is_view => Kind::Shared,
+                _ => Kind::Value,
+            };
+            let id = self.declare(name, State::Set, kind, Vec::new());
+            if kind != Kind::Value {
+                self.vars[id].from_caller = true;
+                self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut }];
+            }
+        }
+        self.discard = true;
+        self.block(&closure.body);
+        self.close_scope();
+
+        self.vars = vars;
+        self.scopes = scopes;
+        self.loops = loops;
+        self.loop_depths = loop_depths;
+        self.last_use = last_use;
+        (self.diverged, self.returns_view, self.returns_ref, self.discard) = outer;
     }
 
     /// A call, or anything else that takes several values at once. The borrows of all

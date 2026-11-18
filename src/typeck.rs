@@ -1304,7 +1304,47 @@ impl<'a> Checker<'a> {
                 Ty::Never
             }
             ExprKind::Break | ExprKind::Continue => Ty::Never,
+            ExprKind::Closure(closure) => self.closure(closure),
         }
+    }
+
+    /// Checks a closure and returns its type: a `function<...>`.
+    fn closure(&mut self, closure: &'a Closure) -> Ty {
+        let mut scope = HashMap::new();
+        for capture in &closure.captures {
+            let Some((mode, name)) = capture_of(capture) else { continue };
+            let ty = self.infer(capture);
+            // Inside, a captured variable is like a parameter passed with that mode.
+            scope.insert(name.to_string(), Local { ty: with_mode(mode, strip(&ty).clone()), mutable: false });
+        }
+        let mut params = Vec::new();
+        for param in &closure.params {
+            let ParamKind::Named { ty, name } = &param.kind else { continue };
+            let ty = with_mode(param.mode, self.lower_here(ty));
+            self.type_bounds(&ty, param.span);
+            self.param_mode(param.mode, &ty, param.span);
+            scope.insert(name.clone(), Local { ty: ty.clone(), mutable: false });
+            params.push(ty);
+        }
+        let ret = with_mode(closure.ret_mode, self.lower_here(&closure.ret));
+        self.type_bounds(&ret, closure.ret.span);
+
+        let outer_scopes = std::mem::replace(&mut self.scopes, vec![scope]);
+        let outer_ret = std::mem::replace(&mut self.ret, ret.clone());
+        let outer_unsafe = std::mem::replace(&mut self.unsafe_depth, 0);
+        let end = self.block(&closure.body);
+        let wanted = strip(&ret).clone();
+        if end != Ty::Never && wanted != void() && wanted != Ty::Unknown {
+            let body = closure.body.span;
+            self.err(
+                format!("this closure must end with `return`: it has to hand back a `{wanted}`"),
+                Span { start: body.end.saturating_sub(1), end: body.end },
+            );
+        }
+        self.unsafe_depth = outer_unsafe;
+        self.ret = outer_ret;
+        self.scopes = outer_scopes;
+        Ty::Function(params, Box::new(ret))
     }
 
     fn path_value(&mut self, segments: &'a [PathSegment], span: Span) -> Ty {

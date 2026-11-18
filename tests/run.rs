@@ -1063,3 +1063,141 @@ fn nested_patterns_are_checked() {
     );
     fails(&format!("{decls} int f(copy int n) {{ return switch by n {{ a => 1, b => 2, }}; }}"), "there is already an arm that takes everything else");
 }
+
+#[test]
+fn closures() {
+    let decls = format!(
+        "{SHOW}
+        int apply(copy function<int(copy int)> f, copy int x) {{ return f(copy x); }}
+        int twice(copy int x) {{ return x * 2; }}
+        void each(ref List<int> items, copy function<void(copy int)> action) {{ for (int item in ref items) {{ action(copy item); }} }}
+        List<int> keep(ref List<int> items, copy function<bool(copy int)> wanted) {{
+            mut List<int> out = new List<int>();
+            for (int item in ref items) {{ if wanted(copy item) {{ (borrow out).push(copy item); }} }}
+            return out;
+        }}
+        type Counter {{ int count; }}
+        extend Counter {{
+            public void add_all(borrow self, ref List<int> items) {{
+                each(ref items, function void(copy int x) with (borrow self) {{ self.count += x; }});
+            }}
+        }}
+        T pick<T>(ref List<T> items, copy function<bool(ref T, ref T)> better) {{
+            mut int best = 0;
+            for (int i in 0..(ref items).len()) {{ if better(ref items[i], ref items[best]) {{ best = copy i; }} }}
+            return copy items[best];
+        }}
+        int largest_below<T>(ref List<int> items, copy int limit, copy T unused) {{
+            return pick(ref items, function bool(ref int a, ref int b) with (copy limit) {{ return a < limit && (a > b || b >= limit); }});
+        }}"
+    );
+    let body = "
+        int n = 10;
+        function<int(copy int)> add_n = function int(copy int x) with (copy n) { return x + n; };
+        show(add_n(5)); show(apply(copy add_n, 1)); show(apply(twice, 4));
+        show(apply(function int(copy int x) { return x * x; }, 9));
+
+        mut int total = 0;
+        function<void(copy int)> add = function void(copy int x) with (borrow total) { total += x; };
+        add(3); add(4);
+        show(copy total);
+
+        mut List<int> numbers = new List<int>();
+        for (int i in 0..8) { (borrow numbers).push(copy i); }
+        mut int sum = 0;
+        each(ref numbers, function void(copy int x) with (borrow sum) { sum += x; });
+        show(copy sum);
+        int limit = 5;
+        List<int> small = keep(ref numbers, function bool(copy int x) with (copy limit) { return x < limit; });
+        show((ref small).len());
+        (borrow numbers).sort_by(function bool(ref int a, ref int b) { return a > b; });
+        show(copy numbers[0]);
+
+        mut Counter counter = new Counter(100);
+        (borrow counter).add_all(ref numbers);
+        show(copy counter.count);
+
+        // A closure that reads through a reference, and one that makes another.
+        String name = new String(\"hkl\");
+        function<int()> length = function int() with (ref name) { return (ref name).len(); };
+        show(length());
+        function<int(copy int)> shifted = function int(copy int x) with (copy add_n) { return add_n(copy x) + 1; };
+        show(shifted(1));
+        show(largest_below(ref numbers, 6, true));
+
+        // One made in a loop sees the values of that round.
+        mut int acc = 0;
+        for (int i in 0..4) {
+            function<int()> scaled = function int() with (copy i, copy n) { return i * n; };
+            acc += scaled();
+        }
+        show(copy acc);
+        show((add_n == add_n) as int);";
+    let Some(text) = output("closures", &decls, body) else { return };
+    assert_eq!(text, "15\n11\n8\n81\n7\n28\n5\n7\n128\n3\n12\n5\n60\n1\n");
+}
+
+#[test]
+fn closures_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = driver::with_prelude(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let passes = |source: &str| {
+        let full = driver::with_prelude(source);
+        if let Err(diags) = driver::check(&full) {
+            let errors: Vec<_> = diags.into_iter().filter(|d| !d.is_warning).collect();
+            assert!(errors.is_empty(), "{errors:#?}");
+        }
+    };
+    // What is not captured is out of reach.
+    fails(
+        "int f(copy int n) { function<int()> g = function int() { return n; }; return g(); }",
+        "`n` belongs to the function around this closure: capture it",
+    );
+    fails("int f() { function<int()> g = function int() with (copy missing) { return 1; }; return g(); }", "cannot find `missing`");
+    fails("int f(copy int n) { function<int()> g = function int() with (n) { return n; }; return g(); }", "say how the closure captures");
+    fails("int f(move String s) { function<int()> g = function int() with (move s) { return 1; }; return g(); }", "captures with `copy`, `ref` or `borrow`");
+    fails("int f(move String s) { function<int()> g = function int() with (copy s) { return 1; }; return g(); }", "owns a resource");
+    fails("int f(copy int n) { function<int()> g = function int() with (copy n, ref n) { return n; }; return g(); }", "`n` is captured twice");
+    // The body is checked like a function.
+    fails("int f() { function<int()> g = function int() { return true; }; return g(); }", "expected `int`, found `bool`");
+    fails("int f() { function<int()> g = function int() { }; return g(); }", "this closure must end with `return`");
+    fails("int f() { function<int()> g = function bool() { return true; }; return g(); }", "expected `function<int()>`");
+    fails("int f(copy int n) { function<void()> g = function void() with (ref n) { n = 2; }; g(); return n; }", "`n`");
+    // A captured variable stays borrowed for as long as the closure is used.
+    fails(
+        "int f() { mut int total = 0; function<void()> g = function void() with (borrow total) { total += 1; }; total = 5; g(); return total; }",
+        "`total` cannot be changed here: `g` still refers to it",
+    );
+    fails(
+        "int f() { mut int total = 0; function<void()> g = function void() with (borrow total) { total += 1; }; int seen = copy total; g(); return seen; }",
+        "`g` has borrowed it for changing",
+    );
+    fails(
+        "void change(borrow int x) { x += 1; } int f() { mut int total = 0; function<void(borrow int)> g = function void(borrow int x) with (borrow total) { total += 1; x += 1; }; g(borrow total); return total; }",
+        "`total`",
+    );
+    fails(
+        "int f() { mut String s = new String(\"a\"); function<int()> g = function int() with (ref s) { return (ref s).len(); }; String t = move s; return g(); }",
+        "`s` cannot be moved: `g` still refers to it",
+    );
+    // A closure cannot outlive what it captures.
+    fails(
+        "function<int()> f(copy int n) { return function int() with (copy n) { return n; }; }",
+        "this returns a reference to what a closure captures",
+    );
+    fails(
+        "function<int()> f(copy int n) { function<int()> g = function int() with (copy n) { return n; }; return g; }",
+        "this returns a reference to what a closure captures",
+    );
+    fails(
+        "int f() { mut function<int()> last = function int() { return 0; }; for (int i in 0..3) { last = function int() with (copy i) { return i; }; } return last(); }",
+        "`last` would keep a closure made inside this loop",
+    );
+    // One that captures nothing is a plain function and can go anywhere.
+    passes("function<int(copy int)> f() { return function int(copy int x) { return x + 1; }; } int main() { return f()(1); }");
+    passes("int f() { mut int total = 0; function<void()> g = function void() with (borrow total) { total += 1; }; g(); g(); return total; }");
+    passes("int f(copy bool flag) { int a = 1; mut function<int()> g = function int() { return 0; }; if flag { g = function int() with (copy a) { return a; }; } return g(); }");
+}

@@ -299,6 +299,30 @@ pub enum ExprKind {
     Return(Option<Box<Expr>>),
     Break,
     Continue,
+    /// `function int(copy int x) with (copy n, borrow total) { ... }`
+    Closure(Box<Closure>),
+}
+
+/// A function written where it is used. It sees the variables around it only through
+/// the list after `with`, which says how each one is captured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closure {
+    pub ret_mode: Mode,
+    pub ret: Type,
+    pub params: Vec<Param>,
+    /// Each one is `copy name`, `ref name` or `borrow name`; the name may be `self`.
+    pub captures: Vec<Expr>,
+    pub body: Block,
+}
+
+/// The mode and the name of one capture of a closure.
+pub fn capture_of(capture: &Expr) -> Option<(Mode, &str)> {
+    let ExprKind::Mode { mode, expr } = &capture.kind else { return None };
+    match &expr.kind {
+        ExprKind::SelfValue => Some((*mode, "self")),
+        ExprKind::Path(segments) if segments.len() == 1 => Some((*mode, segments[0].name.as_str())),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

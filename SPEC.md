@@ -273,8 +273,42 @@ show(chosen(4));
   `(button.on_press)(50)`.
 - Function values can be compared with `==`, and copied freely.
 - A generic function and an `extern` function cannot be used as values; wrap them in an
-  ordinary function. A function value cannot carry variables from where it was made
-  (there are no closures).
+  ordinary function.
+
+### Closures
+
+A closure is a function written where it is used. It is a function value like any other.
+
+```
+int limit = 5;
+mut int total = 0;
+
+List<int> small = keep(ref numbers, function bool(copy int x) with (copy limit) { return x < limit; });
+each(ref numbers, function void(copy int x) with (borrow total) { total += x; });
+
+function<int(copy int)> square = function int(copy int x) { return x * x; };
+```
+
+- It is written `function Result(parameters) with (captures) { body }`: a declaration
+  without a name. The result may carry a mode, as in `function ref Item(...)`.
+- The body sees its parameters, what it captures, and everything at module level. A
+  variable of the function around it is out of reach unless it is listed after `with`.
+  Nothing is captured silently.
+- Each capture says how: `copy name` takes the value as it is now, `ref name` reads the
+  variable, `borrow name` may change it. `self` can be captured the same way. Inside the
+  body the name behaves like a parameter passed with that mode. A closure cannot own a
+  value, so there is no `move` or `deep` capture.
+- No memory is allocated. What a closure captures is kept in the function that makes it,
+  so a closure that captures something cannot leave that function: it cannot be returned,
+  and one made inside a loop cannot be kept past the round of the loop that made it. It
+  can be passed down to any function that is called. A closure that captures nothing is
+  a plain function and can go anywhere.
+- A variable captured with `ref` or `borrow` stays borrowed for as long as the closure is
+  used, by the same rules as a reference: while a closure holds `borrow total`, `total`
+  cannot be read or changed directly.
+- In the generated C a function value is a pair: a pointer to the code and a pointer to
+  what was captured, which the code takes as a hidden first argument. For a plain
+  function the second pointer is null.
 
 ## Optional values and errors
 
@@ -290,6 +324,14 @@ show(chosen(4));
 - `switch by` looks inside instead of passing the failure on. A `T?` has the cases `some`
   and `none`; a `T!` has `ok` and `error`. A name after the case stands for the value it
   carries. Both cases must be handled, or a `default` given.
+- A pattern can hold patterns. What follows a variant or a case is a name, `_`, a
+  literal, or another variant or case: `Maybe::Just Shape::Circle r`, `Token::Number 0`,
+  `some 4`, `ok Shape::Empty`, `Tree::Branch (Tree::Leaf a, right)`. A value in a
+  `heap<T>` is matched as the `T` it holds. A name alone as a whole arm takes everything
+  else, like `default`, and names it.
+- Arms are tried in the order written. Every case must be handled by the arms taken
+  together: `Maybe::Just true` and `Maybe::Just false` cover `Maybe::Just`, while
+  `Token::Number 0` alone does not cover `Token::Number`.
 
 ```
 switch by divide(a, b) {
@@ -364,6 +406,11 @@ Imports:
   in front: `shapes::area(...)`, `shapes::Rect`, or the full `geometry::shapes::area(...)`.
 - If two imported modules have a `public` declaration of the same name, a use must say
   which one: `circles::area(2)`. A file's own declaration wins over an imported one.
+- `import geometry::shapes as geo;` gives the module another name: `geo::area(...)`. The
+  names are still usable directly; only the name in front changes.
+- `import geometry::shapes::{area, Rect};` takes only the listed names. The others cannot
+  be used, with or without the module in front. This is how two modules that share names
+  are used side by side.
 - A method that implements an interface is reachable wherever the interface is.
 - A type with a private field can only be made with `new` in its own file, unless it has
   a `public` constructor.
@@ -644,6 +691,9 @@ The prelude and the standard library are described under "Modules and packages".
    checker, interfaces and generics, C code generation, modules, borrow checker.
 2. Done: imports with per-file visibility, packages, and a standard library with text
    helpers, files, command-line arguments, running commands, and a map.
+   The compiler reports every syntax error of a run, not only the first: after one it
+   skips to the end of the statement or declaration and goes on. Names and types are
+   only checked once the syntax is right.
 3. Rewrite the compiler in hkl.
 
 ## Open questions
@@ -652,3 +702,6 @@ The prelude and the standard library are described under "Modules and packages".
 - Syntax for defining the `auto` implementation of a user interface whose methods need
   something from the type. For now `auto` works when every method has a body.
 - Standard library scope needed for self-hosting.
+- Package versions and downloading packages: deferred.
+- Closures that own what they capture, so they can be returned and stored. That needs an
+  explicit place for the captured values (`heap`), since nothing is allocated silently.

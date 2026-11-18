@@ -475,6 +475,16 @@ impl Linker<'_> {
                 self.expr(cond);
                 self.block(body);
             }
+            ExprKind::Closure(closure) => {
+                self.ty(&mut closure.ret);
+                for param in &mut closure.params {
+                    if let ParamKind::Named { ty, .. } = &mut param.kind {
+                        self.ty(ty);
+                    }
+                }
+                self.exprs(&mut closure.captures);
+                self.block(&mut closure.body);
+            }
             ExprKind::For { ty, iter, body, .. } => {
                 self.ty(ty);
                 self.expr(iter);

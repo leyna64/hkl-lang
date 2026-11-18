@@ -1,0 +1,43 @@
+// Closures: functions written where they are used. What they take from the function
+// around them is listed after `with`, each with the mode it is captured by.
+
+void each(ref List<int> items, copy function<void(copy int)> action) {
+    for (int item in ref items) {
+        action(copy item);
+    }
+}
+
+List<int> keep(ref List<int> items, copy function<bool(copy int)> wanted) {
+    mut List<int> out = new List<int>();
+    for (int item in ref items) {
+        if wanted(copy item) {
+            (borrow out).push(copy item);
+        }
+    }
+    return out;
+}
+
+int main() {
+    mut List<int> numbers = new List<int>();
+    for (int i in 0..10) {
+        (borrow numbers).push((i * 7) % 10);
+    }
+
+    // `copy limit` takes the value as it is now.
+    int limit = 5;
+    List<int> small = keep(ref numbers, function bool(copy int x) with (copy limit) { return x < limit; });
+
+    // `borrow total` lets the closure change the variable.
+    mut int total = 0;
+    each(ref small, function void(copy int x) with (borrow total) { total += x; });
+    print("sum of the small ones: ");
+    print_int(copy total);
+    println("");
+
+    // A closure that captures nothing is a plain function.
+    (borrow numbers).sort_by(function bool(ref int a, ref int b) { return a > b; });
+    print("largest: ");
+    print_int(copy numbers[0]);
+    println("");
+    return 0;
+}
