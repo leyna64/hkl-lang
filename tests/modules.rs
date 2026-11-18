@@ -325,7 +325,7 @@ fn a_debug_build_names_the_hkl_lines() {
     let main = program("debug_lines", &[("main.hkl", "import helper;\n\nint main() {\n    int a = twice(2);\n    return a - 4;\n}\n"), ("helper.hkl", "public int twice(copy int n) {\n    return n * 2;\n}\n")]);
     let (map, result) = driver::check_files(&main);
     let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
-    let options = hklc::codegen::Options { opaque_pointers: driver::opaque_pointers(), release: false, debug: driver::debug_files(&map) };
+    let options = hklc::codegen::Options { opaque_pointers: driver::opaque_pointers(), release: false, debug: driver::debug_files(&map), everything: false };
     let ir = driver::emit_llvm(&checked, options).unwrap();
     // Every function and every line that has a statement is known to the debugger.
     for wanted in ["DISubprogram(name: \"main\"", "DISubprogram(name: \"twice\"", "!DILocation(line: 4,", "!DILocation(line: 5,", "!DILocation(line: 2,"] {
@@ -349,7 +349,7 @@ fn the_code_is_written_for_both_kinds_of_llvm() {
     let (map, result) = driver::check_files(&main);
     let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
     let with = |opaque_pointers: bool| {
-        let options = hklc::codegen::Options { opaque_pointers, release: false, debug: Vec::new() };
+        let options = hklc::codegen::Options { opaque_pointers, release: false, debug: Vec::new(), everything: false };
         driver::emit_llvm(&checked, options).unwrap()
     };
     // From LLVM 15 on every pointer is `ptr`; before that pointers have a type.
@@ -462,15 +462,42 @@ fn a_program_is_one_file_of_llvm_ir() {
     let (map, result) = driver::check_files(&main);
     let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
     let ir = driver::emit(&checked).unwrap();
-    for defined in ["define internal i8* @hkl_f_hkl_alloc(", "define internal ptr @hkl_f_hkl_alloc("] {
-        if ir.contains(defined) {
-            // What it needs from the system are functions of the C library.
-            assert!(ir.contains("declare") && ir.contains("@malloc(") && ir.contains("@memcpy("));
-            assert!(ir.lines().filter(|line| line.starts_with("declare ")).all(|line| !line.contains("@hkl_")), "a function is left to C");
-            return;
-        }
+    let defined = |name: &str| ir.lines().any(|line| line.starts_with("define ") && line.contains(&format!("@{name}(")));
+    // The runtime is hkl code in the same file, and what it needs from the system are
+    // functions of the C library.
+    assert!(defined("hkl_f_println") && defined("hkl_f_hkl_out") && defined("hkl_f_hkl_flush"), "the runtime is not part of the program");
+    assert!(ir.contains("@malloc(") && ir.contains("@memcpy("));
+    assert!(ir.lines().filter(|line| line.starts_with("declare ")).all(|line| !line.contains("@hkl_")), "a function is left to C");
+    // Only what `main` reaches is there.
+    for unused in ["hkl_f_read_line", "hkl_f_print_float", "hkl_f_hkl_exit", "hkl_f_hkl_c_string", "hkl_m_String_push_float", "hkl_f_unused"] {
+        assert!(!defined(unused), "`{unused}` is generated, but nothing calls it");
     }
-    panic!("the runtime is not part of the program");
+    let count = ir.lines().filter(|line| line.starts_with("define ")).count();
+    assert!(count < 80, "{count} functions for a program that prints one line");
+    // A tool that wants to know whether everything can be built asks for all of it.
+    let all = driver::emit_llvm(&checked, hklc::codegen::Options { opaque_pointers: driver::opaque_pointers(), ..Default::default() }).unwrap();
+    assert!(all.contains("@hkl_f_read_line(") && all.lines().filter(|line| line.starts_with("define ")).count() > count);
+}
+
+#[test]
+fn the_generated_code_is_not_left_behind() {
+    if !driver::compiler().arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let main = program("no_ll", &[("main.hkl", "import std::io; int unused() { return 1; } int main() { println(\"hi\"); return 0; }")]);
+    let dir = main.parent().unwrap().to_path_buf();
+    let build = |extra: &[&str]| {
+        let exe = dir.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_hklc")).arg("build").arg(&main).arg("-o").arg(&exe).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(exe.is_file());
+    };
+    let has_ir = || std::fs::read_dir(&dir).unwrap().any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "ll" || ext == "c"));
+    build(&[]);
+    assert!(!has_ir(), "the generated code was left next to the program");
+    build(&["--keep-llvm"]);
+    let kept = std::fs::read_to_string(dir.join("app.ll")).expect("`--keep-llvm` keeps the generated code");
+    assert!(kept.contains("@hkl_f_main(") && !kept.contains("@hkl_f_unused("));
 }
 
 #[test]

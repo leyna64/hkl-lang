@@ -533,7 +533,7 @@ impl<'a> Gen<'a> {
         // Everything without generic parameters is generated; the rest follows from its uses.
         for item in &module.items {
             match &item.kind {
-                ItemKind::Fn(f) if type_param_names(&f.generics).is_empty() && !Self::has_dynamic(f) => {
+                ItemKind::Fn(f) if self.options.everything && type_param_names(&f.generics).is_empty() && !Self::has_dynamic(f) => {
                     self.request(Instance { decl: f, c: format!("hkl_f_{}", f.name), self_ty: None, map: none.clone(), narrow: Vec::new() });
                 }
                 ItemKind::Extern(block) => {
@@ -545,7 +545,7 @@ impl<'a> Gen<'a> {
                         }
                     }
                 }
-                ItemKind::Extend(ext) if type_param_names(&ext.generics).is_empty() => {
+                ItemKind::Extend(ext) if self.options.everything && type_param_names(&ext.generics).is_empty() => {
                     let self_ty = self.lower(&ext.target, None, &none);
                     if let ExtendBody::Methods(methods) = &ext.body {
                         for f in methods.iter().filter(|f| type_param_names(&f.generics).is_empty()) {
@@ -561,6 +561,11 @@ impl<'a> Gen<'a> {
                 }
                 _ => {}
             }
+        }
+        // A program is `main` and what it reaches. The checks of whole-number
+        // arithmetic are part of every program.
+        for name in ["main", "hkl_overflow", "hkl_div_zero"] {
+            self.reach(name);
         }
         // Generate in the order the instances were asked for.
         while !self.pending.is_empty() {
@@ -677,6 +682,21 @@ impl<'a> Gen<'a> {
             }
             let text = self.leave_fn(saved, &format!("define i32 @main(i32 %argc, {p} %argv)"), "i32");
             self.code.push_str(&text);
+        }
+        // What the start of the program calls.
+        while !self.pending.is_empty() {
+            let instance = self.pending.remove(0);
+            self.function(&instance);
+        }
+    }
+
+    /// Makes sure the function `name` of the program is generated, if there is one
+    /// that can be generated as it stands.
+    pub(super) fn reach(&mut self, name: &str) {
+        if let Some((decl, false)) = self.fns.get(name).copied() {
+            if type_param_names(&decl.generics).is_empty() && !Self::has_dynamic(decl) {
+                self.request(Instance { decl, c: format!("hkl_f_{name}"), self_ty: None, map: HashMap::new(), narrow: Vec::new() });
+            }
         }
     }
 

@@ -412,10 +412,10 @@ pub fn compiler() -> std::process::Command {
     command
 }
 
-/// Generates LLVM IR the way a plain build does: checks in, no debugger, pointers
-/// written the way the clang on this machine reads them.
+/// Generates LLVM IR the way a plain build does: checks in, no debugger, only what
+/// `main` reaches, pointers written the way the clang on this machine reads them.
 pub fn emit(checked: &Checked) -> Result<String, Vec<Diag>> {
-    emit_llvm(checked, codegen::Options { opaque_pointers: opaque_pointers(), ..codegen::Options::default() })
+    emit_llvm(checked, codegen::Options { opaque_pointers: opaque_pointers(), everything: false, ..codegen::Options::default() })
 }
 
 /// Whether the clang on this machine wants pointers written as `ptr` (LLVM 15 and

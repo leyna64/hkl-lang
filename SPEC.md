@@ -795,12 +795,19 @@ unknown type, which fits everywhere.
 
 ## Code generation
 
-The compiler generates LLVM IR. `hklc build file.hkl [-o program]` writes `program.ll`
-next to the program and compiles it with clang. That one file is the whole program:
-the runtime (memory, output, the checks that stop a program) is hkl code in the
-built-in declarations and is compiled along with everything else. The only thing a
-program is linked with is the C library. `hklc run file.hkl` builds and runs.
-`hklc emit-llvm` prints the IR.
+The compiler generates LLVM IR and has clang turn it into a program:
+`hklc build file.hkl [-o program]`. `hklc run file.hkl` builds and runs.
+
+- The IR is an in-between step that nobody needs to see. It is written where temporary
+  files go and removed after the build; the only thing a build leaves is the program
+  (and, for `--debug`, what the debugger needs). `hklc build --keep-llvm` leaves it
+  next to the program as `program.ll`, and `hklc emit-llvm` prints it.
+- That one piece of IR is the whole program: the runtime (memory, output, the checks
+  that stop a program) is hkl code in the built-in declarations and is compiled along
+  with everything else. The only thing a program is linked with is the C library.
+- Only what the program uses is generated: `main`, the values of the module-level
+  variables, and everything those reach. A function that nothing calls is checked like
+  any other, but no code is made for it.
 
 - clang is the only tool needed. The IR is written for the LLVM the clang on the
   machine has: `ptr` for every pointer from LLVM 15 on, `i8*` with casts before that.

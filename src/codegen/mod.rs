@@ -59,11 +59,15 @@ pub struct Options {
     /// With files given, every statement carries the hkl line it comes from, so a
     /// debugger shows and steps through the hkl source.
     pub debug: Vec<DebugFile>,
+    /// Generate every function of the program. Otherwise only what `main` and the
+    /// values of the module-level variables reach is generated, which is all a program
+    /// needs; a tool that wants to know whether everything can be built asks for all.
+    pub everything: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { opaque_pointers: true, release: false, debug: Vec::new() }
+        Options { opaque_pointers: true, release: false, debug: Vec::new(), everything: true }
     }
 }
 

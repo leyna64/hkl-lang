@@ -158,6 +158,10 @@ impl<'a> Gen<'a> {
     /// Calls a function by name. Every argument is its type and its value. Returns the
     /// result, or nothing for `void`.
     pub(super) fn call(&mut self, ret: &str, callee: &str, args: &[(String, String)]) -> String {
+        // What is called is part of the program.
+        if let Some(name) = callee.strip_prefix("@hkl_f_") {
+            self.reach(name);
+        }
         let list: Vec<String> = args.iter().map(|(ll, op)| format!("{ll} {op}")).collect();
         let call = format!("call {ret} {callee}({})", list.join(", "));
         if ret == "void" {

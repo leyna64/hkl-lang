@@ -19,7 +19,9 @@ to build for a debugger: it then steps through the hkl source.
 
 `--shared-libc` (Windows) uses the C library that is installed on the machine instead
 of putting a copy of it into the program: about 10 KB instead of 110 KB, but the
-program then needs the Visual C++ runtime to be installed where it runs.";
+program then needs the Visual C++ runtime to be installed where it runs.
+
+`build --keep-llvm` leaves the generated LLVM IR next to the program, as `<name>.ll`.";
 
 fn report(diags: &[Diag], map: &SourceMap) {
     for diag in diags {
@@ -61,6 +63,7 @@ fn compile(file: &str, kind: Kind) -> Option<(String, driver::Link)> {
         opaque_pointers: driver::opaque_pointers(),
         release: kind == Kind::Release,
         debug: if kind == Kind::Debug { driver::debug_files(&map) } else { Vec::new() },
+        everything: false,
     };
     match driver::emit_llvm(&checked, options) {
         Ok(c) => Some((c, map.link.clone())),
@@ -71,13 +74,14 @@ fn compile(file: &str, kind: Kind) -> Option<(String, driver::Link)> {
     }
 }
 
-/// Writes the generated code next to the program and compiles it with clang. The
-/// program is linked with the C library and nothing else.
-fn build(file: &str, exe: &Path, kind: Kind, shared_libc: bool) -> bool {
+/// Compiles the generated code with clang. The program is linked with the C library
+/// and nothing else. The generated code is an in-between step: it is put where
+/// temporary files go and removed again, unless `keep` asks for it next to the program.
+fn build(file: &str, exe: &Path, kind: Kind, shared_libc: bool, keep: bool) -> bool {
     let Some((ir, link)) = compile(file, kind) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
-    let ir_path = dir.join(format!("{stem}.ll"));
+    let ir_path = if keep { dir.join(format!("{stem}.ll")) } else { std::env::temp_dir().join(format!("hklc-{}-{stem}.ll", std::process::id())) };
     if let Err(e) = std::fs::write(&ir_path, &ir) {
         eprintln!("cannot write {}: {e}", ir_path.display());
         return false;
@@ -103,6 +107,11 @@ fn build(file: &str, exe: &Path, kind: Kind, shared_libc: bool) -> bool {
         // The math functions are a separate library everywhere but on Windows.
         .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
         .status();
+    let built = matches!(&status, Ok(status) if status.success());
+    // Kept after a failure too: it is what the message is about.
+    if !keep && built {
+        let _ = std::fs::remove_file(&ir_path);
+    }
     match status {
         Ok(status) if status.success() => true,
         Ok(_) => {
@@ -174,7 +183,8 @@ fn main() -> ExitCode {
     };
     // Only clang's own linker setup on Windows knows these libraries by these names.
     let shared_libc = flag("--shared-libc") && std::env::var("HKL_CC").is_err();
-    let args: Vec<String> = args.into_iter().filter(|a| a != "--release" && a != "--debug" && a != "--shared-libc").collect();
+    let keep = flag("--keep-llvm");
+    let args: Vec<String> = args.into_iter().filter(|a| !["--release", "--debug", "--shared-libc", "--keep-llvm"].contains(&a.as_str())).collect();
     let (command, file, rest) = match args.as_slice() {
         [command, file, rest @ ..] => (command.as_str(), file.as_str(), rest),
         _ => {
@@ -229,8 +239,8 @@ fn main() -> ExitCode {
             }
             None => false,
         },
-        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.')), kind, shared_libc),
-        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe), kind, shared_libc),
+        ("build", []) => build(file, &PathBuf::from(file).with_extension(exe_suffix.trim_start_matches('.')), kind, shared_libc, keep),
+        ("build", [flag, exe]) if flag == "-o" => build(file, Path::new(exe), kind, shared_libc, keep),
         ("run", []) => {
             let dir = std::env::temp_dir().join(format!("hklc-run-{}", std::process::id()));
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -238,7 +248,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             let exe = dir.join(format!("program{exe_suffix}"));
-            let code = if build(file, &exe, kind, shared_libc) {
+            let code = if build(file, &exe, kind, shared_libc, false) {
                 match Command::new(&exe).status() {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(e) => {
