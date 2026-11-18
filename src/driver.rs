@@ -340,10 +340,10 @@ fn find_module(segments: &[String], package: Option<usize>, packages: &mut Vec<P
 }
 
 /// Compiles a checked program to C.
-/// Generates C in which every statement names the hkl line it comes from, so that a
-/// debugger shows and steps through the hkl source.
-pub fn emit_c_debug(checked: &Checked, map: &SourceMap) -> Result<String, Vec<Diag>> {
-    let files = map
+/// The files of a program as a debugger needs them: the full path of each, and where
+/// its lines start.
+pub fn debug_files(map: &SourceMap) -> Vec<codegen::DebugFile> {
+    map
         .files
         .iter()
         .map(|file| {
@@ -354,10 +354,41 @@ pub fn emit_c_debug(checked: &Checked, map: &SourceMap) -> Result<String, Vec<Di
             line_starts.extend(file.text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| file.start + i as u32 + 1));
             codegen::DebugFile { start: file.start, path, line_starts }
         })
-        .collect();
-    codegen::generate_with_lines(&checked.module, &checked.types, &checked.block_modes, files)
+        .collect()
 }
 
-pub fn emit_c(checked: &Checked) -> Result<String, Vec<Diag>> {
-    codegen::generate(&checked.module, &checked.types, &checked.block_modes)
+/// Generates LLVM IR for a checked program.
+pub fn emit_llvm(checked: &Checked, options: codegen::Options) -> Result<String, Vec<Diag>> {
+    codegen::generate_with(&checked.module, &checked.types, &checked.block_modes, options)
+}
+
+/// The program that turns the generated code into an executable: `clang`, or what
+/// `HKL_CC` names, for example `zig cc`.
+pub fn compiler() -> std::process::Command {
+    let named = std::env::var("HKL_CC").unwrap_or_default();
+    let mut words = named.split_whitespace();
+    let mut command = std::process::Command::new(words.next().unwrap_or("clang"));
+    command.args(words);
+    command
+}
+
+/// Generates LLVM IR the way a plain build does: checks in, no debugger, pointers
+/// written the way the clang on this machine reads them.
+pub fn emit(checked: &Checked) -> Result<String, Vec<Diag>> {
+    emit_llvm(checked, codegen::Options { opaque_pointers: opaque_pointers(), ..codegen::Options::default() })
+}
+
+/// Whether the clang on this machine wants pointers written as `ptr` (LLVM 15 and
+/// later) or as `i8*`. Without a clang to ask, the newer form is assumed.
+pub fn opaque_pointers() -> bool {
+    // `HKL_LLVM_POINTERS=opaque` or `=typed` decides without asking.
+    match std::env::var("HKL_LLVM_POINTERS").as_deref() {
+        Ok("opaque") => return true,
+        Ok("typed") => return false,
+        _ => {}
+    }
+    let Ok(output) = compiler().arg("--version").output() else { return true };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let version = text.split("version ").nth(1).and_then(|rest| rest.split('.').next()).and_then(|major| major.trim().parse::<u32>().ok());
+    version.is_none_or(|major| major >= 15)
 }

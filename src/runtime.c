@@ -106,7 +106,8 @@ void hkl_div_zero(void) {
     hkl_stop("division by zero", 16);
 }
 
-bool hkl_str_eq(hkl_str a, hkl_str b) {
+bool hkl_str_eq(const hkl_str* x, const hkl_str* y) {
+    hkl_str a = *x, b = *y;
     return a.len == b.len && memcmp(a.ptr, b.ptr, (size_t)a.len) == 0;
 }
 
@@ -118,9 +119,11 @@ uint8_t hkl_str_byte(hkl_str* text, int64_t index) {
     return text->ptr[hkl_index(index, text->len)];
 }
 
-hkl_str hkl_str_from(uint8_t* data, int64_t len) {
+/* A result that is not a number or a pointer is written through `out`: that is how
+   hkl calls C. */
+void hkl_str_from(hkl_str* out, uint8_t* data, int64_t len) {
     hkl_str text = { data, len };
-    return text;
+    *out = text;
 }
 
 void* hkl_alloc(int64_t size) {
@@ -172,10 +175,10 @@ int64_t hkl_arg_count(void) {
     return hkl_argc;
 }
 
-hkl_str hkl_arg(int64_t index) {
+void hkl_arg(hkl_str* out, int64_t index) {
     const char* word = hkl_argv[hkl_index(index, hkl_argc)];
     hkl_str text = { (const uint8_t*)word, (int64_t)strlen(word) };
-    return text;
+    *out = text;
 }
 
 /* The order of two texts, byte by byte: negative, zero or positive. */
@@ -224,9 +227,9 @@ int64_t hkl_line_read(void) {
     return hkl_line_len;
 }
 
-hkl_str hkl_line_text(void) {
+void hkl_line_text(hkl_str* out) {
     hkl_str text = { (const uint8_t*)hkl_line, hkl_line_len };
-    return text;
+    *out = text;
 }
 
 /* ----- std::math ----- */

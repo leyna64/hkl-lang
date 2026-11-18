@@ -212,7 +212,7 @@ fn modules_example_runs() {
         let rendered: Vec<String> = diags.iter().map(|d| map.render(d)).collect();
         panic!("{}", rendered.join("\n\n"));
     });
-    let c = driver::emit_c(&checked).unwrap_or_else(|diags| {
+    let c = driver::emit(&checked).unwrap_or_else(|diags| {
         let rendered: Vec<String> = diags.iter().map(|d| map.render(d)).collect();
         panic!("{}", rendered.join("\n\n"));
     });
@@ -325,13 +325,16 @@ fn a_debug_build_names_the_hkl_lines() {
     let main = program("debug_lines", &[("main.hkl", "import helper;\n\nint main() {\n    int a = twice(2);\n    return a - 4;\n}\n"), ("helper.hkl", "public int twice(copy int n) {\n    return n * 2;\n}\n")]);
     let (map, result) = driver::check_files(&main);
     let checked = result.unwrap_or_else(|diags| panic!("{:?}", diags.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
-    let c = driver::emit_c_debug(&checked, &map).unwrap();
-    let marks: Vec<&str> = c.lines().filter(|line| line.starts_with("#line ")).collect();
-    assert!(marks.iter().any(|m| m.starts_with("#line 4 \"") && m.ends_with("main.hkl\"")), "{marks:#?}");
-    assert!(marks.iter().any(|m| m.starts_with("#line 5 \"") && m.ends_with("main.hkl\"")), "{marks:#?}");
-    assert!(marks.iter().any(|m| m.starts_with("#line 2 \"") && m.ends_with("helper.hkl\"")), "{marks:#?}");
-    // Paths are written so that C reads them as they are.
-    assert!(marks.iter().all(|m| !m.contains('\\')), "{marks:#?}");
-    // A normal build has none.
-    assert!(!driver::emit_c(&checked).unwrap().contains("#line"));
+    let options = hklc::codegen::Options { opaque_pointers: driver::opaque_pointers(), release: false, debug: driver::debug_files(&map) };
+    let ir = driver::emit_llvm(&checked, options).unwrap();
+    // Every function and every line that has a statement is known to the debugger.
+    for wanted in ["DISubprogram(name: \"main\"", "DISubprogram(name: \"twice\"", "!DILocation(line: 4,", "!DILocation(line: 5,", "!DILocation(line: 2,"] {
+        assert!(ir.contains(wanted), "missing {wanted}");
+    }
+    assert!(ir.contains("!DIFile(filename: \"main.hkl\"") && ir.contains("!DIFile(filename: \"helper.hkl\""));
+    // Paths are written with `/`, which every debugger reads.
+    let files: Vec<&str> = ir.lines().filter(|line| line.contains("!DIFile(")).collect();
+    assert!(files.iter().all(|line| !line.contains('\\')), "{files:#?}");
+    // A normal build has none of it.
+    assert!(!driver::emit(&checked).unwrap().contains("!dbg"));
 }

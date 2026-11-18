@@ -14,7 +14,7 @@ import std::io; import std::list; import std::string;")
 }
 
 fn clang_available() -> bool {
-    Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success())
+    driver::compiler().arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 /// Compiles and runs a program. Returns its output and exit code.
@@ -28,20 +28,20 @@ fn run(name: &str, source: &str) -> Option<(String, i32)> {
         let rendered: Vec<String> = diags.iter().map(|d| d.render(name, &full)).collect();
         panic!("{}", rendered.join("\n\n"));
     });
-    let c = driver::emit_c(&checked).unwrap_or_else(|diags| {
+    let c = driver::emit(&checked).unwrap_or_else(|diags| {
         let rendered: Vec<String> = diags.iter().map(|d| d.render(name, &full)).collect();
         panic!("{}", rendered.join("\n\n"));
     });
 
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    let c_path = dir.join("program.c");
+    let c_path = dir.join("program.ll");
     let runtime_path = dir.join("hkl_runtime.c");
     let exe = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&c_path, c).unwrap();
     std::fs::write(&runtime_path, driver::RUNTIME_C).unwrap();
 
-    let compiled = Command::new("clang")
+    let compiled = driver::compiler()
         .args(["-std=c11", "-O1", "-w", "-fno-builtin"])
         .arg(&c_path)
         .arg(&runtime_path)
@@ -295,7 +295,7 @@ fn unsupported_features_are_reported() {
     let rejects = |source: &str, text: &str| {
         let full = with_std(source);
         let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
-        let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
+        let diags = driver::emit(&checked).expect_err("expected the code generator to refuse this");
         assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
     };
     rejects("void main() { float16 small = 1.5; }", "not supported");
@@ -425,7 +425,7 @@ fn a_generic_argument_that_cannot_be_worked_out_is_reported() {
     let source = "enum Maybe<T> { T Just, Nothing } void take<T>(ref Maybe<T> m) { } void main() { take(Maybe::Nothing); }";
     let full = with_std(source);
     let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
-    let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
+    let diags = driver::emit(&checked).expect_err("expected the code generator to refuse this");
     assert!(diags.iter().any(|d| d.msg.contains("write")), "{diags:#?}");
 }
 
@@ -699,15 +699,17 @@ fn dynamic_parameters_get_one_copy_per_variant() {
 
     // One copy per variant, and no general copy.
     let full = with_std(&source);
-    let c = driver::emit_c(&driver::check(&full).unwrap()).unwrap();
+    let c = driver::emit(&driver::check(&full).unwrap()).unwrap();
     for name in ["hkl_f_area__v_Circle(", "hkl_f_area__v_Rect(", "hkl_f_area__v_Empty(", "hkl_f_both__v_Empty__v_Circle("] {
         assert!(c.contains(name), "missing {name}");
     }
-    assert!(!c.contains("hkl_f_area("));
+    assert!(!c.contains("@hkl_f_area("));
     // Inside a copy the choice is already made: `doubled` for a rectangle calls the
     // rectangle copy of `area` directly.
-    let doubled_rect = c.split("static int64_t hkl_f_doubled__v_Rect(").nth(2).unwrap().split("\n}\n").next().unwrap();
-    assert!(doubled_rect.contains("hkl_f_area__v_Rect(") && !doubled_rect.contains("->tag"), "{doubled_rect}");
+    let doubled_rect = c.split("define internal i64 @hkl_f_doubled__v_Rect(").nth(1).unwrap().split("
+}
+").next().unwrap();
+    assert!(doubled_rect.contains("@hkl_f_area__v_Rect(") && !doubled_rect.contains("icmp eq i32"), "{doubled_rect}");
 }
 
 #[test]
@@ -827,7 +829,7 @@ fn a_part_of_a_temporary_with_its_own_destructor_stays() {
         int main() { String label = guard().label; return 0; }";
     let full = with_std(source);
     let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
-    let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
+    let diags = driver::emit(&checked).expect_err("expected the code generator to refuse this");
     assert!(diags.iter().any(|d| d.msg.contains("has its own `drop`")), "{diags:#?}");
 }
 

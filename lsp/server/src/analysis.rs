@@ -883,7 +883,7 @@ mod tests {
                 Err(diags) => (diags.iter().filter(|d| !d.is_warning).cloned().collect(), diags),
                 Ok(checked) => {
                     let mut all = checked.warnings.clone();
-                    all.extend(driver::emit_c(&checked).err().unwrap_or_default());
+                    all.extend(driver::emit(&checked).err().unwrap_or_default());
                     (Vec::new(), all)
                 }
             };

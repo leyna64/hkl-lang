@@ -7,7 +7,7 @@ use std::process::Command;
 use hklc::driver;
 
 fn clang_available() -> bool {
-    Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success())
+    driver::compiler().arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 /// The program with the imports nearly every test needs, unless it has them already.
@@ -32,16 +32,16 @@ fn run_with(name: &str, source: &str, args: &[&str]) -> Option<(String, i32)> {
     let (map, result) = driver::check_text("main.hkl", &with_std(source));
     let render = |diags: Vec<hklc::diag::Diag>| diags.iter().map(|d| map.render(d)).collect::<Vec<_>>().join("\n\n");
     let checked = result.unwrap_or_else(|diags| panic!("{}", render(diags)));
-    let c = driver::emit_c(&checked).unwrap_or_else(|diags| panic!("{}", render(diags)));
+    let c = driver::emit(&checked).unwrap_or_else(|diags| panic!("{}", render(diags)));
 
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("std").join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    let c_path = dir.join("program.c");
+    let c_path = dir.join("program.ll");
     let runtime_path = dir.join("hkl_runtime.c");
     let exe = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&c_path, c).unwrap();
     std::fs::write(&runtime_path, driver::RUNTIME_C).unwrap();
-    let compiled = Command::new("clang")
+    let compiled = driver::compiler()
         .args(["-std=c11", "-O1", "-w", "-fno-builtin"])
         .arg(&c_path)
         .arg(&runtime_path)

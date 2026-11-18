@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use hklc::diag::Diag;
+use hklc::codegen::Options;
 use hklc::driver::{self, SourceMap};
 use hklc::{lexer, parser};
 
@@ -9,7 +10,7 @@ const USAGE: &str = "usage:
   hklc lex <file.hkl>               print the tokens
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
-  hklc emit-c <file.hkl>            print the generated C
+  hklc emit-llvm <file.hkl>         print the generated LLVM IR
   hklc build <file.hkl> [-o <exe>]  compile to a program (needs clang)
   hklc run <file.hkl>               compile and run
 
@@ -41,8 +42,8 @@ fn check(file: &str) -> Option<driver::Checked> {
     }
 }
 
-/// Checks the program and generates C. Prints every message.
-fn compile(file: &str, debug: bool) -> Option<String> {
+/// Checks the program and generates LLVM IR. Prints every message.
+fn compile(file: &str, kind: Kind) -> Option<String> {
     let (map, result) = driver::check_files(Path::new(file));
     let checked = match result {
         Ok(checked) => checked,
@@ -52,8 +53,12 @@ fn compile(file: &str, debug: bool) -> Option<String> {
         }
     };
     report(&checked.warnings, &map);
-    let generated = if debug { driver::emit_c_debug(&checked, &map) } else { driver::emit_c(&checked) };
-    match generated {
+    let options = Options {
+        opaque_pointers: driver::opaque_pointers(),
+        release: kind == Kind::Release,
+        debug: if kind == Kind::Debug { driver::debug_files(&map) } else { Vec::new() },
+    };
+    match driver::emit_llvm(&checked, options) {
         Ok(c) => Some(c),
         Err(diags) => {
             report(&diags, &map);
@@ -62,31 +67,32 @@ fn compile(file: &str, debug: bool) -> Option<String> {
     }
 }
 
-/// Writes the C files next to the program and compiles them with clang.
+/// Writes the generated code and the runtime next to the program and compiles them
+/// with clang.
 fn build(file: &str, exe: &Path, kind: Kind) -> bool {
-    let Some(c) = compile(file, kind == Kind::Debug) else { return false };
+    let Some(ir) = compile(file, kind) else { return false };
     let dir = exe.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let stem = exe.file_stem().map_or("program".into(), |s| s.to_string_lossy().into_owned());
-    let c_path = dir.join(format!("{stem}.c"));
+    let ir_path = dir.join(format!("{stem}.ll"));
     let runtime_path = dir.join("hkl_runtime.c");
-    for (path, text) in [(&c_path, c.as_str()), (&runtime_path, driver::RUNTIME_C)] {
+    for (path, text) in [(&ir_path, ir.as_str()), (&runtime_path, driver::RUNTIME_C)] {
         if let Err(e) = std::fs::write(path, text) {
             eprintln!("cannot write {}: {e}", path.display());
             return false;
         }
     }
     // `-fno-builtin`: the program may declare C functions like `malloc` with its own types.
-    // A release build leaves out the overflow checks and optimises harder.
+    // A release build optimises harder; its code was generated without overflow checks.
     // A debug build is not optimised, so every line and variable is there to look at.
     let mode: &[&str] = match kind {
-        Kind::Release => &["-O2", "-DHKL_RELEASE"],
+        Kind::Release => &["-O2"],
         Kind::Debug => &["-O0", "-g"],
         Kind::Plain => &["-O1"],
     };
-    let status = Command::new("clang")
+    let status = driver::compiler()
         .args(["-std=c11", "-w", "-fno-builtin"])
         .args(mode)
-        .arg(&c_path)
+        .arg(&ir_path)
         .arg(&runtime_path)
         .arg("-o")
         .arg(exe)
@@ -96,7 +102,7 @@ fn build(file: &str, exe: &Path, kind: Kind) -> bool {
     match status {
         Ok(status) if status.success() => true,
         Ok(_) => {
-            eprintln!("clang could not compile the generated C in {}", c_path.display());
+            eprintln!("clang could not compile the generated code in {}", ir_path.display());
             false
         }
         Err(e) => {
@@ -186,9 +192,9 @@ fn main() -> ExitCode {
             }
             None => false,
         },
-        ("emit-c", []) => match compile(file, kind == Kind::Debug) {
-            Some(c) => {
-                println!("{c}");
+        ("emit-llvm", []) => match compile(file, kind) {
+            Some(ir) => {
+                println!("{ir}");
                 true
             }
             None => false,
