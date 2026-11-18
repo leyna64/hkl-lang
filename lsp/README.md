@@ -42,10 +42,10 @@ server from the command palette.
 | Feature | How |
 |---|---|
 | Errors and warnings as you type | The compiler's parser, name resolution, type checker and borrow checker, on every change. What the code generator cannot build yet appears as a warning. |
-| Programs of several files | `import geometry::shapes;` is followed like the compiler does, with `public` and private names. A file that is open in the editor is read from the editor, saved or not, so an edit in one file shows at once in the files that import it. |
+| Programs of several files | Imports are followed like the compiler does: modules of the package (`import geometry::shapes;`), of its dependencies in `hkl.toml` (`import mathlib::stats;`) and of the standard library (`import std::text;`), with `public` and private names and names written with their module (`shapes::area`). A file that is open in the editor is read from the editor, saved or not, so an edit in one file shows at once in the files that import it. |
 | Syntax highlighting | A TextMate grammar colours the file at once; the server then refines it with semantic tokens: it knows a `type` from an `enum` from an interface, a generic parameter, a parameter from a local, a method from a field, a library function. |
 | Hover | The type of the expression under the cursor, the declaration of the name (also for the prelude: `println`, `List`, ...), and a line about a keyword such as `borrow`. |
-| Go to definition | Types, enum variants, functions, methods, fields, parameters and generic parameters of the file and of the files it imports. On an `import`, the file it names. |
+| Go to definition | Types, enum variants, functions, methods, fields, parameters and generic parameters of the file and of the modules it imports. On an `import`, the file it names. The standard library has no file to go to: it is inside the compiler; hover shows its declarations. |
 | Outline | Types with fields, enums with variants, interfaces, `extend` blocks with methods, functions, module-level variables. |
 | Completion | Declarations of the file and the prelude, keywords, names used in the file; after `Type::` its variants and methods; after `.` fields and methods. |
 
@@ -60,10 +60,12 @@ Limits, so nothing surprises:
 - Completion after `.` offers all fields and methods of the file, its imports and the
   prelude, for the same reason. It also offers names another file keeps private; the
   checker then says so.
-- Every open file is checked as if it were the main file of a program. The compiler
-  looks imports up from the directory of the main file; for a module deeper in the
-  tree (`geometry/solids.hkl` importing `counter`) the server takes the nearest
-  directory above the file in which all its imports exist.
+- Every open file is checked as if it were the main file of a program. Its package is
+  the nearest directory above it with an `hkl.toml`, as in the compiler. Without any
+  `hkl.toml` the compiler takes the directory of the main file; the server, which may
+  be looking at a module deeper in the tree (`geometry/solids.hkl` importing
+  `counter`), takes the nearest directory above the file in which all its imports exist.
+- `hkl.toml` is read from disk: save it for a new dependency to count.
 - An error inside an imported file is shown at the `import` that brings the file in,
   with the file and line in the message. Open that file to see it in place.
 - A file that is not open is read from disk when something is checked. A change made
@@ -75,8 +77,11 @@ Limits, so nothing surprises:
 
 - `analysis.rs` is the only file that calls the compiler's parser, resolver, type
   checker, borrow checker and code generator. If their API changes, this is the place
-  to adapt. It puts a program together the way `driver::check_files` does (the
-  document, the files it imports, the prelude) and runs each check on its own thread with a large stack, catches panics and gives up
+  to adapt. It puts a program together the way `load` in the compiler's driver does
+  (the document, the prelude, the modules it imports, then linking), with the one
+  difference that open files come from the editor. The driver keeps that function and
+  its table of standard-library sources private, so the steps are repeated here and
+  `build.rs` collects the sources from `std/`. It runs each check on its own thread with a large stack, catches panics and gives up
   after five seconds: half-typed text reaches corners of a young compiler that finished
   programs never do, and a compiler bug must not take the editor's server down. Such a
   failure is shown as a warning on the first line that says it is a compiler bug.

@@ -20,14 +20,19 @@ use analysis::{Analysis, OpenFiles, Symbol};
 use scan::{Decl, Kind, Scan};
 use text::LineIndex;
 
-/// A file the document imports, as far as the editor features need it.
+/// A module the document imports itself, as far as the editor features need it. The
+/// modules those import are not listed: a file only sees what it imports directly.
 struct ImportedDoc {
-    uri: String,
+    /// `None` for a module of the standard library: it is part of the compiler and
+    /// has no file to open.
+    uri: Option<String>,
+    /// How messages name the module: `geometry/shapes.hkl`, `std/text.hkl`.
+    name: String,
     text: String,
     index: LineIndex,
     scan: Scan,
-    /// The `import` statement of the document that names this file, if one does.
-    statement: Option<(usize, usize)>,
+    /// The `import` statement of the document that names this module.
+    statement: (usize, usize),
 }
 
 struct Doc {
@@ -206,12 +211,17 @@ impl Server {
             let imports: Vec<ImportedDoc> = analysis
                 .imports
                 .iter()
+                .filter(|file| file.direct)
                 .map(|file| ImportedDoc {
-                    uri: open_uris.get(&analysis::path_key(&file.path)).map_or_else(|| path_to_uri(&file.path), |uri| uri.to_string()),
+                    // An open file keeps the URI the editor knows it by.
+                    uri: file.path.as_ref().map(|path| {
+                        open_uris.get(&analysis::path_key(path)).map_or_else(|| path_to_uri(path), |uri| uri.to_string())
+                    }),
+                    name: file.name.clone(),
                     text: file.text.clone(),
                     index: LineIndex::new(&file.text),
                     scan: scan::scan(&file.text, &[]),
-                    statement: file.direct.then_some(file.via),
+                    statement: file.via,
                 })
                 .collect();
             (symbols.clone(), imports)
@@ -387,17 +397,21 @@ fn hover(doc: &Doc, params: &Value) -> Value {
     // A declaration says more than a bare type: the document's own, else an imported
     // file's, else the prelude's.
     if let Some(name) = scan.name_at(offset) {
-        let own = scan.find(&name, Some(offset)).into_iter().map(|d| (d, doc.text.as_str()));
-        let imported = doc.imports.iter().flat_map(|file| file.scan.find(&name, None).into_iter().map(|d| (d, file.text.as_str())));
-        let library = scan::prelude().find(&name, None).into_iter().map(|d| (d, hklc::driver::PRELUDE));
+        let own = scan.find(&name, Some(offset)).into_iter().map(|d| (d, doc.text.as_str(), None));
+        let imported = doc
+            .imports
+            .iter()
+            .flat_map(|file| file.scan.find(&name, None).into_iter().map(|d| (d, file.text.as_str(), Some(file.name.as_str()))));
+        let library = scan::prelude().find(&name, None).into_iter().map(|d| (d, hklc::driver::PRELUDE, None));
         let mut seen = HashSet::new();
-        for (decl, source) in own.chain(imported).chain(library) {
+        for (decl, source, module) in own.chain(imported).chain(library) {
             if matches!(decl.kind, Kind::Parameter | Kind::TypeParameter) {
                 continue;
             }
             let line = declaration_line(source, decl.start);
             if seen.insert(line.clone()) && seen.len() <= 4 {
-                lines.push(format!("```hkl\n{line}\n```"));
+                let from = module.map_or(String::new(), |module| format!("\n\nfrom `{module}`"));
+                lines.push(format!("```hkl\n{line}\n```{from}"));
             }
         }
     }
@@ -431,6 +445,9 @@ fn keyword_note(tok: &Tok) -> Option<&'static str> {
         Kw::Heap => "`heap`: guaranteed heap allocation; the value is an owning `heap<T>`.",
         Kw::Stack => "`stack`: guaranteed stack allocation; a compile error if impossible.",
         Kw::Dynamic => "`dynamic<...>`: the compiler generates one specialised copy of the code per enum variant.",
+        Kw::Function => "`function<Result(mode Type, ...)>`: a function as a value. There are no closures.",
+        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the `public` names of the modules it imports itself.",
+        Kw::Public => "`public`: visible in the files that import this one. Everything else is private to its file.",
         Kw::Failable => "`failable<T>`, written `T?`: a `T` or nothing.",
         Kw::Errorable => "`errorable<T, E>`, written `T!E` (`T!` for the built-in `Error`): a `T` or an error.",
         Kw::Extend => "`extend T { }` adds methods to `T`; `extend T with I { }` implements the interface `I` for it.",
@@ -446,9 +463,12 @@ fn definition(doc: &Doc, params: &Value, uri: &str) -> Value {
     let offset = doc.offset(params);
     let (_, scan) = doc.checked();
     // On an `import`, the file it names.
-    let named = doc.imports.iter().find(|file| file.statement.is_some_and(|(start, end)| start <= offset && offset <= end));
+    let named = doc.imports.iter().find(|file| file.statement.0 <= offset && offset <= file.statement.1);
     if let Some(file) = named {
-        return json!([{ "uri": file.uri, "range": range(&file.index, &file.text, 0, 0) }]);
+        return match &file.uri {
+            Some(uri) => json!([{ "uri": uri, "range": range(&file.index, &file.text, 0, 0) }]),
+            None => Value::Null,
+        };
     }
     let Some(name) = scan.name_at(offset) else { return Value::Null };
     let mut locations: Vec<Value> =
@@ -456,8 +476,9 @@ fn definition(doc: &Doc, params: &Value, uri: &str) -> Value {
     // What the document does not declare itself may come from a file it imports.
     if locations.is_empty() {
         for file in &doc.imports {
+            let Some(uri) = &file.uri else { continue };
             let found = file.scan.find(&name, None);
-            locations.extend(found.iter().map(|d| json!({ "uri": file.uri, "range": range(&file.index, &file.text, d.start, d.end) })));
+            locations.extend(found.iter().map(|d| json!({ "uri": uri, "range": range(&file.index, &file.text, d.start, d.end) })));
         }
     }
     if locations.is_empty() { Value::Null } else { Value::Array(locations) }
@@ -510,7 +531,7 @@ fn completion_kind(kind: Kind) -> u32 {
 const KEYWORDS: &[Kw] = &[
     Kw::Type, Kw::Enum, Kw::Interface, Kw::Extend, Kw::With, Kw::Auto, Kw::Mut, Kw::Mode, Kw::New, Kw::Return,
     Kw::Switch, Kw::By, Kw::Default, Kw::If, Kw::Else, Kw::While, Kw::For, Kw::In, Kw::Break, Kw::Continue,
-    Kw::Copy, Kw::Deep, Kw::Ref, Kw::Borrow, Kw::Move, Kw::Dynamic, Kw::Failable, Kw::Errorable, Kw::Heap,
+    Kw::Copy, Kw::Deep, Kw::Ref, Kw::Borrow, Kw::Move, Kw::Dynamic, Kw::Function, Kw::Failable, Kw::Errorable, Kw::Heap,
     Kw::Stack, Kw::Ptr, Kw::Import, Kw::Public, Kw::Unsafe, Kw::Extern, Kw::As, Kw::True, Kw::False,
     Kw::NoneValue, Kw::SelfValue,
 ];

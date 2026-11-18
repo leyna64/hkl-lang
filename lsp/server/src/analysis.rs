@@ -18,7 +18,11 @@ use std::time::Duration;
 use hklc::ast::{ExtendBody, FnDecl, ItemKind, Module, file_index};
 use hklc::diag::Diag;
 use hklc::token::Span;
+use hklc::link::{self, LinkFile};
 use hklc::{borrowck, codegen, driver, parser, resolve, typeck};
+
+// `STD`: the modules of the standard library, collected by `build.rs`.
+include!(concat!(env!("OUT_DIR"), "/std_modules.rs"));
 
 /// An error or warning, as byte offsets into the document.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,10 +52,14 @@ pub struct Symbol {
     pub children: Vec<Symbol>,
 }
 
-/// A file the document imports, directly or through another import.
+/// A file of the program other than the document and the prelude: a module the
+/// document imports, directly or through another import.
 #[derive(Debug, Clone)]
 pub struct Imported {
-    pub path: PathBuf,
+    /// `None` for a module of the standard library, which is part of the compiler.
+    pub path: Option<PathBuf>,
+    /// How messages name the file: `geometry/shapes.hkl`, `std/text.hkl`.
+    pub name: String,
     pub text: String,
     /// The `import` statement of the document that led to this file.
     pub via: (usize, usize),
@@ -84,7 +92,7 @@ const SYM_STRUCT: u32 = 23;
 /// How long one check may take before the server gives up on it.
 const TIME_LIMIT: Duration = Duration::from_secs(5);
 
-/// How far above the document the directory of the main file is looked for.
+/// How far above the document the root of its package is looked for.
 const ROOT_SEARCH_DEPTH: usize = 8;
 
 /// A path in the form used to compare paths: Windows ignores case and accepts `/`.
@@ -140,9 +148,8 @@ struct Loaded {
     name: String,
     start: u32,
     text: String,
-    path: Option<PathBuf>,
-    /// The `import` statement of the document that led here.
-    via: Span,
+    /// The `import` statement of the document that led here; `None` for the prelude.
+    via: Option<Span>,
 }
 
 struct Program {
@@ -164,13 +171,9 @@ impl Program {
         if index > 0 {
             let local = (diag.span.start.saturating_sub(file.start) as usize).min(file.text.len());
             let line = file.text.as_bytes()[..local].iter().filter(|b| **b == b'\n').count() + 1;
-            let is_prelude = index == self.files.len() - 1 && file.path.is_none();
-            let (start, end, place) = if is_prelude {
-                (0, 1.min(src.len()), format!("reported at line {line} of the built-in prelude"))
-            } else {
-                (file.via.start as usize, file.via.end as usize, format!("in `{}`, line {line}", file.name))
-            };
-            return Problem { start, end, message: format!("{} ({place})", diag.msg), warning: diag.is_warning };
+            let (start, end) = file.via.map_or((0, 1.min(src.len())), |via| (via.start as usize, via.end as usize));
+            let message = format!("{} (in `{}`, line {line})", diag.msg, file.name);
+            return Problem { start, end, message, warning: diag.is_warning };
         }
         let mut start = (diag.span.start as usize).min(src.len());
         let mut end = (diag.span.end as usize).clamp(start, src.len());
@@ -186,15 +189,6 @@ impl Program {
     }
 }
 
-fn import_path(root: &Path, segments: &[String]) -> PathBuf {
-    let mut target = root.to_path_buf();
-    for segment in segments {
-        target.push(segment);
-    }
-    target.set_extension("hkl");
-    target
-}
-
 fn exists(path: &Path, open: &OpenFiles) -> bool {
     open.contains_key(&path_key(path)) || path.is_file()
 }
@@ -206,30 +200,140 @@ fn read(path: &Path, open: &OpenFiles) -> std::io::Result<String> {
     }
 }
 
-/// The directory imports are looked up from. The compiler uses the directory of the
-/// main file, but the document may be a module deeper in the tree: `geometry/shapes.hkl`
-/// that imports `counter` means `counter.hkl` one level up. So the nearest directory,
-/// starting at the document's own, in which all its imports exist is taken.
-fn import_root(path: &Path, imports: &[&Vec<String>], open: &OpenFiles) -> PathBuf {
+/// A package: a directory of modules, and the other packages it may import from.
+struct Package {
+    root: PathBuf,
+    /// The packages named under `[dependencies]` in `hkl.toml`, by name.
+    dependencies: HashMap<String, PathBuf>,
+}
+
+impl Package {
+    /// Reads `hkl.toml` the way the compiler's driver does.
+    fn open(root: PathBuf) -> Package {
+        let mut dependencies = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(root.join(driver::MANIFEST)) {
+            let mut in_dependencies = false;
+            for line in text.lines() {
+                let line = line.split('#').next().unwrap_or("").trim();
+                if line.starts_with('[') {
+                    in_dependencies = line == "[dependencies]";
+                    continue;
+                }
+                let Some((name, value)) = line.split_once('=') else { continue };
+                if !in_dependencies {
+                    continue;
+                }
+                // `name = "path"` or `name = { path = "path" }`: the path is the text
+                // between the last pair of quotes.
+                let mut quoted = value.rsplit('"');
+                if let (Some(_), Some(path)) = (quoted.next(), quoted.next()) {
+                    dependencies.insert(name.trim().to_string(), root.join(path));
+                }
+            }
+        }
+        Package { root, dependencies }
+    }
+}
+
+/// The path `import a::b;` names below `root`. `import dependency;` alone is its `lib.hkl`.
+fn module_path(root: &Path, segments: &[String]) -> PathBuf {
+    let mut path = root.to_path_buf();
+    if segments.is_empty() {
+        path.push("lib");
+    }
+    for segment in segments {
+        path.push(segment);
+    }
+    path.set_extension("hkl");
+    path
+}
+
+/// The root of the package the document belongs to.
+///
+/// The compiler takes the nearest directory above the main file with an `hkl.toml`,
+/// and without one the directory of the main file. The document need not be the main
+/// file, though: in a program without `hkl.toml`, `geometry/solids.hkl` that imports
+/// `counter` means `counter.hkl` one level up. So without a manifest, the nearest
+/// directory in which all the document's imports exist is taken.
+fn package_root(path: &Path, imports: &[&Vec<String>], open: &OpenFiles) -> PathBuf {
     let own = path.parent().unwrap_or(Path::new("")).to_path_buf();
+    if let Some(dir) = own.ancestors().find(|dir| dir.join(driver::MANIFEST).is_file()) {
+        return dir.to_path_buf();
+    }
+    let local: Vec<&&Vec<String>> = imports.iter().filter(|segments| segments[0] != "std").collect();
     own.ancestors()
         .take(ROOT_SEARCH_DEPTH)
-        .find(|dir| imports.iter().all(|segments| exists(&import_path(dir, segments), open)))
+        .find(|dir| local.iter().all(|segments| exists(&module_path(dir, segments), open)))
         .map_or(own.clone(), Path::to_path_buf)
 }
 
+/// Where the text of a module comes from.
+enum Source {
+    Text(&'static str),
+    File(PathBuf),
+}
+
+/// A module that still has to be read.
+struct Pending {
+    /// Identifies the module, so that it is read only once.
+    key: String,
+    /// The name shown in messages.
+    name: String,
+    source: Source,
+    /// The package the module belongs to, as an index into the list of packages.
+    /// `None` for the standard library.
+    package: Option<usize>,
+}
+
+/// Finds the module that `import a::b::c;` names, for a file of `package`. The rules
+/// are those of `find_module` in the compiler's driver.
+fn find_module(segments: &[String], package: Option<usize>, packages: &mut Vec<Package>, open: &OpenFiles) -> Result<Pending, String> {
+    let written = segments.join("::");
+    if segments[0] == "std" {
+        let wanted = segments[1..].join("/");
+        return match STD.iter().find(|(name, _)| *name == wanted) {
+            Some((name, text)) => {
+                Ok(Pending { key: format!("std:{name}"), name: format!("std/{name}.hkl"), source: Source::Text(text), package: None })
+            }
+            None => {
+                let known: Vec<String> = STD.iter().filter(|(n, _)| *n != "prelude").map(|(n, _)| format!("`std::{n}`")).collect();
+                Err(format!("cannot find module `{written}`: the standard library has {}", known.join(", ")))
+            }
+        };
+    }
+    let Some(package) = package else {
+        return Err(format!("cannot find module `{written}`: the standard library can only import from `std`"));
+    };
+    if packages.is_empty() {
+        return Err(format!("cannot find module `{written}`: save this file first, modules are looked up next to it"));
+    }
+
+    let (owner, rest) = match packages[package].dependencies.get(&segments[0]).cloned() {
+        Some(root) => {
+            let existing = packages.iter().position(|p| p.root == root);
+            let index = existing.unwrap_or_else(|| {
+                packages.push(Package::open(root));
+                packages.len() - 1
+            });
+            (index, &segments[1..])
+        }
+        None => (package, segments),
+    };
+    let path = module_path(&packages[owner].root, rest);
+    let shown = path.strip_prefix(&packages[0].root).unwrap_or(&path).display().to_string().replace('\\', "/");
+    if !exists(&path, open) {
+        return Err(format!("cannot find module `{written}`: there is no file `{shown}`"));
+    }
+    Ok(Pending { key: path_key(&path), name: shown, source: Source::File(path), package: Some(owner) })
+}
+
 /// The same stages as `hklc check`, followed by the code generator's own checks, but
-/// keeping what was learned when there are errors.
+/// keeping what was learned when there are errors. The program is put together as in
+/// `load` of the compiler's driver.
 pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
     let mut out = Analysis::default();
-    let main = Loaded {
-        name: path.map_or("this file".into(), |p| p.display().to_string()),
-        start: 0,
-        text: src.to_string(),
-        path: path.map(Path::to_path_buf),
-        via: Span::default(),
-    };
-    let mut program = Program { files: vec![main] };
+    let main_name = path.map_or("this file".into(), |p| p.display().to_string());
+    let mut program = Program { files: vec![Loaded { name: main_name.clone(), start: 0, text: src.to_string(), via: None }] };
 
     let parsed = match parser::parse_at(src, 0) {
         Ok(parsed) => parsed,
@@ -240,15 +344,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
     };
     out.symbols = Some(symbols(&parsed, src));
 
-    // The files the document imports, and the files those import.
-    let mut module = Module { items: Vec::new(), file_starts: vec![0] };
-    let mut errors: Vec<Diag> = Vec::new();
-    // Files still to read: path, name, the `import` asking for it, the document's
-    // `import` it descends from, and whether those two are the same.
-    let mut queue: Vec<(PathBuf, String, Span, Span, bool)> = Vec::new();
-    let mut loaded: HashSet<String> = path.iter().map(|p| path_key(p)).collect();
-
-    let direct: Vec<&Vec<String>> = parsed
+    let written: Vec<&Vec<String>> = parsed
         .items
         .iter()
         .filter_map(|item| match &item.kind {
@@ -256,81 +352,119 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
             _ => None,
         })
         .collect();
-    let root = path.map(|p| import_root(p, &direct, open));
+    // A document that was never saved has no package: it can import `std` only.
+    let mut packages: Vec<Package> = path.map(|p| Package::open(package_root(p, &written, open))).into_iter().collect();
+
+    let mut errors: Vec<Diag> = Vec::new();
+    let mut files: Vec<LinkFile> = Vec::new();
+    let mut names: Vec<String> = vec![main_name];
+    // The key of every file that was read, with its index.
+    let mut indices: HashMap<String, usize> = HashMap::new();
+    indices.insert(path.map_or("main".to_string(), path_key), 0);
+    // For every file, the modules it imports: the path as written and the module's key.
+    let mut wanted: Vec<Vec<(Vec<String>, String)>> = Vec::new();
+    // Modules still to read, each with the `import` asking for it, the document's
+    // `import` it descends from, and whether those two are the same.
+    let prelude = Pending { key: "std:prelude".into(), name: "std/prelude.hkl".into(), source: Source::Text(driver::PRELUDE), package: None };
+    let mut queue: Vec<(Pending, Span, Option<Span>, bool)> = vec![(prelude, Span::default(), None, false)];
 
     let mut items = parsed.items;
-    let mut current = 0;
+    let mut package = Some(0);
+    let mut via: Option<Span> = None;
     loop {
-        let via = program.files[current].via;
+        // The declarations of the file just read, and the modules it asks for.
+        let mut file = LinkFile { items: Vec::new(), imports: Vec::new() };
+        let mut imports = Vec::new();
+        let is_document = files.is_empty();
         for item in items {
             let ItemKind::Import(segments) = &item.kind else {
-                module.items.push(item);
+                file.items.push(item);
                 continue;
             };
-            let via = if current == 0 { item.span } else { via };
-            let module_name = segments.join("::");
-            let Some(root) = &root else {
-                errors.push(Diag::new(format!("cannot find module `{module_name}`: save this file first, imports are looked up next to it"), item.span));
-                continue;
-            };
-            let target = import_path(root, segments);
-            let shown = target.strip_prefix(root).unwrap_or(&target).display().to_string();
-            if exists(&target, open) {
-                queue.push((target, shown, item.span, via, current == 0));
-            } else {
-                errors.push(Diag::new(format!("cannot find module `{module_name}`: there is no file `{shown}`"), item.span));
+            match find_module(segments, package, &mut packages, open) {
+                Ok(found) => {
+                    imports.push((segments.clone(), found.key.clone()));
+                    queue.push((found, item.span, if is_document { Some(item.span) } else { via }, is_document));
+                }
+                Err(msg) => errors.push(Diag::new(msg, item.span)),
             }
         }
+        files.push(file);
+        wanted.push(imports);
 
-        // The next file that has not been read yet.
+        // The next module that has not been read yet.
         items = loop {
             if queue.is_empty() {
-                break Vec::new();
+                break None;
             }
-            let (target, name, asked_by, via, direct) = queue.remove(0);
-            if !loaded.insert(path_key(&target)) {
+            let (pending, asked_by, pending_via, direct) = queue.remove(0);
+            if indices.contains_key(&pending.key) {
                 continue;
             }
-            let text = match read(&target, open) {
-                Ok(text) => text,
-                Err(e) => {
-                    errors.push(Diag::new(format!("cannot read `{name}`: {e}"), asked_by));
-                    continue;
-                }
+            let (text, file_path) = match pending.source {
+                Source::Text(text) => (text.to_string(), None),
+                Source::File(file_path) => match read(&file_path, open) {
+                    Ok(text) => (text, Some(file_path)),
+                    Err(e) => {
+                        errors.push(Diag::new(format!("cannot read `{}`: {e}", pending.name), asked_by));
+                        continue;
+                    }
+                },
             };
             let start = program.next_start();
             let parsed = parser::parse_at(&text, start as usize);
-            out.imports.push(Imported { path: target.clone(), text: text.clone(), via: (via.start as usize, via.end as usize), direct });
-            program.files.push(Loaded { name, start, text, path: Some(target), via });
-            module.file_starts.push(start);
-            current = program.files.len() - 1;
-            match parsed {
-                Ok(file) => break file.items,
-                Err(diag) => errors.push(diag),
+            if pending.key != "std:prelude" {
+                let via = pending_via.map_or((0, 0), |span| (span.start as usize, span.end as usize));
+                out.imports.push(Imported { path: file_path, name: pending.name.clone(), text: text.clone(), via, direct });
             }
-        };
-        if items.is_empty() && queue.is_empty() {
+            indices.insert(pending.key, program.files.len());
+            names.push(pending.name.clone());
+            program.files.push(Loaded { name: pending.name, start, text, via: pending_via });
+            (package, via) = (pending.package, pending_via);
+            match parsed {
+                Ok(module) => break Some(module.items),
+                Err(diag) => {
+                    // The file takes part without declarations, as in the driver.
+                    errors.push(diag);
+                    break Some(Vec::new());
+                }
+            }
+        }
+        .unwrap_or_default();
+        if files.len() == program.files.len() {
             break;
         }
     }
 
-    let start = program.next_start();
-    match parser::parse_at(driver::PRELUDE, start as usize) {
-        Ok(prelude) => module.items.extend(prelude.items),
-        Err(diag) => errors.push(diag),
+    for (file, imports) in files.iter_mut().zip(wanted) {
+        for (segments, key) in imports {
+            if let Some(index) = indices.get(&key) {
+                file.imports.push((segments, *index));
+            }
+        }
     }
-    program.files.push(Loaded {
-        name: "<prelude>".into(),
-        start,
-        text: driver::PRELUDE.to_string(),
-        path: None,
-        via: Span::default(),
-    });
-    module.file_starts.push(start);
 
+    let prelude_file = indices.get("std:prelude").copied();
     let mut diags = errors;
+    if diags.is_empty() {
+        // Gives every file its own view of the names: what it declares, what the
+        // modules it imports make public, and the prelude.
+        diags = link::link(&mut files, prelude_file);
+    }
     let mut crashes: Vec<Problem> = Vec::new();
     if diags.is_empty() {
+        let mut module = Module {
+            items: Vec::new(),
+            file_starts: program.files.iter().map(|f| f.start).collect(),
+            file_imports: Vec::new(),
+            file_names: names,
+            prelude_file,
+        };
+        for file in files {
+            module.file_imports.push(file.imports.iter().map(|(_, index)| *index).collect());
+            module.items.extend(file.items);
+        }
+
         let (found, block_modes) = resolve::resolve_modes(&module);
         diags = found;
         // Types are only checked once every name is known, as in the compiler's driver.
@@ -546,8 +680,9 @@ mod tests {
         let tree = Tree::new("imports", &[("main.hkl", MAIN), ("geometry/shapes.hkl", SHAPES), ("counter.hkl", COUNTER)]);
         let analysis = tree.check("main.hkl");
         assert_eq!(messages(&analysis), Vec::<&str>::new());
-        let names: Vec<String> = analysis.imports.iter().map(|i| i.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, vec!["shapes.hkl", "counter.hkl"]);
+        let names: Vec<&str> = analysis.imports.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["geometry/shapes.hkl", "counter.hkl"]);
+        assert!(analysis.imports.iter().all(|i| i.path.as_ref().is_some_and(|path| path.is_file())));
         assert!(analysis.imports.iter().all(|i| i.direct));
         assert_eq!(&MAIN[analysis.imports[1].via.0..analysis.imports[1].via.1], "import counter;");
         // The outline is the document's own.
@@ -607,11 +742,86 @@ mod tests {
     fn a_missing_module_is_reported_at_its_import() {
         let tree = Tree::new("missing", &[("main.hkl", "import nowhere::at_all;\n\nint main() {\n    return 0;\n}\n")]);
         let analysis = tree.check("main.hkl");
-        assert_eq!(messages(&analysis), vec!["cannot find module `nowhere::at_all`: there is no file `nowhere/at_all.hkl`".replace('/', std::path::MAIN_SEPARATOR_STR)]);
+        assert_eq!(messages(&analysis), vec!["cannot find module `nowhere::at_all`: there is no file `nowhere/at_all.hkl`"]);
         assert_eq!(analysis.problems[0].start, 0);
         // A document without a file has nowhere to look.
         let unsaved = alone("import counter;\n");
         assert!(messages(&unsaved)[0].contains("save this file first"), "{:?}", unsaved.problems);
+    }
+
+    #[test]
+    fn importing_is_not_passed_on() {
+        // `main` imports `outer`, which imports `inner`: `main` does not see `inner`.
+        let main = "import outer;\n\nint main() {\n    return outer_value() + inner_value();\n}\n";
+        let outer = "import inner;\n\npublic int outer_value() {\n    return inner_value() + helper();\n}\n\nint helper() {\n    return 1;\n}\n";
+        let inner = "public int inner_value() {\n    return 2;\n}\n\nint helper() {\n    return 3;\n}\n";
+        let tree = Tree::new("passing", &[("main.hkl", main), ("outer.hkl", outer), ("inner.hkl", inner)]);
+        let analysis = tree.check("main.hkl");
+        assert_eq!(analysis.problems.len(), 1, "{:?}", analysis.problems);
+        let p = &analysis.problems[0];
+        assert_eq!(&main[p.start..p.end], "inner_value");
+        assert!(p.message.contains("import inner;"), "the message names the import to add: {p:?}");
+        // Both files are part of the program; only one is imported by the document.
+        let direct: Vec<(&str, bool)> = analysis.imports.iter().map(|i| (i.name.as_str(), i.direct)).collect();
+        assert_eq!(direct, vec![("outer.hkl", true), ("inner.hkl", false)]);
+        // With the import, and each file's private `helper`, everything is right.
+        let fixed = format!("import inner;\n{main}");
+        assert_eq!(messages(&analyze(&fixed, Some(&tree.path("main.hkl")), &OpenFiles::new())), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_name_can_carry_its_module() {
+        let main = "import geometry::shapes;\nimport counter;\n\nint main() {\n    shapes::Rect room = new geometry::shapes::Rect(4, 5);\n    return shapes::double_area(ref room) + counter::start();\n}\n";
+        let tree = Tree::new("qualified", &[("main.hkl", main), ("geometry/shapes.hkl", SHAPES), ("counter.hkl", COUNTER)]);
+        assert_eq!(messages(&tree.check("main.hkl")), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_standard_library_is_imported_from_the_compiler() {
+        let src = "import std::text;\nimport std::math;\n\nint main() {\n    String shown = int_to_text(max(3, 4));\n    println((ref shown).as_str());\n    return 0;\n}\n";
+        let analysis = alone(src);
+        assert_eq!(messages(&analysis), Vec::<&str>::new());
+        let found: Vec<(&str, bool)> = analysis.imports.iter().map(|i| (i.name.as_str(), i.path.is_none())).collect();
+        assert_eq!(found, vec![("std/text.hkl", true), ("std/math.hkl", true)]);
+        // Without the import the name is unknown, and a module that does not exist is named.
+        assert_eq!(alone(&src.replace("import std::text;\n", "")).problems.len(), 1);
+        let missing = alone("import std::nothing;\n");
+        assert!(messages(&missing)[0].contains("the standard library has"), "{:?}", missing.problems);
+    }
+
+    #[test]
+    fn the_standard_library_is_the_compilers() {
+        // Every module `build.rs` found in `std/` is one the compiler knows too.
+        assert!(STD.iter().any(|(name, text)| *name == "prelude" && *text == driver::PRELUDE));
+        for (name, _) in STD.iter().filter(|(name, _)| *name != "prelude") {
+            let (_, result) = driver::check_text("test.hkl", &format!("import std::{name};\n"));
+            let errors = result.err().unwrap_or_default();
+            assert!(errors.iter().all(|d| !d.msg.contains("cannot find module")), "the compiler has no `std::{name}`");
+        }
+    }
+
+    #[test]
+    fn packages_and_their_dependencies() {
+        let app = "import report;\nimport mathlib;\nimport mathlib::stats;\n\nint main() {\n    return total() + double(mean(4, 6));\n}\n";
+        let report = "import mathlib;\n\npublic int total() {\n    return double(21);\n}\n";
+        let files = [
+            ("app/hkl.toml", "name = \"app\"\n\n[dependencies]\nmathlib = \"../mathlib\"  # a path\n"),
+            ("app/src/main.hkl", app),
+            ("app/report.hkl", report),
+            ("mathlib/hkl.toml", "name = \"mathlib\"\n"),
+            ("mathlib/lib.hkl", "public int double(copy int n) {\n    return n * 2;\n}\n"),
+            ("mathlib/stats.hkl", "public int mean(copy int a, copy int b) {\n    return (a + b) / 2;\n}\n"),
+        ];
+        let tree = Tree::new("packages", &files);
+        // The document is below the root of its package: `report` is found from the root.
+        let analysis = tree.check("app/src/main.hkl");
+        assert_eq!(messages(&analysis), Vec::<&str>::new());
+        let names: Vec<&str> = analysis.imports.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["report.hkl", "../mathlib/lib.hkl", "../mathlib/stats.hkl"]);
+        // A package sees its own dependencies only: `mathlib` cannot import from `app`.
+        let stats = "import report;\n\npublic int mean(copy int a, copy int b) {\n    return (a + b) / 2;\n}\n";
+        let analysis = analyze(stats, Some(&tree.path("mathlib/stats.hkl")), &OpenFiles::new());
+        assert_eq!(messages(&analysis), vec!["cannot find module `report`: there is no file `report.hkl`"]);
     }
 
     #[test]
@@ -646,10 +856,20 @@ mod tests {
 
     #[test]
     fn every_example_checks_like_the_compiler_says() {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(examples()).unwrap().map(|entry| entry.unwrap().path()).collect();
-        files.push(examples().join("modules/main.hkl"));
-        files.retain(|path| path.extension().is_some_and(|e| e == "hkl"));
-        assert!(files.len() >= 6, "{files:?}");
+        // Every file below `examples/`, each taken as the main file of a program.
+        fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if path.extension().is_some_and(|e| e == "hkl") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&examples(), &mut files);
+        assert!(files.len() >= 12, "{files:?}");
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
             let problems = analyze(&src, Some(&path), &OpenFiles::new()).problems;

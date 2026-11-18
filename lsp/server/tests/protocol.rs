@@ -260,6 +260,28 @@ fn unknown_requests_get_an_error_and_closing_clears_problems() {
     client.stop();
 }
 
+#[test]
+fn the_standard_library_is_known() {
+    let mut client = Client::start();
+    let text = "import std::text;\n\nint main() {\n    String shown = int_to_text(42);\n    return shapes::area();\n}\n";
+    // `shapes` is not imported: that is the one problem.
+    let found = client.open(text);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["range"]["start"]["line"], 4);
+
+    // A function of `std::text`: its declaration, and where it is from.
+    let hover = client.at("textDocument/hover", 3, 22);
+    let shown = hover["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("int_to_text(") && shown.contains("from `std/text.hkl`"), "{shown}");
+    // The standard library is part of the compiler: there is no file to go to.
+    assert_eq!(client.at("textDocument/definition", 3, 22), Value::Null);
+    assert_eq!(client.at("textDocument/definition", 0, 10), Value::Null);
+    let completion = client.at("textDocument/completion", 4, 11);
+    let labels: Vec<&str> = completion["items"].as_array().unwrap().iter().map(|item| item["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"parse_int") && labels.contains(&"function"), "{labels:?}");
+    client.stop();
+}
+
 /// A `file:` URI the way an editor writes it.
 fn file_uri(path: &std::path::Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/").replace(' ', "%20").replace(':', "%3A");

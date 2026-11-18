@@ -132,11 +132,21 @@
         },
         {
           "name": "support.type.hkl",
-          "match": "\\b(?:failable|errorable|ptr|dynamic)\\b"
+          "match": "\\b(?:failable|errorable|ptr|dynamic|function)\\b"
         },
         {
+          "comment": "`Shape::Circle`: a variant follows a type. After a module (`shapes::Rect`) the name is a type.",
+          "match": "\\b([A-Z][A-Za-z0-9_]*)(::)([A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "entity.name.type.hkl" },
+            "2": { "name": "punctuation.separator.path.hkl" },
+            "3": { "name": "variable.other.enummember.hkl" }
+          }
+        },
+        {
+          "comment": "`Maybe<int>::Just`",
           "name": "variable.other.enummember.hkl",
-          "match": "(?<=[A-Za-z0-9_>]::)[A-Z][A-Za-z0-9_]*\\b"
+          "match": "(?<=>::)[A-Z][A-Za-z0-9_]*\\b"
         },
         {
           "name": "entity.name.type.hkl",
@@ -146,6 +156,10 @@
     },
     "names": {
       "patterns": [
+        {
+          "name": "entity.name.namespace.hkl",
+          "match": "\\b[a-z_][A-Za-z0-9_]*(?=::(?!<))"
+        },
         {
           "name": "entity.name.function.hkl",
           "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\(|::<)"

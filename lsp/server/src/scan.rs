@@ -463,9 +463,15 @@ impl Scanner<'_> {
                     Tok::Ident(name) => {
                         let called = *next == Tok::LParen || (*next == Tok::ColonColon && *self.tok(i + 2) == Tok::Lt);
                         let starts_arm = matches!(prev, Tok::LBrace | Tok::RBrace | Tok::Comma);
+                        // `shapes::area(...)`, `geometry::shapes::Rect`: the module in front
+                        // of a name. (`max::<int>` is a call with generic arguments.)
+                        let qualifies = *next == Tok::ColonColon && *self.tok(i + 2) != Tok::Lt;
+                        let after_module = *prev == Tok::ColonColon && i >= 2 && matches!(self.tok(i - 2), Tok::Ident(_));
                         if *prev == Tok::Dot {
                             (if called { Kind::Method } else { Kind::Property }, 0)
-                        } else if *prev == Tok::ColonColon {
+                        } else if qualifies {
+                            (Kind::Namespace, 0)
+                        } else if *prev == Tok::ColonColon && !after_module {
                             // `Type::method(...)`.
                             (if called { Kind::Method } else { Kind::Variable }, 0)
                         } else if called {
@@ -690,7 +696,7 @@ int main() {
         assert_eq!(kind("3.0"), (Kind::Number, 0));
         assert_eq!(kind("T largest"), (Kind::TypeParameter, 0));
         assert_eq!(kind("largest<"), (Kind::Function, MOD_DECLARATION));
-        assert_eq!(kind("Ordered"), (Kind::Type, 0));
+        assert_eq!(kind("Ordered"), (Kind::Interface, MOD_DEFAULT_LIBRARY));
         assert_eq!(kind("first,"), (Kind::Parameter, MOD_DECLARATION));
         assert_eq!(kind("first;"), (Kind::Parameter, 0));
         assert_eq!(kind("compute(3)"), (Kind::Function, 0));
@@ -756,6 +762,24 @@ int main() {
         assert_eq!(kind_of(&scan, src, "shapes"), (Kind::Namespace, 0));
         assert_eq!(kind_of(&scan, src, "Rect room"), (Kind::Struct, 0));
         assert_eq!(kind_of(&scan, src, "room ="), (Kind::Variable, MOD_DECLARATION));
+        // A name can carry its module in front.
+        let qualified = "import geometry::shapes;\n\nint main() {\n    shapes::Rect room = new geometry::shapes::Rect(4);\n    return shapes::double_area(ref room) + max::<int>(1, 2);\n}\n";
+        let scanned = super::scan(qualified, &[&library]);
+        assert_eq!(kind_of(&scanned, qualified, "shapes::Rect room"), (Kind::Namespace, 0));
+        assert_eq!(kind_of(&scanned, qualified, "Rect room"), (Kind::Struct, 0));
+        assert_eq!(kind_of(&scanned, qualified, "geometry::shapes::Rect(4)"), (Kind::Namespace, 0));
+        assert_eq!(kind_of(&scanned, qualified, "Rect(4)"), (Kind::Struct, 0));
+        assert_eq!(kind_of(&scanned, qualified, "double_area"), (Kind::Function, 0));
+        assert_eq!(kind_of(&scanned, qualified, "max"), (Kind::Function, 0));
+        let name = scanned.name_at(qualified.find("double_area").unwrap()).unwrap();
+        assert_eq!(library.find(&name, None).len(), 1);
+        // A function type is not a declaration.
+        let values = "function<int(copy int)> chosen = double;\n\nint apply(copy function<int(copy int)> f, copy int value) {\n    return f(copy value);\n}\n";
+        let scanned = super::scan(values, &[]);
+        let declared: Vec<(&str, Kind)> = scanned.decls.iter().map(|d| (d.name.as_str(), d.kind)).collect();
+        assert_eq!(declared, vec![("apply", Kind::Function), ("f", Kind::Parameter), ("value", Kind::Parameter)]);
+        assert_eq!(kind_of(&scanned, values, "function"), (Kind::Keyword, 0));
+
         // The document does not declare them, the imported file does.
         assert_eq!(scan.definitions(src.find("double_area").unwrap()), Vec::<&Decl>::new());
         let name = scan.name_at(src.find("double_area").unwrap()).unwrap();
