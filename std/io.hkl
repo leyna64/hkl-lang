@@ -1,0 +1,31 @@
+// `std::io`: reading what is typed in, and writing to the error output.
+
+extern "C" {
+    int hkl_line_read();
+    str hkl_line_text();
+    void hkl_print_err(ref str text);
+}
+
+// The next line of the input, without its line break. Gives `none` at the end.
+public String? read_line() {
+    int length = unsafe { hkl_line_read(); };
+    if length < 0 {
+        return none;
+    }
+    return new String(unsafe { hkl_line_text(); });
+}
+
+// Writes to the error output, which stays visible when the normal output is
+// sent to a file.
+public void eprint(ref str text) {
+    unsafe {
+        hkl_print_err(ref text);
+    }
+}
+
+public void eprintln(ref str text) {
+    unsafe {
+        hkl_print_err(ref text);
+        hkl_print_err("\n");
+    }
+}

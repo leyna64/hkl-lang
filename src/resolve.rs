@@ -36,6 +36,9 @@ pub fn resolve_modes(module: &Module) -> (Vec<Diag>, HashMap<Span, Mode>) {
         mode_blocks: Vec::new(),
         block_modes: HashMap::new(),
         file_starts: &module.file_starts,
+        imports: &module.file_imports,
+        file_names: &module.file_names,
+        prelude_file: module.prelude_file,
         current_file: 0,
         homes: HashMap::new(),
     };
@@ -98,6 +101,10 @@ struct Resolver<'a> {
     /// The modes that `mode` blocks supplied, for the type checker.
     block_modes: HashMap<Span, Mode>,
     file_starts: &'a [u32],
+    /// For each file, the files it imports.
+    imports: &'a [Vec<usize>],
+    file_names: &'a [String],
+    prelude_file: Option<usize>,
     /// The file of the declaration being checked.
     current_file: usize,
     /// For every module-level name: the file it is declared in and whether it is `public`.
@@ -228,8 +235,27 @@ impl<'a> Resolver<'a> {
     // ----- declarations -----
 
     /// Whether a module-level name is declared in another file without `public`.
-    fn hidden(&self, name: &str) -> bool {
-        matches!(self.homes.get(name), Some((file, public)) if *file != self.current_file && !*public)
+    /// Why a module-level name cannot be used in the current file, if it cannot: it is
+    /// private to another file, or it belongs to a module this file does not import.
+    fn out_of_reach(&self, name: &str) -> Option<String> {
+        let (file, public) = *self.homes.get(name)?;
+        if file == self.current_file {
+            return None;
+        }
+        // The internal name of a declaration that shares its name with others ends in `__m<file>`.
+        let shown = name.split("__m").next().unwrap_or(name);
+        if !public {
+            return Some(format!("`{shown}` is private to its file: declare it `public` to use it here"));
+        }
+        let imported = self.imports.get(self.current_file).is_none_or(|files| files.contains(&file));
+        if imported || Some(file) == self.prelude_file {
+            return None;
+        }
+        let module = self.file_names.get(file).map(|n| n.trim_end_matches(".hkl").replace(['/', '\\'], "::"));
+        Some(match module {
+            Some(module) => format!("`{shown}` is declared in a module this file does not import: add `import {module};`"),
+            None => format!("`{shown}` is declared in a module this file does not import"),
+        })
     }
 
     fn item(&mut self, item: &'a Item) {
@@ -471,8 +497,8 @@ impl<'a> Resolver<'a> {
             self.err(format!("cannot find the type `{name}`"), span);
             return None;
         };
-        if self.hidden(&name) {
-            self.err(format!("`{name}` is private to its file: declare it `public` to use it here"), span);
+        if let Some(msg) = self.out_of_reach(&name) {
+            self.err(msg, span);
             return None;
         }
 
@@ -563,6 +589,12 @@ impl<'a> Resolver<'a> {
                     self.lifetime(lifetime, ty.span);
                 }
                 self.ty(inner);
+            }
+            TypeKind::Function { params, ret, .. } => {
+                for (_, param) in params {
+                    self.ty(param);
+                }
+                self.ty(ret);
             }
             TypeKind::Lifetime(name) => self.lifetime(name, ty.span),
         }
@@ -942,27 +974,22 @@ impl<'a> Resolver<'a> {
                 return None;
             }
             if self.is_local(first) {
-                if call.is_some() {
-                    self.err(format!("`{first}` is a variable, not a function"), span);
-                }
                 return None;
             }
-            if self.hidden(first) {
-                self.err(format!("`{first}` is private to its file: declare it `public` to use it here"), span);
+            if let Some(msg) = self.out_of_reach(first) {
+                self.err(msg, span);
                 return None;
             }
             return match self.values.get(first).copied() {
                 Some(ValueDef::Fn(f)) => {
                     match call {
                         Some(given) => self.arg_count(&format!("`{first}`"), f.params.len(), given, span),
-                        None => self.err(format!("`{first}` is a function: call it with `{first}(...)`"), span),
+                        // Named without a call, a function is a value that can be passed on.
+                        None => {}
                     }
                     Some(f.params.as_slice())
                 }
                 Some(ValueDef::Global) => {
-                    if call.is_some() {
-                        self.err(format!("`{first}` is a variable, not a function"), span);
-                    }
                     None
                 }
                 None => {
@@ -989,8 +1016,8 @@ impl<'a> Resolver<'a> {
             first.to_string()
         };
         let def = self.types.get(type_name.as_str()).copied();
-        if self.hidden(&type_name) {
-            self.err(format!("`{type_name}` is private to its file: declare it `public` to use it here"), span);
+        if let Some(msg) = self.out_of_reach(&type_name) {
+            self.err(msg, span);
             return None;
         }
         if def.is_none() && PrimTy::from_word(&type_name).is_none() {

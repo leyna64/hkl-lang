@@ -39,6 +39,7 @@ pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mo
         diags: Vec::new(),
         forward: String::new(),
         decls: String::new(),
+        globals_c: String::new(),
         protos: String::new(),
         glue: String::new(),
         code: String::new(),
@@ -64,8 +65,8 @@ pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mo
         return Err(g.diags);
     }
     Ok(format!(
-        "{PREAMBLE}\n{}\n{}\n{}\n{}\n{}",
-        g.forward, g.decls, g.protos, g.glue, g.code
+        "{PREAMBLE}\n{}\n{}\n{}\n{}\n{}\n{}",
+        g.forward, g.decls, g.globals_c, g.protos, g.glue, g.code
     ))
 }
 
@@ -78,7 +79,8 @@ typedef struct { const uint8_t* ptr; int64_t len; } hkl_str;
 bool hkl_str_eq(hkl_str a, hkl_str b);
 void* hkl_alloc(int64_t size);
 void hkl_dealloc(void* p);
-void hkl_main_failed(void);
+void hkl_main_failed(int64_t error);
+void hkl_set_args(int argc, char** argv);
 int64_t hkl_index(int64_t i, int64_t len);
 void hkl_range(int64_t lo, int64_t hi, int64_t len);
 void hkl_overflow(void);
@@ -179,6 +181,8 @@ struct Gen<'a> {
     // Sections of the output file, in order.
     forward: String,
     decls: String,
+    /// The C variables behind the module-level variables.
+    globals_c: String,
     protos: String,
     glue: String,
     code: String,
@@ -368,6 +372,10 @@ impl<'a> Gen<'a> {
             TypeKind::Slice(inner) => Ty::Slice(go(inner)),
             TypeKind::Ref { inner, .. } => Ty::Ref(go(inner)),
             TypeKind::Borrow { inner, .. } => Ty::Borrow(go(inner)),
+            TypeKind::Function { params, ret_mode, ret } => {
+                let params = params.iter().map(|(mode, ty)| with_mode(*mode, self.lower(ty, self_ty, map))).collect();
+                Ty::Function(params, Box::new(with_mode(*ret_mode, self.lower(ret, self_ty, map))))
+            }
             TypeKind::Lifetime(_) => Ty::Unknown,
         }
     }
@@ -570,6 +578,13 @@ impl<'a> Gen<'a> {
             Ty::Errorable(value, error) => format!("res_{}_{}", self.mangle(value), self.mangle(error)),
             Ty::Array(inner, len) => format!("arr_{}_{len}", self.mangle(inner)),
             Ty::Heap(inner) => format!("heap_{}", self.mangle(inner)),
+            Ty::Function(params, ret) => {
+                let mut out = format!("fn_{}", self.mangle(ret));
+                for param in params {
+                    out.push_str(&format!("_{}", self.mangle(param)));
+                }
+                out
+            }
             Ty::Tuple(parts) => {
                 let mut out = String::from("tup");
                 for part in parts {
@@ -663,6 +678,20 @@ impl<'a> Gen<'a> {
                 if self.emitted.insert(name.clone()) {
                     let inner = self.ctype(inner, span);
                     self.decls.push_str(&format!("typedef struct {{ {inner}* ptr; int64_t len; }} {name};\n"));
+                }
+                name
+            }
+            Ty::Function(params, ret) => {
+                // A pointer to a C function.
+                let name = format!("hkl_{}", self.mangle(ty));
+                if self.emitted.insert(name.clone()) {
+                    let ret_c = self.ctype(ret, span);
+                    let mut params_c = Vec::new();
+                    for param in params {
+                        params_c.push(self.ctype(param, span));
+                    }
+                    let list = if params_c.is_empty() { "void".to_string() } else { params_c.join(", ") };
+                    self.decls.push_str(&format!("typedef {ret_c} (*{name})({list});\n"));
                 }
                 name
             }
@@ -886,7 +915,11 @@ impl<'a> Gen<'a> {
                 }
                 ItemKind::Extern(block) => {
                     for f in &block.fns {
-                        self.prototype(f, &f.name, None, &none, true);
+                        // Several files may declare the same C function; it is declared once.
+                        let c_name = f.c_name.as_deref().unwrap_or(&f.name);
+                        if self.emitted.insert(format!("extern {c_name}")) {
+                            self.prototype(f, c_name, None, &none, true);
+                        }
                     }
                 }
                 ItemKind::Extend(ext) if type_param_names(&ext.generics).is_empty() => {
@@ -901,21 +934,46 @@ impl<'a> Gen<'a> {
                 ItemKind::Global(v) => {
                     let ty = self.lower(&v.ty, None, &none);
                     let c = self.ctype(&ty, v.span);
-                    let literal = v.init.as_ref().and_then(|init| match &init.kind {
-                        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Char(_) => {
-                            Some(self.literal(init).code)
-                        }
-                        _ => None,
-                    });
-                    match literal {
-                        Some(code) => self.decls.push_str(&format!("static {c} hkl_g_{} = {code};\n", v.name)),
-                        None => self.unsupported("a module-level variable whose value is not a plain literal", v.span),
-                    }
+                    self.globals_c.push_str(&format!("static {c} hkl_g_{};\n", v.name));
                 }
                 _ => {}
             }
         }
         // Generate in the order the instances were asked for.
+        while !self.pending.is_empty() {
+            let instance = self.pending.remove(0);
+            self.function(&instance);
+        }
+
+        // Module-level variables get their values when the program starts, in the order
+        // they are declared, and are released when it ends, last one first.
+        self.self_ty = None;
+        self.subst = HashMap::new();
+        self.ret = void();
+        self.scopes = vec![Vec::new()];
+        self.loops.clear();
+        self.out.clear();
+        self.indent = 1;
+        let mut release = String::new();
+        for item in &module.items {
+            let ItemKind::Global(v) = &item.kind else { continue };
+            let ty = self.lower(&v.ty, None, &none);
+            if let Some(init) = &v.init {
+                let mark = self.scopes[0].len();
+                let value = self.expr(init, true);
+                let code = self.coerce(value, &ty, init.span);
+                self.line(format!("hkl_g_{} = {code};", v.name));
+                self.end_statement(mark);
+            }
+            if self.droppable(&ty) {
+                let f = self.drop_fn(&ty, v.span);
+                release = format!("    {f}(&hkl_g_{});\n{release}", v.name);
+            }
+        }
+        let start = std::mem::take(&mut self.out);
+        self.protos.push_str("static void hkl_start(void);\nstatic void hkl_end(void);\n");
+        self.code.push_str(&format!("static void hkl_start(void) {{\n{start}}}\n\nstatic void hkl_end(void) {{\n{release}}}\n\n"));
+        // What the starting values use may itself be new.
         while !self.pending.is_empty() {
             let instance = self.pending.remove(0);
             self.function(&instance);
@@ -928,19 +986,23 @@ impl<'a> Gen<'a> {
                     self.unsupported("a `main` function with parameters", main.span);
                     String::new()
                 }
-                Ty::Errorable(value, _) => {
+                Ty::Errorable(value, error) => {
                     let c = self.ctype(&ret, main.span);
                     let code = if is_void(value) { "0" } else { "(int)r.value" };
-                    format!("    {c} r = hkl_f_main();\n    if (!r.ok) {{ hkl_main_failed(); return 1; }}\n    return {code};\n")
+                    // For the built-in `Error`, the message names which one it was.
+                    let which = if **error == Ty::Named("Error".into(), Vec::new()) { "r.error.tag" } else { "-1" };
+                    format!(
+                        "    {c} r = hkl_f_main();\n    hkl_end();\n    if (!r.ok) {{ hkl_main_failed({which}); return 1; }}\n    return {code};\n"
+                    )
                 }
-                other if is_void(other) => "    hkl_f_main();\n    return 0;\n".to_string(),
-                Ty::Prim(_) => "    return (int)hkl_f_main();\n".to_string(),
+                other if is_void(other) => "    hkl_f_main();\n    hkl_end();\n    return 0;\n".to_string(),
+                Ty::Prim(_) => "    int code = (int)hkl_f_main();\n    hkl_end();\n    return code;\n".to_string(),
                 other => {
                     self.unsupported(&format!("a `main` function that returns `{other}`"), main.span);
                     String::new()
                 }
             };
-            self.code.push_str(&format!("int main(void) {{\n{call}}}\n"));
+            self.code.push_str(&format!("int main(int argc, char** argv) {{\n    hkl_set_args(argc, argv);\n    hkl_start();\n{call}}}\n"));
         }
     }
 
@@ -1278,6 +1340,13 @@ impl<'a> Gen<'a> {
         if !is_void(&value.ty) {
             let code = self.coerce(value, &dest.ty, expr.span);
             self.line(format!("{} = {code};", dest.c));
+            // A variable used as the value of a block is handed on, not copied.
+            if let ExprKind::Path(segments) = &expr.kind {
+                let moded = self.block_modes.contains_key(&expr.span);
+                if let (1, false, Some(live)) = (segments.len(), moded, self.local(&segments[0].name).and_then(|l| l.live)) {
+                    self.line(format!("{live} = false;"));
+                }
+            }
         }
     }
 
@@ -1637,8 +1706,8 @@ impl<'a> Gen<'a> {
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Path(segments) => self.call_path(segments, args, expr, want),
                 _ => {
-                    self.unsupported("calling something that is not a named function", span);
-                    nothing()
+                    let callee = self.expr(callee, true);
+                    self.call_value(callee, args, want, span)
                 }
             },
             ExprKind::MethodCall { recv, name, args } => {
@@ -1699,7 +1768,11 @@ impl<'a> Gen<'a> {
                 let value = self.value(inner);
                 let ty = self.ty_of(expr);
                 match op {
-                    UnOp::Neg => Val { code: format!("(-{})", value.code), ty, lvalue: false },
+                    // The smallest number of a type has no positive counterpart.
+                    UnOp::Neg => match self.checked_op(BinOp::Sub, &ty) {
+                        Some(checked) => Val { code: format!("{checked}(0, {})", value.code), ty, lvalue: false },
+                        None => Val { code: format!("(-{})", value.code), ty, lvalue: false },
+                    },
                     UnOp::Not => Val { code: format!("(!{})", value.code), ty, lvalue: false },
                     UnOp::BitNot => Val { code: format!("(~{})", value.code), ty, lvalue: false },
                     UnOp::Deref => Val { code: format!("(*{})", value.code), ty, lvalue: true },
@@ -1973,7 +2046,9 @@ impl<'a> Gen<'a> {
     fn eq_code(&mut self, a: &str, b: &str, ty: &Ty, span: Span) -> String {
         match ty {
             Ty::Prim(PrimTy::Str) => format!("hkl_str_eq({a}, {b})"),
-            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) => format!("({a} == {b})"),
+            Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) | Ty::Function(..) => {
+                format!("({a} == {b})")
+            }
             other => {
                 let f = self.eq_fn(other, span);
                 format!("{f}(&{a}, &{b})")
@@ -2056,6 +2131,18 @@ impl<'a> Gen<'a> {
         let int = Ty::Prim(PrimTy::Int64);
         let lo = self.temp(&lo_code, &int, span);
         let hi = self.temp(&hi_code, &int, span);
+        // A list hands out a view of its elements, and the range is taken from that.
+        let recv_val = match strip(&recv_val.ty).clone() {
+            named @ Ty::Named(..) => match self.find_method(&named, "as_slice", &HashMap::new(), span) {
+                Some(method) => {
+                    let (expected, ret) = self.signature(method.decl, method.self_ty.as_ref(), &method.map);
+                    let pointer = self.coerce(recv_val, &expected[0], span);
+                    self.emit_call(format!("{}({pointer})", method.c), ret, true, span)
+                }
+                None => recv_val,
+            },
+            _ => recv_val,
+        };
         let (base, len, ty) = match strip(&recv_val.ty).clone() {
             Ty::Array(inner, len) => {
                 let r = self.place(recv_val, span);
@@ -2126,7 +2213,8 @@ impl<'a> Gen<'a> {
         if let ExprKind::Range { lo, hi } = &index.kind {
             return self.slice_of(recv_val, lo, hi, expr);
         }
-        let i = self.value(index).code;
+        let index_val = self.expr(index, true);
+        let i = self.deref(index_val.clone()).code;
         match strip(&recv_val.ty).clone() {
             Ty::Prim(PrimTy::Str) => {
                 let r = self.place(recv_val, span);
@@ -2151,7 +2239,12 @@ impl<'a> Gen<'a> {
                 };
                 let (expected, ret) = self.signature(at.decl, at.self_ty.as_ref(), &at.map);
                 let pointer = self.coerce(recv_val, &expected[0], span);
-                let slot = self.temp(&format!("{}({pointer}, {i})", at.c), &ret, span);
+                // A list is indexed by a number, a map by a key that `at` takes by reference.
+                let key = match expected.get(1) {
+                    Some(wanted) => self.coerce(index_val, wanted, index.span),
+                    None => i,
+                };
+                let slot = self.temp(&format!("{}({pointer}, {key})", at.c), &ret, span);
                 Val { code: format!("(*{slot})"), ty: strip(&ret).clone(), lvalue: true }
             }
             other => {
@@ -2239,6 +2332,16 @@ impl<'a> Gen<'a> {
             if let Some(ty) = self.globals.get(first).cloned() {
                 return Val { code: format!("hkl_g_{first}"), ty, lvalue: true };
             }
+            // The name of a function, without a call: the function as a value.
+            if let Some((decl, false)) = self.fns.get(first).copied() {
+                if type_param_names(&decl.generics).is_empty() && !Self::has_dynamic(decl) {
+                    let c = format!("hkl_f_{first}");
+                    self.request(Instance { decl, c: c.clone(), self_ty: None, map: HashMap::new(), narrow: Vec::new() });
+                    return Val { code: c, ty: self.ty_of(expr), lvalue: false };
+                }
+                self.unsupported("a function with `dynamic` parameters used as a value", expr.span);
+                return nothing();
+            }
         } else if let Some((ty, variants)) = self.enum_instance(expr, first) {
             if let Some(tag) = variants.iter().position(|(name, _)| *name == segments[1].name) {
                 let c_ty = self.ctype(&ty, expr.span);
@@ -2262,6 +2365,17 @@ impl<'a> Gen<'a> {
         }
         self.call_consumes.extend(taken);
         codes
+    }
+
+    /// Calls a function value.
+    fn call_value(&mut self, callee: Val, args: &'a [Expr], want: bool, span: Span) -> Val {
+        let callee = self.deref(callee);
+        let Ty::Function(params, ret) = callee.ty.clone() else {
+            self.unsupported("this call", span);
+            return nothing();
+        };
+        let codes = self.args(args, &params);
+        self.emit_call(format!("{}({})", callee.code, codes.join(", ")), *ret, want, span)
     }
 
     /// Writes a call as its own statement and returns its result.
@@ -2291,6 +2405,11 @@ impl<'a> Gen<'a> {
         let span = expr.span;
         let first = segments[0].name.as_str();
         if segments.len() == 1 {
+            // A variable that holds a function.
+            if let Some(local) = self.local(first) {
+                let code = if local.heap { format!("(*{})", local.c) } else { local.c.clone() };
+                return self.call_value(Val { code, ty: local.ty, lvalue: true }, args, want, span);
+            }
             let Some((decl, is_extern)) = self.fns.get(first).copied() else {
                 self.unsupported("this call", span);
                 return nothing();
@@ -2303,8 +2422,19 @@ impl<'a> Gen<'a> {
                     return Val { code: format!("((int64_t)sizeof({c_ty}))"), ty: Ty::Prim(PrimTy::Int64), lvalue: false };
                 }
             }
+            // `slice_of::<T>(data, len)` is a view of `len` elements starting at `data`.
+            if first == "slice_of" && args.len() == 2 {
+                if let Some(element) = map.get("T").cloned() {
+                    let (expected, _) = self.signature(decl, None, &map);
+                    let codes = self.args(args, &expected);
+                    self.flush_consumes();
+                    let ty = Ty::Slice(Box::new(element));
+                    let c_ty = self.ctype(&ty, span);
+                    return Val { code: format!("(({c_ty}){{ {}, {} }})", codes[0], codes[1]), ty, lvalue: false };
+                }
+            }
             let c = if is_extern {
-                first.to_string()
+                decl.c_name.clone().unwrap_or_else(|| first.to_string())
             } else {
                 format!("hkl_f_{first}{}", self.suffix(&type_param_names(&decl.generics), &map, span))
             };
@@ -2398,8 +2528,31 @@ impl<'a> Gen<'a> {
         }
 
         let right = self.value(rhs);
+        if matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) {
+            let plain = |t: &Ty| matches!(t, Ty::Prim(p) if *p != PrimTy::Str) || matches!(t, Ty::IntLit | Ty::FloatLit);
+            if !plain(&left.ty) || !plain(&right.ty) {
+                // Anything but a number or a character is ordered by its `less`.
+                let compared = if plain(&left.ty) { right.ty.clone() } else { left.ty.clone() };
+                let Some(less) = self.find_method(&compared, "less", &HashMap::new(), expr.span) else {
+                    self.unsupported(&format!("ordering two `{compared}` values"), expr.span);
+                    return nothing();
+                };
+                let (expected, ret) = self.signature(less.decl, less.self_ty.as_ref(), &less.map);
+                let a = self.coerce(left, &expected[0], expr.span);
+                let b = self.coerce(right, &expected[1], expr.span);
+                // `a > b` is `b < a`; `a <= b` is "not `b < a`"; `a >= b` is "not `a < b`".
+                let (first, second, not) = match op {
+                    BinOp::Lt => (a, b, ""),
+                    BinOp::Gt => (b, a, ""),
+                    BinOp::Le => (b, a, "!"),
+                    _ => (a, b, "!"),
+                };
+                let result = self.emit_call(format!("{}({first}, {second})", less.c), ret, true, expr.span);
+                return Val { code: format!("({not}{})", result.code), ty, lvalue: false };
+            }
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_));
+            let scalar = |t: &Ty| matches!(t, Ty::Prim(_) | Ty::IntLit | Ty::FloatLit | Ty::Ptr(_) | Ty::Function(..));
             if left.ty == Ty::Prim(PrimTy::Str) || right.ty == Ty::Prim(PrimTy::Str) {
                 let not = if op == BinOp::Ne { "!" } else { "" };
                 return Val { code: format!("({not}hkl_str_eq({}, {}))", left.code, right.code), ty, lvalue: false };

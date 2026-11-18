@@ -85,7 +85,7 @@ fn a_type_with_private_fields_needs_its_constructor() {
 #[test]
 fn imports_are_followed_and_read_once() {
     ok("nested", &[
-        ("main.hkl", "import a::first; import second; int main() { return one() + two() + three(); }"),
+        ("main.hkl", "import a::first; import second; import a::third; int main() { return one() + two() + three(); }"),
         ("a/first.hkl", "import second; public int one() { return two() - 1; }"),
         ("second.hkl", "import a::third; public int two() { return 2; }"),
         ("a/third.hkl", "public int three() { return 3; }"),
@@ -111,12 +111,87 @@ fn errors_name_the_file_they_are_in() {
 }
 
 #[test]
-fn the_same_name_in_two_files_is_an_error() {
-    one_error(
-        "clash",
-        &[("main.hkl", "import lib; int helper() { return 0; } int main() { return 0; }"), ("lib.hkl", "int helper() { return 1; }")],
-        "`helper` is already used",
-    );
+fn a_name_must_be_imported_to_be_used() {
+    let files = [
+        ("main.hkl", "import first; int main() { return one() + two(); }"),
+        ("first.hkl", "import second; public int one() { return two(); }"),
+        ("second.hkl", "public int two() { return 2; }"),
+    ];
+    one_error("not_imported", &files, "`two` is declared in a module this file does not import: add `import second;`");
+}
+
+#[test]
+fn private_names_may_repeat_across_files() {
+    ok("private_repeat", &[
+        ("main.hkl", "import lib; int helper() { return 1; } type Local { int n; } int main() { Local l = new Local(helper()); return l.n + other(); }"),
+        ("lib.hkl", "int helper() { return 10; } type Local { bool flag; } public int other() { Local l = new Local(true); return helper(); }"),
+    ]);
+}
+
+#[test]
+fn a_name_from_two_imports_must_say_which() {
+    let libs = [
+        ("circles.hkl", "public int area(copy int r) { return 3 * r * r; } public type Shape { public int r; }"),
+        ("squares.hkl", "public int area(copy int side) { return side * side; } public type Shape { public int side; }"),
+    ];
+    let with = |main: &'static str| vec![("main.hkl", main), libs[0], libs[1]];
+    one_error("ambiguous_fn", &with("import circles; import squares; int main() { return area(2); }"), "`area` is declared by more than one imported module");
+    one_error("ambiguous_type", &with("import circles; import squares; void f(ref Shape s) { } int main() { return 0; }"), "`Shape` is declared by more than one imported module");
+    ok("qualified", &with(
+        "import circles; import squares; int main() { circles::Shape c = new circles::Shape(2); squares::Shape s = new squares::Shape(3); return circles::area(copy c.r) + squares::area(copy s.side); }",
+    ));
+    // The file's own declaration wins over an imported one.
+    ok("own_wins", &with("import circles; int area(copy int n) { return n; } int main() { return area(1) + circles::area(2); }"));
+    one_error("no_such", &with("import circles; int main() { return circles::volume(1); }"), "the module `circles` has no public `volume`");
+}
+
+#[test]
+fn qualified_names_work_for_nested_modules() {
+    ok("nested_qualified", &[
+        ("main.hkl", "import geometry::shapes; int main() { shapes::Rect r = new geometry::shapes::Rect(2, 3); return shapes::area(ref r) + geometry::shapes::area(ref r); }"),
+        ("geometry/shapes.hkl", "public type Rect { public int w; public int h; } public int area(ref Rect r) { return r.w * r.h; }"),
+    ]);
+}
+
+#[test]
+fn a_package_imports_from_its_dependencies() {
+    let files = [
+        ("app/hkl.toml", "name = \"app\"
+
+[dependencies]
+geometry = \"../geometry\"
+tools = { path = \"../tools\" }
+"),
+        ("app/src/main.hkl", "import geometry::shapes; import geometry; import tools::counting; import helpers; int main() { return area(new Rect(2, 3)) + origin() + count() + local(); }"),
+        ("app/helpers.hkl", "public int local() { return 1; }"),
+        ("geometry/hkl.toml", "name = \"geometry\"
+"),
+        ("geometry/shapes.hkl", "import inner; public type Rect { public int w; public int h; } public int area(move Rect r) { return scale(r.w * r.h); }"),
+        ("geometry/inner.hkl", "public int scale(copy int n) { return n; }"),
+        ("geometry/lib.hkl", "public int origin() { return 0; }"),
+        ("tools/counting.hkl", "public int count() { return 5; }"),
+    ];
+    let dir = program("packages", &files).parent().unwrap().to_path_buf();
+    let (map, result) = driver::check_files(&dir.join("app/src/main.hkl"));
+    if let Err(diags) = result {
+        let rendered: Vec<String> = diags.iter().map(|d| map.render(d)).collect();
+        panic!("{}", rendered.join("
+
+"));
+    }
+    // A package only sees its own dependencies.
+    let (map, result) = driver::check_files(&dir.join("geometry/shapes.hkl"));
+    assert!(result.is_ok(), "{:?}", result.err().map(|d| d.iter().map(|d| map.render(d)).collect::<Vec<_>>()));
+    std::fs::write(dir.join("geometry/uses_tools.hkl"), "import tools::counting; int main() { return count(); }").unwrap();
+    let (map, result) = driver::check_files(&dir.join("geometry/uses_tools.hkl"));
+    let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
+    assert!(rendered[0].contains("cannot find module `tools::counting`"), "{rendered:#?}");
+}
+
+#[test]
+fn the_standard_library_is_imported_by_name() {
+    ok("std_import", &[("main.hkl", "import std::text; import std::map; int main() { return 0; }")]);
+    one_error("std_missing", &[("main.hkl", "import std::nothing; int main() { return 0; }")], "cannot find module `std::nothing`: the standard library has");
 }
 
 #[test]

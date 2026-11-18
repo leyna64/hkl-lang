@@ -83,6 +83,8 @@ fn build(file: &str, exe: &Path, release: bool) -> bool {
         .arg(&runtime_path)
         .arg("-o")
         .arg(exe)
+        // The math functions are a separate library everywhere but on Windows.
+        .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
         .status();
     match status {
         Ok(status) if status.success() => true,

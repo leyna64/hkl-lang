@@ -1,21 +1,6 @@
 // Generics, interfaces with bounds, lifetimes and automatic implementations.
 
-public interface Ordered: Equal {
-    bool less(ref self, ref Self other);
-}
-
-// `int` has to say that it can be compared before `max::<int>` accepts it.
-extend int with Equal {
-    bool equal(ref self, ref int other) {
-        return self == other;
-    }
-}
-
-extend int with Ordered {
-    bool less(ref self, ref int other) {
-        return self < other;
-    }
-}
+// `Ordered` comes from the prelude, which also gives the number types their order.
 
 public type Pair<A, B> {
     A first;

@@ -1,0 +1,260 @@
+// `std::text`: working with text and turning numbers into text and back.
+
+extern "C" {
+    ptr<uint8> hkl_mem_alloc(copy int size);
+    void hkl_mem_free(copy ptr<uint8> data);
+    str hkl_str_from(copy ptr<uint8> data, copy int len);
+    int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size);
+}
+
+// ----- single bytes -----
+
+public bool is_digit(copy uint8 byte) {
+    return byte >= 48 && byte <= 57;
+}
+
+public bool is_letter(copy uint8 byte) {
+    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122);
+}
+
+// A space, a tab or a line break.
+public bool is_space(copy uint8 byte) {
+    return byte == 32 || byte == 9 || byte == 10 || byte == 13;
+}
+
+// ----- numbers -----
+
+public String int_to_text(copy int value) {
+    if value == 0 {
+        return new String("0");
+    }
+    // Collect the digits last first, then write them in order.
+    mut uint8[20] digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    mut int count = 0;
+    mut int rest = copy value;
+    while rest != 0 {
+        mut int digit = rest % 10;
+        if digit < 0 {
+            digit = -digit;
+        }
+        digits[count] = (48 + digit) as uint8;
+        count += 1;
+        rest = rest / 10;
+    }
+    mut String out = new String("");
+    if value < 0 {
+        (borrow out).push_byte(45);
+    }
+    while count > 0 {
+        count -= 1;
+        (borrow out).push_byte(copy digits[count]);
+    }
+    return out;
+}
+
+public String float_to_text(copy float value) {
+    ptr<uint8> buffer = unsafe { hkl_mem_alloc(64); };
+    int length = unsafe { hkl_float_text(copy value, copy buffer, 64); };
+    String out = new String(unsafe { hkl_str_from(copy buffer, copy length); });
+    unsafe {
+        hkl_mem_free(copy buffer);
+    }
+    return out;
+}
+
+// The whole number written in `text`, or `none` if `text` is not one or it does not
+// fit an `int`. A leading `-` is allowed; nothing else besides digits is.
+public int? parse_int(ref str text) {
+    int length = (ref text).len();
+    mut int i = 0;
+    mut bool negative = false;
+    if length > 0 && text[0] == 45 {
+        negative = true;
+        i = 1;
+    }
+    if i == length {
+        return none;
+    }
+    // The number is built up as a negative one, which reaches one further than a positive.
+    mut int result = 0;
+    while i < length {
+        uint8 byte = copy text[i];
+        if !is_digit(copy byte) {
+            return none;
+        }
+        int digit = (byte - 48) as int;
+        if result < (-9223372036854775807 - 1 + digit) / 10 {
+            return none;
+        }
+        result = result * 10 - digit;
+        i += 1;
+    }
+    if negative {
+        return result;
+    }
+    if result == -9223372036854775807 - 1 {
+        return none;
+    }
+    return -result;
+}
+
+// ----- looking into text -----
+
+public bool starts_with(ref str text, ref str prefix) {
+    int length = (ref prefix).len();
+    if (ref text).len() < length {
+        return false;
+    }
+    return text[0..length] == prefix;
+}
+
+public bool ends_with(ref str text, ref str suffix) {
+    int length = (ref suffix).len();
+    int total = (ref text).len();
+    if total < length {
+        return false;
+    }
+    return text[(total - length)..total] == suffix;
+}
+
+// Where `part` first occurs in `text`, counted in bytes.
+public int? find(ref str text, ref str part) {
+    int length = (ref part).len();
+    int last = (ref text).len() - length;
+    for (int i in 0..(last + 1)) {
+        if text[i..(i + length)] == part {
+            return i;
+        }
+    }
+    return none;
+}
+
+public bool contains(ref str text, ref str part) {
+    return switch by find(ref text, ref part) {
+        some => true,
+        none => false,
+    };
+}
+
+// `text` without the spaces, tabs and line breaks at both ends.
+public str trim(ref str text) {
+    mut int start = 0;
+    mut int end = (ref text).len();
+    while start < end && is_space(copy text[start]) {
+        start += 1;
+    }
+    while end > start && is_space(copy text[end - 1]) {
+        end -= 1;
+    }
+    return text[start..end];
+}
+
+// The parts of `text` between occurrences of `separator`. They are views of `text`.
+public List<str> split(ref str text, copy uint8 separator) {
+    mut List<str> parts = new List<str>();
+    mut int start = 0;
+    int length = (ref text).len();
+    for (int i in 0..length) {
+        if text[i] == separator {
+            (borrow parts).push(text[start..i]);
+            start = i + 1;
+        }
+    }
+    (borrow parts).push(text[start..length]);
+    return parts;
+}
+
+// ----- building text -----
+
+public String concat(ref str first, ref str second) {
+    mut String out = new String(ref first);
+    (borrow out).push_str(ref second);
+    return out;
+}
+
+// The parts written one after the other, with `separator` between them.
+public String join(ref List<str> parts, ref str separator) {
+    mut String out = new String("");
+    for (int i in 0..(ref parts).len()) {
+        if i > 0 {
+            (borrow out).push_str(ref separator);
+        }
+        (borrow out).push_str(ref parts[i]);
+    }
+    return out;
+}
+
+extend String {
+    // Adds a whole number, written in digits.
+    public void push_int(borrow self, copy int value) {
+        String digits = int_to_text(copy value);
+        (borrow self).push_str((ref digits).as_str());
+    }
+}
+
+extend str {
+    // An owned copy of this text.
+    public String to_string(ref self) {
+        return new String(ref self);
+    }
+}
+
+// The characters of a text that is written as UTF-8.
+public List<char> chars(ref str text) {
+    mut List<char> out = new List<char>();
+    int length = (ref text).len();
+    mut int i = 0;
+    while i < length {
+        // The first byte of a character says how many more belong to it.
+        uint32 first = text[i] as uint32;
+        mut uint32 code = copy first;
+        mut int more = 0;
+        if first >= 240 {
+            code = first % 8;
+            more = 3;
+        } else if first >= 224 {
+            code = first % 16;
+            more = 2;
+        } else if first >= 192 {
+            code = first % 32;
+            more = 1;
+        }
+        i += 1;
+        for (int step in 0..more) {
+            if i < length {
+                code = code * 64 + (text[i] as uint32) % 64;
+                i += 1;
+            }
+        }
+        (borrow out).push(code as char);
+    }
+    return out;
+}
+
+// ASCII letters in upper case; everything else unchanged.
+public String to_upper(ref str text) {
+    mut String out = new String("");
+    for (int i in 0..(ref text).len()) {
+        uint8 byte = copy text[i];
+        if byte >= 97 && byte <= 122 {
+            (borrow out).push_byte(byte - 32);
+        } else {
+            (borrow out).push_byte(copy byte);
+        }
+    }
+    return out;
+}
+
+// ASCII letters in lower case; everything else unchanged.
+public String to_lower(ref str text) {
+    mut String out = new String("");
+    for (int i in 0..(ref text).len()) {
+        uint8 byte = copy text[i];
+        if byte >= 65 && byte <= 90 {
+            (borrow out).push_byte(byte + 32);
+        } else {
+            (borrow out).push_byte(copy byte);
+        }
+    }
+    return out;
+}

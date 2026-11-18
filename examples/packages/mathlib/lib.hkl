@@ -1,0 +1,11 @@
+// The main module of the `mathlib` package: `import mathlib;` reads this file.
+
+public int double(copy int n) {
+    return helper(copy n) * 2;
+}
+
+// Private: other files, in this package or another, cannot see it and may have a
+// `helper` of their own.
+int helper(copy int n) {
+    return n;
+}

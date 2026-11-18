@@ -1,0 +1,17 @@
+// `std::time`: the clock.
+
+extern "C" {
+    int hkl_now_ms();
+    int hkl_cpu_ms();
+}
+
+// Milliseconds since the start of 1970.
+public int now_ms() {
+    return unsafe { hkl_now_ms(); };
+}
+
+// Milliseconds of processor time this program has used so far. The difference
+// between two calls says how long the work between them took.
+public int cpu_ms() {
+    return unsafe { hkl_cpu_ms(); };
+}

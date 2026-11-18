@@ -1,0 +1,20 @@
+// A package that uses another one. `hkl.toml` next to this file names the dependency:
+//
+//   [dependencies]
+//   mathlib = "../mathlib"
+//
+// Run it with `hklc run examples/packages/app/main.hkl`.
+
+import mathlib;           // the dependency's `lib.hkl`
+import mathlib::stats;    // the dependency's `stats.hkl`
+import report;            // this package's own `report.hkl`
+
+int main() {
+    int[5] values = [3, 9, 4, 1, 7];
+    show("largest", largest(ref values));
+    show("sum", sum(ref values));
+    // Both `mathlib` and `report` have a `double`; the module name says which one.
+    show("doubled", mathlib::double(21));
+    show("report's", report::double(21));
+    return 0;
+}

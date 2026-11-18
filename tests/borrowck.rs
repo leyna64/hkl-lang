@@ -343,3 +343,27 @@ fn checking_a_value_with_a_question_mark_takes_it() {
     // A value that can be copied stays usable.
     ok(&format!("{decls} int? f() {{ int? n = number(); int a = n?; int b = n?; return a + b; }}"));
 }
+
+#[test]
+fn a_variable_used_as_a_value_is_handed_on() {
+    // The value of a block, an arm or a `return` moves the variable it names.
+    one_error(&body("Res a = new Res(1); Res b = new Res(2); Res picked = if flag { a; } else { b; }; look(ref a);"), "`a` may have been moved away");
+    one_error(
+        &body("Res a = new Res(1); Res picked = switch by flag { true => a, false => new Res(2), }; look(ref a);"),
+        "`a` may have been moved away",
+    );
+    ok(&body("Res a = new Res(1); Res b = new Res(2); Res picked = if flag { a; } else { b; }; look(ref picked);"));
+    // A value that can be copied stays.
+    ok(&body("int a = 1; int b = 2; int picked = if flag { a; } else { b; }; int again = a + b + picked;"));
+    // A statement whose value nobody uses takes nothing.
+    ok(&body("Res a = new Res(1); if flag { a; } look(ref a);"));
+    one_error(
+        &format!("{DECLS} type Pair {{ Res first; Res second; }} Res f(move Pair p) {{ return p.first; }}"),
+        "only a whole variable can be moved, not a part of `p`",
+    );
+    one_error(
+        &format!("{DECLS} Res f(ref List<Res> all) {{ for (Res each in ref all) {{ return each; }} return new Res(0); }}"),
+        "`each` is only a view",
+    );
+    ok(&format!("{DECLS} Res f(move Res a) {{ return a; }} int g(ref Point p) {{ return p.x; }}"));
+}

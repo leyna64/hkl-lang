@@ -8,6 +8,12 @@ pub struct Module {
     /// The position at which each file of the program starts, in ascending order.
     /// A program read from a single text has one entry.
     pub file_starts: Vec<u32>,
+    /// For each file, the files it imports. Empty for a program read from a single text.
+    pub file_imports: Vec<Vec<usize>>,
+    /// For each file, the name shown in messages.
+    pub file_names: Vec<String>,
+    /// The file that holds the prelude, whose public names every file sees.
+    pub prelude_file: Option<usize>,
 }
 
 /// The index of the file that a position belongs to.
@@ -118,6 +124,9 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     /// `None` for interface method signatures and extern declarations.
     pub body: Option<Block>,
+    /// For an `extern` function whose declaration got another name inside the
+    /// compiler: the name of the C function.
+    pub c_name: Option<String>,
     pub span: Span,
 }
 
@@ -175,6 +184,9 @@ pub enum TypeKind {
     Slice(Box<Type>),
     Ref { lifetime: Option<String>, inner: Box<Type> },
     Borrow { lifetime: Option<String>, inner: Box<Type> },
+    /// A function value: `function<bool(ref int, ref int)>`. The result comes first,
+    /// then the passing mode and type of each parameter.
+    Function { params: Vec<(Mode, Type)>, ret_mode: Mode, ret: Box<Type> },
     /// A lifetime used as a generic argument: `a` in `Parser<a>`.
     Lifetime(String),
 }

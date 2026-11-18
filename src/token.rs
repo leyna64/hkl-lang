@@ -78,6 +78,7 @@ word_enum! {
         Borrow => "borrow",
         Move => "move",
         Dynamic => "dynamic",
+        Function => "function",
         Failable => "failable",
         Errorable => "errorable",
         Heap => "heap",

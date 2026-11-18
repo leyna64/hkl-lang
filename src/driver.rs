@@ -1,19 +1,37 @@
-//! Runs the compiler stages in order.
+//! Runs the compiler stages in order, and finds the files a program is made of.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::ast::{file_index, ItemKind, Mode, Module};
 use crate::diag::Diag;
+use crate::link::{self, LinkFile};
 use crate::token::Span;
 use crate::typeck::TypeInfo;
 use crate::{borrowck, codegen, parser, resolve, typeck};
 
-/// Declarations available to every program.
-pub const PRELUDE: &str = include_str!("prelude.hkl");
+/// The standard library: the name of each module after `std::`, and its source.
+/// It is part of the compiler, so a program needs nothing installed beside it.
+const STD: &[(&str, &str)] = &[
+    ("prelude", include_str!("../std/prelude.hkl")),
+    ("text", include_str!("../std/text.hkl")),
+    ("fs", include_str!("../std/fs.hkl")),
+    ("env", include_str!("../std/env.hkl")),
+    ("process", include_str!("../std/process.hkl")),
+    ("map", include_str!("../std/map.hkl")),
+    ("io", include_str!("../std/io.hkl")),
+    ("math", include_str!("../std/math.hkl")),
+    ("time", include_str!("../std/time.hkl")),
+];
+
+/// Declarations available to every program without an import.
+pub const PRELUDE: &str = include_str!("../std/prelude.hkl");
 
 /// C support code that every program is linked with.
 pub const RUNTIME_C: &str = include_str!("runtime.c");
+
+/// The name of the file that describes a package.
+pub const MANIFEST: &str = "hkl.toml";
 
 /// The program text for a single source: the user's source followed by the prelude.
 /// Positions inside the user's part are unchanged.
@@ -61,7 +79,7 @@ impl SourceMap {
     }
 }
 
-/// Checks a parsed program: names first, then types.
+/// Checks a parsed program: names first, then types, then borrows.
 fn check_module(module: Module) -> Result<Checked, Vec<Diag>> {
     let (mut diags, block_modes) = resolve::resolve_modes(&module);
     let mut types = TypeInfo::default();
@@ -83,86 +101,245 @@ fn check_module(module: Module) -> Result<Checked, Vec<Diag>> {
 }
 
 /// Parses and checks a program given as one text. `source` must come from
-/// `with_prelude`. Everything counts as one file, so nothing is private.
+/// `with_prelude`. Everything counts as one file: nothing is private and nothing can
+/// be imported.
 pub fn check(source: &str) -> Result<Checked, Vec<Diag>> {
     check_module(parser::parse(source).map_err(|d| vec![d])?)
 }
 
-/// Loads a program from disk: the main file, every file it imports, and the prelude.
-///
-/// `import a::b;` reads `a/b.hkl`, looked up from the directory of the main file. All
-/// files share one set of names; a name is visible in other files only if it is `public`.
+/// Loads a program from disk: the main file, every module it imports, and the prelude.
 pub fn check_files(main: &Path) -> (SourceMap, Result<Checked, Vec<Diag>>) {
+    let name = main.display().to_string();
+    let dir = main.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match std::fs::read_to_string(main) {
+        Ok(text) => load(name, text, package_root(dir)),
+        Err(e) => {
+            let diag = Diag::new(format!("cannot read `{name}`: {e}"), Span::default());
+            (SourceMap::default(), Err(vec![diag]))
+        }
+    }
+}
+
+/// Checks a program whose main file is given as text. It can import the standard
+/// library, and modules from the current directory.
+pub fn check_text(name: &str, text: &str) -> (SourceMap, Result<Checked, Vec<Diag>>) {
+    load(name.to_string(), text.to_string(), PathBuf::from("."))
+}
+
+/// The directory of the package a file belongs to: the nearest one, going up from the
+/// file, that holds an `hkl.toml`. Without one, the file's own directory.
+fn package_root(dir: &Path) -> PathBuf {
+    let mut current = Some(dir);
+    while let Some(candidate) = current {
+        if candidate.join(MANIFEST).is_file() {
+            return candidate.to_path_buf();
+        }
+        current = candidate.parent();
+    }
+    dir.to_path_buf()
+}
+
+/// A package: a directory of modules, and the other packages it may import from.
+struct Package {
+    root: PathBuf,
+    /// The packages named under `[dependencies]` in `hkl.toml`, by name.
+    dependencies: HashMap<String, PathBuf>,
+}
+
+impl Package {
+    fn open(root: PathBuf) -> Package {
+        let mut dependencies = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(root.join(MANIFEST)) {
+            let mut in_dependencies = false;
+            for line in text.lines() {
+                let line = line.split('#').next().unwrap_or("").trim();
+                if line.starts_with('[') {
+                    in_dependencies = line == "[dependencies]";
+                    continue;
+                }
+                let Some((name, value)) = line.split_once('=') else { continue };
+                if !in_dependencies {
+                    continue;
+                }
+                // `name = "path"` or `name = { path = "path" }`: the path is the text
+                // between the last pair of quotes.
+                let mut quoted = value.rsplit('"');
+                if let (Some(_), Some(path)) = (quoted.next(), quoted.next()) {
+                    dependencies.insert(name.trim().to_string(), root.join(path));
+                }
+            }
+        }
+        Package { root, dependencies }
+    }
+}
+
+/// Where the text of a module comes from.
+enum Source {
+    Text(String),
+    Disk(PathBuf),
+}
+
+/// A module that still has to be read.
+struct Pending {
+    /// Identifies the module, so that it is read only once.
+    key: String,
+    /// The name shown in messages.
+    name: String,
+    source: Source,
+    /// The package the module belongs to, as an index into the list of packages.
+    /// `None` for the standard library.
+    package: Option<usize>,
+}
+
+fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Result<Checked, Vec<Diag>>) {
     let mut map = SourceMap::default();
-    let root = main.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let mut module = Module { items: Vec::new(), file_starts: Vec::new() };
-    let mut loaded: HashSet<String> = HashSet::new();
-    // Files still to read, each with the `import` that asked for it.
-    let mut queue: Vec<(std::path::PathBuf, String, Option<Span>)> =
-        vec![(main.to_path_buf(), main.display().to_string(), None)];
     let mut errors = Vec::new();
+    let mut packages = vec![Package::open(root.clone())];
+    let mut indices: HashMap<String, usize> = HashMap::new();
+    let mut files: Vec<LinkFile> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    // For every file, the modules it imports: the path as written and the module's key.
+    let mut wanted: Vec<Vec<(Vec<String>, String)>> = Vec::new();
+
+    let prelude = Pending {
+        key: "std:prelude".to_string(),
+        name: "std/prelude.hkl".to_string(),
+        source: Source::Text(PRELUDE.to_string()),
+        package: None,
+    };
+    let main = Pending { key: "main".to_string(), name: main_name, source: Source::Text(main_text), package: Some(0) };
+    let mut queue = vec![main, prelude];
 
     while !queue.is_empty() {
-        let (path, name, asked_by) = queue.remove(0);
-        let key = std::fs::canonicalize(&path).map_or(name.clone(), |p| p.display().to_string());
-        if !loaded.insert(key) {
+        let pending = queue.remove(0);
+        if indices.contains_key(&pending.key) {
             continue;
         }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) => {
-                let msg = format!("cannot read `{}`: {e}", path.display());
-                errors.push(Diag::new(msg, asked_by.unwrap_or_default()));
-                continue;
-            }
+        let text = match pending.source {
+            Source::Text(text) => text,
+            Source::Disk(path) => match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => {
+                    errors.push(Diag::new(format!("cannot read `{}`: {e}", path.display()), Span::default()));
+                    continue;
+                }
+            },
         };
         let start = map.next_start();
         let parsed = parser::parse_at(&text, start as usize);
-        map.files.push(SourceFile { name, start, text });
-        module.file_starts.push(start);
-        let items = match parsed {
-            Ok(file) => file.items,
-            Err(diag) => {
-                errors.push(diag);
-                continue;
-            }
-        };
-        for item in items {
-            match &item.kind {
-                ItemKind::Import(segments) => {
-                    let mut target = root.clone();
-                    for segment in segments {
-                        target.push(segment);
-                    }
-                    target.set_extension("hkl");
-                    let shown = target.strip_prefix(&root).unwrap_or(&target).display().to_string();
-                    if !target.is_file() {
-                        errors.push(Diag::new(
-                            format!("cannot find module `{}`: there is no file `{shown}`", segments.join("::")),
-                            item.span,
-                        ));
-                    } else {
-                        queue.push((target, shown, Some(item.span)));
+        map.files.push(SourceFile { name: pending.name.clone(), start, text });
+        indices.insert(pending.key, files.len());
+        names.push(pending.name);
+
+        let mut file = LinkFile { items: Vec::new(), imports: Vec::new() };
+        let mut imports = Vec::new();
+        match parsed {
+            Ok(module) => {
+                for item in module.items {
+                    let ItemKind::Import(segments) = &item.kind else {
+                        file.items.push(item);
+                        continue;
+                    };
+                    match find_module(segments, pending.package, &mut packages, &root) {
+                        Ok(found) => {
+                            imports.push((segments.clone(), found.key.clone()));
+                            queue.push(found);
+                        }
+                        Err(msg) => errors.push(Diag::new(msg, item.span)),
                     }
                 }
-                _ => module.items.push(item),
+            }
+            Err(diag) => errors.push(diag),
+        }
+        files.push(file);
+        wanted.push(imports);
+    }
+
+    for (file, imports) in files.iter_mut().zip(wanted) {
+        for (segments, key) in imports {
+            if let Some(index) = indices.get(&key) {
+                file.imports.push((segments, *index));
             }
         }
     }
-
-    let start = map.next_start();
-    match parser::parse_at(PRELUDE, start as usize) {
-        Ok(prelude) => module.items.extend(prelude.items),
-        Err(diag) => errors.push(diag),
-    }
-    map.files.push(SourceFile { name: "<prelude>".to_string(), start, text: PRELUDE.to_string() });
-    module.file_starts.push(start);
-
     if !errors.is_empty() {
         return (map, Err(errors));
     }
+
+    let prelude_file = indices.get("std:prelude").copied();
+    let link_errors = link::link(&mut files, prelude_file);
+    if !link_errors.is_empty() {
+        return (map, Err(link_errors));
+    }
+
+    let mut module = Module {
+        items: Vec::new(),
+        file_starts: map.files.iter().map(|f| f.start).collect(),
+        file_imports: Vec::new(),
+        file_names: names,
+        prelude_file,
+    };
+    for file in files {
+        module.file_imports.push(file.imports.iter().map(|(_, index)| *index).collect());
+        module.items.extend(file.items);
+    }
     let result = check_module(module);
     (map, result)
+}
+
+/// Finds the module that `import a::b::c;` names, for a file of `package`.
+///
+/// - `std::...` is the standard library.
+/// - If `a` is a dependency of the package, the rest is looked up in that package.
+///   `import a;` alone is the dependency's `lib.hkl`.
+/// - Otherwise the path is looked up from the root of the package itself.
+fn find_module(segments: &[String], package: Option<usize>, packages: &mut Vec<Package>, main_root: &Path) -> Result<Pending, String> {
+    let written = segments.join("::");
+    if segments[0] == "std" {
+        let wanted = segments[1..].join("/");
+        return match STD.iter().find(|(name, _)| *name == wanted) {
+            Some((name, text)) if !name.is_empty() => Ok(Pending {
+                key: format!("std:{name}"),
+                name: format!("std/{name}.hkl"),
+                source: Source::Text(text.to_string()),
+                package: None,
+            }),
+            _ => {
+                let known: Vec<String> = STD.iter().filter(|(n, _)| *n != "prelude").map(|(n, _)| format!("`std::{n}`")).collect();
+                Err(format!("cannot find module `{written}`: the standard library has {}", known.join(", ")))
+            }
+        };
+    }
+    let Some(package) = package else {
+        return Err(format!("cannot find module `{written}`: the standard library can only import from `std`"));
+    };
+
+    let (owner, rest) = match packages[package].dependencies.get(&segments[0]).cloned() {
+        Some(root) => {
+            let existing = packages.iter().position(|p| p.root == root);
+            let index = existing.unwrap_or_else(|| {
+                packages.push(Package::open(root));
+                packages.len() - 1
+            });
+            (index, &segments[1..])
+        }
+        None => (package, segments),
+    };
+    let mut path = packages[owner].root.clone();
+    if rest.is_empty() {
+        path.push("lib");
+    }
+    for segment in rest {
+        path.push(segment);
+    }
+    path.set_extension("hkl");
+
+    let shown = path.strip_prefix(main_root).unwrap_or(&path).display().to_string().replace('\\', "/");
+    if !path.is_file() {
+        return Err(format!("cannot find module `{written}`: there is no file `{shown}`"));
+    }
+    let key = std::fs::canonicalize(&path).map_or(shown.clone(), |p| p.display().to_string());
+    Ok(Pending { key, name: shown, source: Source::Disk(path), package: Some(owner) })
 }
 
 /// Compiles a checked program to C.

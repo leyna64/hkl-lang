@@ -6,6 +6,7 @@ pub mod codegen;
 pub mod diag;
 pub mod driver;
 pub mod lexer;
+pub mod link;
 pub mod parser;
 pub mod resolve;
 pub mod token;

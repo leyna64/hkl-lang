@@ -1,0 +1,19 @@
+// `import mathlib::stats;` reads this file.
+
+public int sum(ref int[] values) {
+    mut int total = 0;
+    for (int value in ref values) {
+        total += value;
+    }
+    return total;
+}
+
+public int largest(ref int[] values) {
+    mut int best = copy values[0];
+    for (int value in ref values) {
+        if value > best {
+            best = copy value;
+        }
+    }
+    return best;
+}

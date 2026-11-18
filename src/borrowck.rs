@@ -41,6 +41,8 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
         diverged: false,
         returns_view: false,
         returns_ref: false,
+        globals: HashSet::new(),
+        discard: false,
     };
     for item in &module.items {
         match &item.kind {
@@ -49,6 +51,9 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
             }
             ItemKind::Enum(d) => {
                 c.enums.insert(&d.name, d);
+            }
+            ItemKind::Global(v) => {
+                c.globals.insert(v.name.clone());
             }
             _ => {}
         }
@@ -155,6 +160,10 @@ struct Checker<'a> {
     /// The function is declared `ref T f(...)` or `borrow T f(...)`: what it returns is a
     /// reference to the returned place, not the value in it.
     returns_ref: bool,
+    /// The module-level variables. They live for the whole program.
+    globals: HashSet<String>,
+    /// The value of the expression checked next is not used by anything.
+    discard: bool,
 }
 
 fn peel(expr: &Expr) -> &Expr {
@@ -468,6 +477,7 @@ impl<'a> Checker<'a> {
                 self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut }];
             }
         }
+        self.discard = true;
         self.block(body);
         self.close_scope();
     }
@@ -562,7 +572,9 @@ impl<'a> Checker<'a> {
         self.open_scope();
         let first_new = self.vars.len();
         let mut loans = Vec::new();
-        for stmt in &block.stmts {
+        let discard = std::mem::replace(&mut self.discard, false);
+        let count = block.stmts.len();
+        for (i, stmt) in block.stmts.iter().enumerate() {
             if self.diverged {
                 break;
             }
@@ -580,7 +592,12 @@ impl<'a> Checker<'a> {
                     self.declare(&decl.name, state, kind, holds);
                     Vec::new()
                 }
-                Stmt::Expr(expr) => self.expr(expr),
+                // The last statement gives the block its value, if anything uses it.
+                Stmt::Expr(expr) if i + 1 == count && !discard => self.tail(expr),
+                Stmt::Expr(expr) => {
+                    self.discard = true;
+                    self.expr(expr)
+                }
             };
         }
         // A value that leaves the block must not point at the block's own variables.
@@ -636,6 +653,14 @@ impl<'a> Checker<'a> {
     fn moded(&mut self, mode: Mode, place: &Expr, span: Span) -> Vec<Loan> {
         self.place_parts(place);
         let Some(id) = self.root(place) else {
+            // A module-level variable is there for the whole program and for every
+            // function: nothing may take its value away.
+            if let Some(name) = root_name(place).filter(|name| self.globals.contains(*name)) {
+                if mode == Mode::Move && !self.info.copy_moves.contains(&span) {
+                    self.err(format!("the module-level variable `{name}` cannot be moved: use `deep` or `ref`"), span);
+                }
+                return Vec::new();
+            }
             // Something behind a raw pointer is not tracked.
             if root_name(place).is_some() || self.through_ptr(place) {
                 return Vec::new();
@@ -666,7 +691,8 @@ impl<'a> Checker<'a> {
                         loans.extend(holds);
                         loans
                     }
-                    _ => holds,
+                    // A `ref` made from a `borrow` only reads.
+                    _ => holds.into_iter().map(|loan| Loan { mutable: false, ..loan }).collect(),
                 }
             }
             Mode::Borrow => {
@@ -731,7 +757,19 @@ impl<'a> Checker<'a> {
     // ----- expressions -----
 
     /// Checks an expression and returns the loans its value carries.
+    /// The value of a block, an arm or a `return`. A variable used as such a value is
+    /// handed on: it is moved, unless its value can simply be copied.
+    fn tail(&mut self, expr: &Expr) -> Vec<Loan> {
+        let named = self.mode_of(expr).is_none() && root_name(expr).is_some() && !self.through_ptr(expr);
+        if named && !self.info.copy_moves.contains(&expr.span) {
+            return self.moded(Mode::Move, expr, expr.span);
+        }
+        self.expr(expr)
+    }
+
     fn expr(&mut self, expr: &Expr) -> Vec<Loan> {
+        // Whether the value of this expression is used. What it is made of always is.
+        let discard = std::mem::replace(&mut self.discard, false);
         if let Some((mode, place)) = self.mode_of(expr) {
             return self.moded(mode, place, expr.span);
         }
@@ -808,11 +846,15 @@ impl<'a> Checker<'a> {
                 self.assign(op.is_some(), target, value, expr.span);
                 Vec::new()
             }
-            ExprKind::Block(block) | ExprKind::Unsafe(block) | ExprKind::ModeBlock { body: block, .. } => self.block(block),
+            ExprKind::Block(block) | ExprKind::Unsafe(block) | ExprKind::ModeBlock { body: block, .. } => {
+                self.discard = discard;
+                self.block(block)
+            }
             ExprKind::If { cond, then, els } => {
                 self.expr(cond);
                 let before = self.snapshot();
                 let mut paths = Vec::new();
+                self.discard = discard;
                 let mut loans = self.block(then);
                 if !self.diverged {
                     paths.push(self.snapshot());
@@ -820,6 +862,7 @@ impl<'a> Checker<'a> {
                 self.diverged = false;
                 self.restore(&before);
                 if let Some(els) = els {
+                    self.discard = discard;
                     loans.extend(self.expr(els));
                 }
                 if !self.diverged {
@@ -832,6 +875,7 @@ impl<'a> Checker<'a> {
             ExprKind::While { cond, body } => {
                 self.repeat(|c| {
                     c.expr(cond);
+                    c.discard = true;
                     c.block(body);
                 });
                 Vec::new()
@@ -845,19 +889,22 @@ impl<'a> Checker<'a> {
                     // The collection stays borrowed for the whole loop.
                     c.vars[id].view = !loans.is_empty();
                     c.vars[id].alive_until = end;
+                    c.discard = true;
                     c.block(body);
                     c.close_scope();
                 });
                 Vec::new()
             }
-            ExprKind::Switch { subject, arms } => self.switch(subject, arms),
+            ExprKind::Switch { subject, arms } => self.switch(subject, arms, discard),
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     // Returning a place from a function that returns a reference refers to that place.
                     let loans = if self.returns_ref && self.mode_of(value).is_none() && root_name(value).is_some() {
                         self.origin(value, value.span)
-                    } else {
+                    } else if self.returns_ref {
                         self.expr(value)
+                    } else {
+                        self.tail(value)
                     };
                     // A reference to a value that only exists inside this `return`.
                     let is_reference = matches!(self.info.types.get(&value.span), Some(Ty::Ref(_) | Ty::Borrow(_)));
@@ -958,7 +1005,10 @@ impl<'a> Checker<'a> {
         for (i, arg) in args.iter().enumerate() {
             let Some((Mode::Borrow, place)) = self.mode_of(arg) else { continue };
             let Some(holder) = self.root(place) else { continue };
-            if !self.is_view(place) {
+            // What counts is the value being changed, not the reference to it: a `String`
+            // behind a `borrow` still cannot hold a reference.
+            let can_hold = self.info.types.get(&place.span).is_some_and(|ty| self.ty_view(strip(ty)));
+            if !can_hold {
                 continue;
             }
             let kept: Vec<Loan> = groups
@@ -1017,7 +1067,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn switch(&mut self, subject: &Expr, arms: &[Arm]) -> Vec<Loan> {
+    fn switch(&mut self, subject: &Expr, arms: &[Arm], discard: bool) -> Vec<Loan> {
         // The names in an arm are views into the value being switched over.
         let place = peel(subject);
         let views = if root_name(place).is_some() && !self.through_ptr(place) {
@@ -1051,7 +1101,8 @@ impl<'a> Checker<'a> {
                 self.vars[id].view = true;
             }
             let first_new = self.vars.len();
-            let mut arm_loans = self.expr(&arm.body);
+            self.discard = discard;
+            let mut arm_loans = if discard { self.expr(&arm.body) } else { self.tail(&arm.body) };
             self.leaving(&arm_loans, first_new, arm.body.span);
             let inner = self.scopes.last().cloned().unwrap_or_default();
             arm_loans.retain(|loan| !inner.contains(&loan.on) && !(loan.on >= first_new && self.vars[loan.on].temp));
