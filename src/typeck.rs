@@ -428,6 +428,20 @@ fn mode_word(mode: Mode) -> &'static str {
     }
 }
 
+/// Whether `wanted` appears anywhere inside `ty`.
+fn mentions(ty: &Ty, wanted: &Ty) -> bool {
+    if ty == wanted {
+        return true;
+    }
+    match ty {
+        Ty::Named(_, items) | Ty::Tuple(items) | Ty::Dynamic(items) => items.iter().any(|item| mentions(item, wanted)),
+        Ty::Failable(t) | Ty::Heap(t) | Ty::Ptr(t) | Ty::Slice(t) | Ty::Ref(t) | Ty::Borrow(t) | Ty::Range(t) | Ty::Array(t, _) => mentions(t, wanted),
+        Ty::Errorable(value, error) => mentions(value, wanted) || mentions(error, wanted),
+        Ty::Function(params, ret) => params.iter().any(|p| mentions(p, wanted)) || mentions(ret, wanted),
+        _ => false,
+    }
+}
+
 /// The interface behind an arithmetic operator.
 fn operator_interface(op: BinOp) -> &'static str {
     match op {
@@ -991,7 +1005,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// For `heap<Shape>`, `ref Shape` and `borrow Shape`, where `Shape` is an
+    /// interface: the interface.
+    fn object_of(&self, ty: &Ty) -> Option<String> {
+        let inner = match ty {
+            Ty::Heap(inner) | Ty::Ref(inner) | Ty::Borrow(inner) => inner,
+            _ => return None,
+        };
+        match &**inner {
+            Ty::Named(name, args) if args.is_empty() && self.interfaces.contains_key(name.as_str()) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
     fn coerce(&mut self, expected: &Ty, actual: &Ty, span: Span) {
+        // A value of any type that implements an interface can be used where a value
+        // of the interface is wanted: `heap<Circle>` as `heap<Shape>`, `ref circle` as
+        // `ref Shape`.
+        if let Some(interface) = self.object_of(expected) {
+            let fits = match (expected, actual) {
+                (Ty::Heap(_), Ty::Heap(held)) => Some(strip(held).clone()),
+                (Ty::Ref(_), Ty::Ref(held) | Ty::Borrow(held)) | (Ty::Borrow(_), Ty::Borrow(held)) => Some(match strip(held) {
+                    Ty::Heap(boxed) => strip(boxed).clone(),
+                    other => other.clone(),
+                }),
+                _ => None,
+            };
+            if let Some(concrete) = fits {
+                let is_interface = matches!(&concrete, Ty::Named(name, _) if self.interfaces.contains_key(name.as_str()));
+                if !is_interface && !matches!(concrete, Ty::Unknown | Ty::Param(_)) {
+                    if !self.implements(&concrete, &interface) {
+                        self.err(format!("a `{concrete}` does not implement `{interface}`"), span);
+                    }
+                    return;
+                }
+            }
+        }
         if assignable(expected, actual) {
             self.refine(span, expected, actual);
             // Using what a reference points at as a value copies it out. That is only
@@ -2479,6 +2528,28 @@ impl<'a> Checker<'a> {
                 span,
             );
             return Method::Opaque;
+        }
+
+        // A value of an interface has the methods of the interface. Which code runs is
+        // only known while the program runs, so the method cannot depend on the type
+        // behind the value.
+        if let Ty::Named(interface, _) = &recv {
+            if self.interfaces.contains_key(interface.as_str()) {
+                let Some((decl, f)) = self.interface_method(interface, name, &mut HashSet::new()) else {
+                    self.err(format!("the interface `{interface}` has no method `{name}`"), span);
+                    return Method::Opaque;
+                };
+                let sig = self.interface_sig(decl, f, &recv);
+                let uses_self = sig.params.iter().chain([&sig.ret]).any(|t| mentions(t, &recv));
+                if sig.own > 0 || uses_self || decl.name != *interface {
+                    self.err(
+                        format!("`{name}` cannot be called on a value of the interface `{interface}`: it has generic parameters, uses `Self`, or comes from another interface"),
+                        span,
+                    );
+                    return Method::Opaque;
+                }
+                return Method::Found(sig, HashMap::new());
+            }
         }
 
         let Some(key) = key_of(&recv) else { return Method::Opaque };

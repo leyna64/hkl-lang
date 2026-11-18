@@ -439,7 +439,7 @@ impl<'a> Resolver<'a> {
         if let Some(lifetime) = &f.ret_lifetime {
             self.lifetime(lifetime, f.ret.span);
         }
-        self.ty(&f.ret);
+        self.moded_ty(f.ret_mode, &f.ret);
 
         let mut scope = HashSet::new();
         self.has_self = false;
@@ -457,7 +457,7 @@ impl<'a> Resolver<'a> {
                     self.has_self = true;
                 }
                 ParamKind::Named { ty, name } => {
-                    self.ty(ty);
+                    self.moded_ty(param.mode, ty);
                     if !scope.insert(name.as_str()) {
                         self.err(format!("the parameter `{name}` is declared twice"), param.span);
                     }
@@ -586,16 +586,13 @@ impl<'a> Resolver<'a> {
                 if let Some(Found::Interface) = self.lookup(path, ty.span) {
                     let name = &path.segments[0];
                     self.err(
-                        format!("`{name}` is an interface, not a type: use a generic parameter, like `<T: {name}>`"),
+                        format!("`{name}` is an interface: a value of it is written `heap<{name}>`, `ref {name}` or `borrow {name}`; or use a generic parameter, like `<T: {name}>`"),
                         ty.span,
                     );
                 }
             }
-            TypeKind::Failable(inner)
-            | TypeKind::Heap(inner)
-            | TypeKind::Ptr(inner)
-            | TypeKind::Slice(inner)
-            | TypeKind::Array(inner, _) => self.ty(inner),
+            TypeKind::Heap(inner) => self.pointee(inner),
+            TypeKind::Failable(inner) | TypeKind::Ptr(inner) | TypeKind::Slice(inner) | TypeKind::Array(inner, _) => self.ty(inner),
             TypeKind::ArrayNamed(inner, name) => {
                 self.ty(inner);
                 if let Some(msg) = self.out_of_reach(name) {
@@ -633,16 +630,32 @@ impl<'a> Resolver<'a> {
                 if let Some(lifetime) = lifetime {
                     self.lifetime(lifetime, ty.span);
                 }
-                self.ty(inner);
+                self.pointee(inner);
             }
-            TypeKind::Function { params, ret, .. } => {
-                for (_, param) in params {
-                    self.ty(param);
+            TypeKind::Function { params, ret_mode, ret } => {
+                for (mode, param) in params {
+                    self.moded_ty(*mode, param);
                 }
-                self.ty(ret);
+                self.moded_ty(*ret_mode, ret);
             }
             TypeKind::Lifetime(name) => self.lifetime(name, ty.span),
         }
+    }
+
+    /// The type behind `heap`, `ref` or `borrow`. There an interface may stand: the
+    /// value is then any value whose type implements it.
+    fn pointee(&mut self, ty: &'a Type) {
+        match &ty.kind {
+            TypeKind::Path(path) => {
+                self.lookup(path, ty.span);
+            }
+            _ => self.ty(ty),
+        }
+    }
+
+    /// The type of a parameter or a result that is passed with `mode`.
+    fn moded_ty(&mut self, mode: Mode, ty: &'a Type) {
+        if matches!(mode, Mode::Ref | Mode::Borrow) { self.pointee(ty) } else { self.ty(ty) }
     }
 
     /// A type used where an interface is expected: after `with`, or as a bound.
@@ -982,7 +995,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn closure(&mut self, closure: &'a Closure) {
-        self.ty(&closure.ret);
+        self.moded_ty(closure.ret_mode, &closure.ret);
         // The body sees its parameters and what it captures, nothing else of the
         // function around it.
         let mut scope = HashSet::new();
@@ -1013,7 +1026,7 @@ impl<'a> Resolver<'a> {
         }
         for param in &closure.params {
             if let ParamKind::Named { ty, name } = &param.kind {
-                self.ty(ty);
+                self.moded_ty(param.mode, ty);
                 if !scope.insert(name.as_str()) {
                     self.err(format!("`{name}` is already a parameter or a captured variable of this closure"), param.span);
                 }

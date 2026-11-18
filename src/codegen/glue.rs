@@ -181,6 +181,15 @@ impl<'a> Gen<'a> {
                     });
                 }
             }
+            // A value of an interface: its table says how the value behind it is released.
+            Ty::Heap(_) if self.object_of(&ty).is_some() => {
+                let pair = format!("{{ {p}, {p} }}");
+                let value = self.load(&pair, v);
+                let held = self.def(format!("extractvalue {pair} {value}, 0"));
+                let table = self.def(format!("extractvalue {pair} {value}, 1"));
+                let release = self.load(p, &table);
+                self.call_pointer("void", &release, &[(p.to_string(), held)]);
+            }
             Ty::Heap(inner) => {
                 let held = self.load(p, v);
                 if matches!(**inner, Ty::Function(..)) {
@@ -412,6 +421,54 @@ impl<'a> Gen<'a> {
         let text = self.leave_fn(saved, &format!("define internal i1 @{name}({p} %a, {p} %b)"), "i1");
         self.glue.push_str(&text);
         name
+    }
+
+    // ----- values of interfaces -----
+
+    /// The table that goes with a value of type `ty` when it is used as a value of
+    /// `interface`: first what releases a `heap` value of that type, then the type's
+    /// method for every method of the interface, in the order the interface declares
+    /// them. Returns a pointer to it.
+    pub(super) fn method_table(&mut self, ty: &Ty, interface: &str, span: Span) -> String {
+        let p = self.p();
+        let name = format!("hkl_table_{}_{interface}", self.mangle(ty));
+        let Some(decl) = self.interfaces.get(interface).copied() else {
+            self.unsupported(&format!("a value of the interface `{interface}`"), span);
+            return "null".to_string();
+        };
+        let entries = decl.methods.len() + 1;
+        let table_ll = format!("[{entries} x {p}]");
+        if !self.emitted.insert(name.clone()) {
+            return self.global_pointer(&name, &table_ll);
+        }
+        // What releases the value and the allocation it lives in.
+        let release = format!("hkl_release_{}", self.mangle(ty));
+        if self.emitted.insert(release.clone()) {
+            let saved = self.enter_fn(void());
+            if self.droppable(ty) {
+                let f = self.drop_fn(ty, span);
+                self.call("void", &format!("@{f}"), &[(p.to_string(), "%v".to_string())]);
+            }
+            self.call("void", "@hkl_f_hkl_dealloc", &[(p.to_string(), "%v".to_string())]);
+            let text = self.leave_fn(saved, &format!("define internal void @{release}({p} %v)"), "void");
+            self.glue.push_str(&text);
+        }
+        let mut pointers = vec![format!("{p} {}", self.fn_pointer(&release, "void", &[p.to_string()]))];
+        for f in &decl.methods {
+            let found = self.find_method(ty, &f.name, &HashMap::new(), span);
+            let pointer = match found {
+                Some(method) if type_param_names(&method.decl.generics).is_empty() => {
+                    let (params, ret) = self.signature(method.decl, method.self_ty.as_ref(), &method.map);
+                    let ret_ll = self.ll(&ret, span);
+                    let types: Vec<String> = params.iter().map(|param| self.ll(param, span)).collect();
+                    self.fn_pointer(&method.c, &ret_ll, &types)
+                }
+                _ => "null".to_string(),
+            };
+            pointers.push(format!("{p} {pointer}"));
+        }
+        self.globals_ll.push_str(&format!("@{name} = internal constant {table_ll} [{}]\n", pointers.join(", ")));
+        self.global_pointer(&name, &table_ll)
     }
 
     // ----- C functions -----

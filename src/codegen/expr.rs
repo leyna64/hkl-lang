@@ -102,6 +102,34 @@ impl<'a> Gen<'a> {
                         _ => {}
                     }
                 }
+                // A method of an interface, called on a value of the interface: which
+                // code runs is looked up in the table that came with the value.
+                let behind = match strip(&recv_val.ty) {
+                    Ty::Heap(inner) => strip(inner).clone(),
+                    other => other.clone(),
+                };
+                if self.is_interface(&behind) {
+                    let Ty::Named(interface, _) = &behind else { return nothing() };
+                    let Some(decl) = self.interfaces.get(interface.as_str()).copied() else { return nothing() };
+                    let Some(index) = decl.methods.iter().position(|f| f.name == *name) else {
+                        self.unsupported(&format!("the method `{name}` on a value of the interface `{interface}`"), span);
+                        return nothing();
+                    };
+                    let (expected, ret) = self.signature(&decl.methods[index], Some(&behind), &HashMap::new());
+                    let value = self.coerce(recv_val, &Ty::Ref(Box::new(behind.clone())), recv.span);
+                    let p = self.p();
+                    let pair = format!("{{ {p}, {p} }}");
+                    let held = self.def(format!("extractvalue {pair} {value}, 0"));
+                    let table = self.def(format!("extractvalue {pair} {value}, 1"));
+                    let slot = self.element(p, &table, &(index + 1).to_string());
+                    let code = self.load(p, &slot);
+                    let mut ops = vec![held];
+                    ops.extend(self.args(args, &expected[1..]));
+                    // The method takes the value behind the interface, as a plain pointer.
+                    let mut types = vec![Ty::Ptr(Box::new(void()))];
+                    types.extend(expected[1..].iter().cloned());
+                    return self.emit_call(&code, true, &types, ret, ops, want, span);
+                }
                 let given = self.call_map(span);
                 let Some(instance) = self.find_method(&recv_val.ty, name, &given, span) else {
                     self.unsupported(

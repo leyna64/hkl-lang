@@ -383,6 +383,7 @@ impl<'a> Gen<'a> {
         }
         match ty {
             Ty::Prim(PrimTy::Str) | Ty::Slice(_) | Ty::Function(..) => (16, 8),
+            Ty::Ref(_) | Ty::Borrow(_) | Ty::Heap(_) if self.object_of(ty).is_some() => (16, 8),
             Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) | Ty::Heap(_) => (8, 8),
             Ty::Failable(inner) => self.struct_layout(&[Ty::Prim(PrimTy::Bool), (**inner).clone()]),
             Ty::Errorable(value, error) => {
@@ -470,6 +471,9 @@ impl<'a> Gen<'a> {
                 let whole = Self::whole(ty);
                 self.ll(&whole, span)
             }
+            // A value of an interface: the value, and how its type does what the
+            // interface asks.
+            Ty::Ref(_) | Ty::Borrow(_) | Ty::Heap(_) if self.object_of(ty).is_some() => format!("{{ {p}, {p} }}"),
             Ty::Ptr(_) | Ty::Ref(_) | Ty::Borrow(_) | Ty::Heap(_) => p.to_string(),
             Ty::Failable(inner) => format!("{{ i1, {} }}", self.ll(inner, span)),
             Ty::Errorable(value, error) => {
@@ -493,6 +497,23 @@ impl<'a> Gen<'a> {
                 self.unsupported(&format!("the type `{other}`"), span);
                 "i64".into()
             }
+        }
+    }
+
+    /// Whether a type is an interface: something that stands for any type implementing it.
+    fn is_interface(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(name, _) if self.interfaces.contains_key(name.as_str()) && !self.structs.contains_key(name.as_str()) && !self.enums.contains_key(name.as_str()))
+    }
+
+    /// For `heap<Shape>`, `ref Shape` and `borrow Shape`, where `Shape` is an
+    /// interface: the interface.
+    fn object_of(&self, ty: &Ty) -> Option<String> {
+        match ty {
+            Ty::Heap(inner) | Ty::Ref(inner) | Ty::Borrow(inner) => match &**inner {
+                Ty::Named(name, _) if self.is_interface(inner) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

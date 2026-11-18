@@ -489,6 +489,42 @@ extend Vec2 {
 - `auto` works with every built-in interface. User interfaces can support it too, by
   defining how their automatic implementation is generated (syntax still to be designed).
 
+## Values of an interface
+
+```
+interface Shape {
+    int area(ref self);
+    void grow(borrow self, copy int amount);
+}
+
+mut List<heap<Shape>> shapes = new List<heap<Shape>>();
+(borrow shapes).push(heap new Square(3));
+(borrow shapes).push(heap new Label(new String("abcd"), 2));
+
+int measure(ref Shape shape) { return (ref shape).area(); }
+measure(ref shapes[0]);
+measure(ref some_square);
+```
+
+- An interface can be used as a type behind `heap`, `ref` or `borrow`: `heap<Shape>`,
+  `ref Shape`, `borrow Shape`. Such a value is any value whose type implements the
+  interface; which type it is is only known while the program runs. On its own an
+  interface is not a type: it has no size.
+- A value of a type that implements the interface fits where a value of the interface
+  is wanted: `heap new Square(3)` as a `heap<Shape>`, `ref square` as a `ref Shape`,
+  `borrow square` as a `borrow Shape`. A `heap<Shape>` passed with `ref` or `borrow`
+  is a `ref Shape` or `borrow Shape`. Nothing is allocated by this; `heap<Shape>`
+  needs a `heap` value to start from.
+- The methods of the interface can be called on it, also the ones whose body is
+  written in the interface. A method cannot be called this way if it has generic
+  parameters or uses `Self` besides `self`, because that depends on the type behind
+  the value. Use a generic parameter `<T: Shape>` where those are needed.
+- A `heap<Shape>` owns its value: when it dies the value is released the way its real
+  type says, and the allocation is freed.
+- This is the choice between the two ways to write code for many types: a generic
+  parameter is compiled once per type and calls directly; a value of an interface is
+  compiled once and looks the method up in a table that travels with the value.
+
 ## Modules and packages
 
 One file is one module.
@@ -907,4 +943,3 @@ The built-in declarations and the standard library are described under "Modules 
   something from the type. For now `auto` works when every method has a body.
 - Standard library scope needed for self-hosting.
 - Package versions and downloading packages: deferred.
-- Interface values with dynamic dispatch.

@@ -1493,3 +1493,106 @@ fn owning_closures_are_checked() {
     );
     passes("heap<function<int()>> f(copy int n) { return heap function int() with (copy n) { return n; }; } int main() { heap<function<int()>> g = f(4); return g(); }");
 }
+
+#[test]
+fn values_of_interfaces() {
+    let decls = format!(
+        "{SHOW}
+        interface Shape {{
+            int area(ref self);
+            void grow(borrow self, copy int amount);
+            int sides(ref self) {{ return 0; }}
+        }}
+        type Square {{ int side; }}
+        extend Square with Shape {{
+            int area(ref self) {{ return self.side * self.side; }}
+            void grow(borrow self, copy int amount) {{ self.side += amount; }}
+            int sides(ref self) {{ return 4; }}
+        }}
+        type Label {{ String text; int width; }}
+        extend Label with Shape {{
+            int area(ref self) {{ return (ref self.text).len() * self.width; }}
+            void grow(borrow self, copy int amount) {{ self.width += amount; }}
+        }}
+        type Loud {{ int id; }}
+        extend Loud with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        extend Loud with Shape {{
+            int area(ref self) {{ return self.id; }}
+            void grow(borrow self, copy int amount) {{ self.id += amount; }}
+        }}
+        int total(ref List<heap<Shape>> shapes) {{
+            mut int sum = 0;
+            for (int i in 0..(ref shapes).len()) {{ sum += (ref shapes[i]).area(); }}
+            return sum;
+        }}
+        int measure(ref Shape shape) {{ return (ref shape).area() * 10 + (ref shape).sides(); }}
+        void enlarge(borrow Shape shape) {{ (borrow shape).grow(1); }}
+        heap<Shape> make(copy int kind) {{
+            if kind == 0 {{ return heap new Square(3); }}
+            if kind == 1 {{ return heap new Label(new String(\"abcd\"), 2); }}
+            return heap new Loud(7);
+        }}
+        type Scene {{ heap<Shape> main; List<heap<Shape>> rest; }}"
+    );
+    let body = "
+        mut List<heap<Shape>> shapes = new List<heap<Shape>>();
+        (borrow shapes).push(make(0)); (borrow shapes).push(make(1)); (borrow shapes).push(heap new Square(1));
+        show(total(ref shapes));
+        for (int i in 0..(ref shapes).len()) { show(measure(ref shapes[i])); }
+
+        // A value that is not on the heap goes by reference.
+        mut Square own = new Square(5);
+        show(measure(ref own));
+        enlarge(borrow own);
+        show(copy own.side);
+        ref Shape seen = ref own;
+        show((ref seen).area());
+
+        mut heap<Shape> one = make(1);
+        enlarge(borrow one);
+        (borrow one).grow(10);
+        show((ref one).area());
+
+        // What is behind the interface is released like any other value.
+        {
+            heap<Shape> loud = make(2);
+            show((ref loud).area());
+        }
+        show(100);
+        Scene scene = new Scene(make(2), move shapes);
+        show((ref scene.main).area() + total(ref scene.rest));";
+    let Some(text) = output("interface_values", &decls, body) else { return };
+    assert_eq!(text, "18\n94\n80\n14\n254\n6\n36\n52\n7\n-7\n100\n25\n-7\n");
+}
+
+#[test]
+fn values_of_interfaces_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "interface Shape { int area(ref self); void grow(borrow self, copy int amount); bool same(ref self, ref Self other); T pick<T>(ref self, copy T value); }
+        type Square { int side; }
+        extend Square with Shape {
+            int area(ref self) { return self.side; }
+            void grow(borrow self, copy int amount) { self.side += amount; }
+            bool same(ref self, ref Square other) { return self.side == other.side; }
+            T pick<T>(ref self, copy T value) { return value; }
+        }
+        type Other { int x; }";
+    // An interface has no size of its own: it stands behind `heap`, `ref` or `borrow`.
+    fails(&format!("{decls} int f(copy Shape s) {{ return 0; }}"), "`Shape` is an interface: a value of it is written `heap<Shape>`, `ref Shape` or `borrow Shape`");
+    fails(&format!("{decls} int f() {{ Shape s = new Square(1); return 0; }}"), "`Shape` is an interface");
+    // Only a type that implements the interface fits.
+    fails(&format!("{decls} int f() {{ heap<Shape> s = heap new Other(1); return 0; }}"), "a `Other` does not implement `Shape`");
+    fails(&format!("{decls} int g(ref Shape s) {{ return 0; }} int f() {{ Other o = new Other(1); return g(ref o); }}"), "a `Other` does not implement `Shape`");
+    // The value behind a `ref` cannot be changed.
+    fails(&format!("{decls} void g(borrow Shape s) {{ }} void f() {{ Square q = new Square(1); g(ref q); }}"), "this parameter is declared `borrow`, but the argument is passed with `ref`");
+    // What depends on the type behind the value cannot be called.
+    fails(&format!("{decls} bool f(ref Shape a, ref Shape b) {{ return (ref a).same(ref b); }}"), "`same` cannot be called on a value of the interface `Shape`");
+    fails(&format!("{decls} int f(ref Shape a) {{ return (ref a).pick(1); }}"), "`pick` cannot be called on a value of the interface `Shape`");
+    fails(&format!("{decls} int f(ref Shape a) {{ return (ref a).missing(); }}"), "the interface `Shape` has no method `missing`");
+    // A reference to a local value cannot leave with the function.
+    fails(&format!("{decls} ref Shape f() {{ Square q = new Square(1); ref Shape s = ref q; return s; }}"), "returns a reference to `q`");
+}

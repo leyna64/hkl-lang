@@ -467,6 +467,8 @@ impl<'a> Gen<'a> {
     /// The value behind a reference.
     pub(super) fn deref(&mut self, value: Val) -> Val {
         match value.ty.clone() {
+            // A value of an interface is used as it is: what is behind it has no type here.
+            Ty::Ref(inner) | Ty::Borrow(inner) if self.is_interface(&inner) => value,
             Ty::Ref(inner) | Ty::Borrow(inner) => {
                 let pointer = self.operand(&value, Span::default());
                 self.deref(Val { op: pointer, ty: *inner, mem: true, lvalue: true, root: None })
@@ -490,6 +492,28 @@ impl<'a> Gen<'a> {
         let value = if by_value && self.droppable(&value.ty) { self.take_part(value, span) } else { value };
         if by_value && value.mem {
             self.consume(&value.op);
+        }
+        // A value of a type that implements an interface, used as a value of the
+        // interface: it goes together with the table of that type's methods.
+        if let Some(interface) = self.object_of(to) {
+            let concrete = match strip(&value.ty) {
+                Ty::Heap(inner) => strip(inner).clone(),
+                other => other.clone(),
+            };
+            if !self.is_interface(&concrete) {
+                let thin = match to {
+                    Ty::Heap(_) => {
+                        let held = self.deref(value);
+                        self.operand(&held, span)
+                    }
+                    _ => self.coerce(value, &Ty::Ref(Box::new(concrete.clone())), span),
+                };
+                let table = self.method_table(&concrete, &interface, span);
+                let p = self.p();
+                let pair = format!("{{ {p}, {p} }}");
+                let with_value = self.def(format!("insertvalue {pair} zeroinitializer, {p} {thin}, 0"));
+                return self.def(format!("insertvalue {pair} {with_value}, {p} {table}, 1"));
+            }
         }
         match to {
             Ty::Ref(inner) | Ty::Borrow(inner) => {

@@ -124,7 +124,7 @@ fn interfaces() {
         &format!("{decls} extend Cat with Named {{ str name(ref self) {{ return \"cat\"; }} void purr(ref self) {{ }} }}"),
         "has no method `purr`",
     );
-    one_error(&format!("{decls} void f(ref Named n) {{ }}"), "is an interface, not a type");
+    one_error(&format!("{decls} void f(copy Named n) {{ }}"), "`Named` is an interface: a value of it is written");
     one_error(&format!("{decls} extend Cat with Cat {{ }}"), "is not an interface");
     one_error(&format!("{decls} extend Cat with Drop {{ }}"), "missing `drop`");
     ok(&format!("{decls} void f<T: Named>(ref T n) {{ }}"));
