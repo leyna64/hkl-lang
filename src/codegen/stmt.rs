@@ -493,6 +493,19 @@ impl<'a> Gen<'a> {
         }
         match to {
             Ty::Ref(inner) | Ty::Borrow(inner) => {
+                // A reference to a `String` used as a reference to its text: the view
+                // gets a slot of its own.
+                let text = Ty::Prim(PrimTy::Str);
+                let owned = strip(&value.ty).clone();
+                if *strip(inner) == text && matches!(&owned, Ty::Named(name, _) if name == "String") {
+                    if let Some(as_str) = self.find_method(&owned, "as_str", &std::collections::HashMap::new(), span) {
+                        let pointer = self.coerce(value, &Ty::Ref(Box::new(owned)), span);
+                        let p = self.p();
+                        let ll = self.ll(&text, span);
+                        let view = self.call(&ll, &format!("@{}", as_str.c), &[(p.to_string(), pointer)]);
+                        return self.temp(&view, &text, span);
+                    }
+                }
                 // A `heap<T>` already is a pointer to its `T`.
                 if matches!(strip(&value.ty), Ty::Heap(_)) && !matches!(strip(inner), Ty::Heap(_)) {
                     let held = self.deref(value);

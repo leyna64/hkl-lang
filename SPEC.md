@@ -108,6 +108,28 @@ type Pair<T> = (T, T);
 - A constant cannot be used in a `switch by` pattern yet: a lone name there is a new
   name for the value.
 
+## Text with values in it
+
+```
+import std::io;
+import std::string;
+
+String line = format "total: {total}, average: {total / count}";
+println(ref format "{name} has {(ref items).len()} items");
+```
+
+- `format "..."` makes a new `String`. What stands between `{` and `}` is an expression;
+  its value is written into the text. `{{` and `}}` are braces. The word `format` is
+  what says that a `String` is made here: nothing is allocated without it.
+- A value can be written if its type implements `Show` from `std::string`:
+  `void show(ref self, borrow String out)`. The numbers, `bool`, `char`, `str` and
+  `String` do. A type of your own implements it to be usable between the braces.
+- The values are read, not taken: a variable used between the braces needs no mode and
+  is still there afterwards.
+- A reference to a `String` can be passed where a `ref str` is wanted, so
+  `println(ref name)` and `println(ref format "...")` work without `as_str()`.
+- There are no widths or number formats yet: `{x}` writes the value in its usual form.
+
 ## Allocation
 
 The compiler never chooses the heap silently.
@@ -482,7 +504,7 @@ The standard library:
 |---|---|
 | `std::io` | `print`, `println`, `print_int`, `print_float`, `print_char`, `read_line`, `eprint`, `eprintln` |
 | `std::list` | `List<T>` |
-| `std::string` | `String` |
+| `std::string` | `String` with `push_str`, `push_byte`, `push_char`, `push_int`, `push_uint`, `push_float`; the interface `Show` behind `format` |
 | `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
 | `std::fs` | `read_file`, `write_file`, `file_exists` |
 | `std::env` | `args` |

@@ -33,9 +33,6 @@ pub fn expand(module: &mut Module) -> Vec<Diag> {
             _ => {}
         }
     }
-    if aliases.is_empty() && consts.is_empty() {
-        return Vec::new();
-    }
     let mut expander = Expander { aliases, consts, values: HashMap::new(), working: Vec::new(), diags: Vec::new() };
     let mut names: Vec<(String, Span)> = expander.consts.values().map(|decl| (decl.name.clone(), decl.span)).collect();
     names.sort_by_key(|(_, span)| span.start);
@@ -589,6 +586,15 @@ impl Expander {
                     self.expr(&mut arm.body);
                 }
             }
+            ExprKind::Format(parts) => {
+                for part in parts.iter_mut() {
+                    if let FormatPart::Value(value) = part {
+                        self.expr(value);
+                    }
+                }
+                let parts = std::mem::take(parts);
+                expr.kind = build_text(parts, span);
+            }
             ExprKind::Closure(closure) => {
                 self.ty(&mut closure.ret);
                 for param in &mut closure.params {
@@ -601,6 +607,56 @@ impl Expander {
             }
         }
     }
+}
+
+/// `format "a{x}b"` as the block that builds the text:
+///
+/// ```text
+/// { mut String out = new String(""); (borrow out).push_str("a"); (ref x).show(borrow out);
+///   (borrow out).push_str("b"); out }
+/// ```
+fn build_text(parts: Vec<FormatPart>, span: Span) -> ExprKind {
+    // The parts made here get places of their own, which no part of the program has:
+    // the stages after this one tell expressions apart by where they are.
+    let at = |offset: u32| Span { start: span.start + offset, end: span.start + offset };
+    let name = format!("format__{}", span.start);
+    let out = |offset: u32| Expr { kind: ExprKind::Path(vec![PathSegment { name: name.clone(), generics: Vec::new() }]), span: at(offset) };
+    let moded = |mode: Mode, inner: Expr, offset: u32| Expr { kind: ExprKind::Mode { mode, expr: Box::new(inner) }, span: at(offset) };
+    let text = |value: String, offset: u32| Expr { kind: ExprKind::Str(value), span: at(offset) };
+    let string = Type { kind: TypeKind::Path(TypePath { segments: vec!["String".to_string()], generics: Vec::new() }), span: at(0) };
+
+    let made = Expr { kind: ExprKind::New { ty: string.clone(), args: vec![text(String::new(), 1)] }, span: at(2) };
+    let mut stmts = vec![Stmt::Let(VarDecl {
+        constant: false,
+        mutable: true,
+        storage: Storage::Auto,
+        ty: string,
+        name: name.clone(),
+        init: Some(made),
+        span: at(0),
+    })];
+    for part in parts {
+        let call = match part {
+            FormatPart::Text(value) => ExprKind::MethodCall {
+                recv: Box::new(moded(Mode::Borrow, out(3), 4)),
+                name: "push_str".to_string(),
+                args: vec![text(value, 5)],
+            },
+            FormatPart::Value(value) => {
+                let place = value.span;
+                // A value that already says how it is passed is taken as it is.
+                let recv = if matches!(value.kind, ExprKind::Mode { .. }) {
+                    value
+                } else {
+                    Expr { kind: ExprKind::Mode { mode: Mode::Ref, expr: Box::new(value) }, span: Span { start: place.start, end: place.start } }
+                };
+                ExprKind::MethodCall { recv: Box::new(recv), name: "show".to_string(), args: vec![moded(Mode::Borrow, out(3), 4)] }
+            }
+        };
+        stmts.push(Stmt::Expr(Expr { kind: call, span: at(6) }));
+    }
+    stmts.push(Stmt::Expr(out(7)));
+    ExprKind::Block(Block { stmts, span })
 }
 
 /// Puts the generic arguments of an alias into the type it stands for.

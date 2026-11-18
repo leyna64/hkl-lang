@@ -868,6 +868,7 @@ impl<'a> Checker<'a> {
                 }
                 loans
             }
+            ExprKind::Format(_) => Vec::new(),
             ExprKind::Closure(closure) => {
                 let captures: Vec<&Expr> = closure.captures.iter().collect();
                 let mut loans = self.call(false, &captures, expr);

@@ -4,6 +4,9 @@ import std::list;
 
 extern "C" {
     str hkl_str_from(copy ptr<uint8> data, copy int len);
+    ptr<uint8> hkl_mem_alloc(copy int size);
+    void hkl_mem_free(copy ptr<uint8> data);
+    int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size);
 }
 
 // Owned UTF-8 text.
@@ -89,5 +92,147 @@ extend String with Ordered {
 extend String with Deepcopy {
     String deepcopy(ref self) {
         return String { bytes = deep self.bytes; };
+    }
+}
+
+// ----- numbers as text -----
+
+extend String {
+    // Adds a whole number, written in digits.
+    public void push_int(borrow self, copy int value) {
+        if value < 0 {
+            (borrow self).push_byte(45);
+            // The smallest number has no positive counterpart, so the digits come from
+            // the unsigned form.
+            (borrow self).push_uint((0 - (value + 1)) as uint64 + 1);
+            return;
+        }
+        (borrow self).push_uint(value as uint64);
+    }
+
+    public void push_uint(borrow self, copy uint64 value) {
+        if value == 0 {
+            (borrow self).push_byte(48);
+            return;
+        }
+        // Collect the digits last first, then write them in order.
+        mut uint8[20] digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        mut int count = 0;
+        mut uint64 rest = copy value;
+        while rest != 0 {
+            digits[count] = (rest % 10) as uint8 + 48;
+            count += 1;
+            rest = rest / 10;
+        }
+        while count > 0 {
+            count -= 1;
+            (borrow self).push_byte(copy digits[count]);
+        }
+    }
+
+    // Adds a number with a fraction, in the shortest form that reads back as the same number.
+    public void push_float(borrow self, copy float value) {
+        ptr<uint8> buffer = unsafe { hkl_mem_alloc(64); };
+        int length = unsafe { hkl_float_text(copy value, copy buffer, 64); };
+        (borrow self).push_str(unsafe { hkl_str_from(copy buffer, copy length); });
+        unsafe {
+            hkl_mem_free(copy buffer);
+        }
+    }
+}
+
+// ----- writing values out -----
+
+// A value that can be written out as text. `format "..."` calls `show` for every
+// value between braces, so a type that implements `Show` can be used there.
+public interface Show {
+    void show(ref self, borrow String out);
+}
+
+extend int8 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_int(self as int);
+    }
+}
+
+extend int16 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_int(self as int);
+    }
+}
+
+extend int32 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_int(self as int);
+    }
+}
+
+extend int with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_int(self as int);
+    }
+}
+
+extend uint8 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_uint(self as uint64);
+    }
+}
+
+extend uint16 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_uint(self as uint64);
+    }
+}
+
+extend uint32 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_uint(self as uint64);
+    }
+}
+
+extend uint64 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_uint(self as uint64);
+    }
+}
+
+extend float32 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_float(self as float);
+    }
+}
+
+extend float with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_float(self as float);
+    }
+}
+
+extend bool with Show {
+    void show(ref self, borrow String out) {
+        if self == true {
+            (borrow out).push_str("true");
+        } else {
+            (borrow out).push_str("false");
+        }
+    }
+}
+
+extend char with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_char(copy self);
+    }
+}
+
+extend str with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_str(ref self);
+    }
+}
+
+extend String with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_str((ref self).as_str());
     }
 }

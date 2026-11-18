@@ -315,6 +315,16 @@ pub enum ExprKind {
     Continue,
     /// `function int(copy int x) with (copy n, borrow total) { ... }`
     Closure(Box<Closure>),
+    /// `format "sum: {a + b}"`: a new `String` made of the text and the values. It is
+    /// turned into the calls that build it before the type checker runs.
+    Format(Vec<FormatPart>),
+}
+
+/// A part of a `format` text: text as it is, or a value to be written out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormatPart {
+    Text(String),
+    Value(Expr),
 }
 
 /// A function written where it is used. It sees the variables around it only through

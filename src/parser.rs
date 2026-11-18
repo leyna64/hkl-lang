@@ -7,7 +7,7 @@
 use crate::ast::*;
 use crate::diag::Diag;
 use crate::lexer::lex_at;
-use crate::token::{Kw, Span, Tok, Token};
+use crate::token::{FormatPiece, Kw, Span, Tok, Token};
 
 type PResult<T> = Result<T, Diag>;
 
@@ -1019,6 +1019,30 @@ impl Parser {
     fn primary(&mut self) -> PResult<Expr> {
         let start = self.span();
         let kind = match self.peek().clone() {
+            Tok::Kw(Kw::Format) => {
+                self.bump();
+                let Tok::FormatStr(pieces) = self.peek().clone() else {
+                    return self.expected("a text after `format`, as in `format \"total: {total}\"`");
+                };
+                self.bump();
+                let mut parts = Vec::new();
+                for piece in pieces {
+                    match piece {
+                        FormatPiece::Text(text) => parts.push(FormatPart::Text(text)),
+                        // What is between the braces is an expression.
+                        FormatPiece::Code(toks) => {
+                            let mut inner = Parser { toks, pos: 0, no_init: false, diags: Vec::new(), in_parts: false };
+                            let value = inner.expr()?;
+                            if !inner.at(Tok::Eof) {
+                                return inner.expected("`}`");
+                            }
+                            self.diags.append(&mut inner.diags);
+                            parts.push(FormatPart::Value(value));
+                        }
+                    }
+                }
+                ExprKind::Format(parts)
+            }
             Tok::Kw(Kw::Function) if *self.peek_at(1) != Tok::Lt => {
                 self.bump();
                 let ret = self.ret_spec()?;

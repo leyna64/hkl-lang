@@ -262,6 +262,10 @@ impl<'a> Gen<'a> {
                 never()
             }
             ExprKind::Closure(closure) => self.closure(closure, expr),
+            ExprKind::Format(_) => {
+                self.unsupported("this `format`", span);
+                nothing()
+            }
             ExprKind::Break | ExprKind::Continue => {
                 let (depth, target) = match self.loops.last() {
                     Some(around) => (around.depth, if matches!(expr.kind, ExprKind::Break) { around.end.clone() } else { around.next.clone() }),

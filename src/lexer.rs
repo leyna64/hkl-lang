@@ -1,7 +1,7 @@
 //! Turns source text into tokens.
 
 use crate::diag::Diag;
-use crate::token::{Kw, PrimTy, Span, Tok, Token};
+use crate::token::{FormatPiece, Kw, PrimTy, Span, Tok, Token};
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
     lex_at(src, 0)
@@ -10,7 +10,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
 /// Like `lex`, with every position shifted by `base`. A program made of several files
 /// numbers its positions through all of them, so each file starts where the last ended.
 pub fn lex_at(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
-    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base, after_dot: false };
+    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base, after_dot: false, after_format: false };
     let mut tokens = Vec::new();
     loop {
         let token = lexer.next_token()?;
@@ -27,6 +27,8 @@ struct Lexer<'a> {
     base: usize,
     /// Whether the previous token was a `.`: then digits are a tuple part, as in `pair.0.1`.
     after_dot: bool,
+    /// Whether the previous token was `format`: then a text is read with its `{...}` parts.
+    after_format: bool,
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -95,6 +97,8 @@ impl Lexer<'_> {
             self.word()
         } else if b.is_ascii_digit() {
             self.number()?
+        } else if b == b'"' && self.after_format {
+            self.format_string()?
         } else if b == b'"' {
             self.string()?
         } else if b == b'\'' {
@@ -103,6 +107,7 @@ impl Lexer<'_> {
             self.punct()?
         };
         self.after_dot = tok == Tok::Dot;
+        self.after_format = tok == Tok::Kw(Kw::Format);
         Ok(Token { tok, span: Span::new(self.base + start, self.base + self.pos) })
     }
 
@@ -241,6 +246,85 @@ impl Lexer<'_> {
             }
             _ => return self.err("unknown escape sequence", escape_start),
         })
+    }
+
+    /// The text after `format`. What is between `{` and `}` is code, read as tokens
+    /// right here so that they keep their places in the file. `{{` and `}}` are braces.
+    fn format_string(&mut self) -> Result<Tok, Diag> {
+        let start = self.pos;
+        self.pos += 1;
+        let mut pieces = Vec::new();
+        let mut text = String::new();
+        loop {
+            match self.peek() {
+                b'"' => {
+                    self.pos += 1;
+                    if !text.is_empty() {
+                        pieces.push(FormatPiece::Text(text));
+                    }
+                    return Ok(Tok::FormatStr(pieces));
+                }
+                0 | b'\n' if self.pos >= self.bytes.len() || self.peek() == b'\n' => {
+                    self.pos = start + 1;
+                    return self.err("this string is never closed", start);
+                }
+                b'{' if self.peek_at(1) == b'{' => {
+                    text.push('{');
+                    self.pos += 2;
+                }
+                b'}' if self.peek_at(1) == b'}' => {
+                    text.push('}');
+                    self.pos += 2;
+                }
+                b'}' => {
+                    let at = self.pos;
+                    self.pos += 1;
+                    return self.err("a `}` in a `format` text is written `}}`", at);
+                }
+                b'{' => {
+                    let open = self.pos;
+                    self.pos += 1;
+                    let code_start = self.pos;
+                    let mut depth = 0;
+                    loop {
+                        match self.peek() {
+                            0 | b'\n' => {
+                                self.pos = open + 1;
+                                return self.err("this `{` is never closed: a `{` in a `format` text is written `{{`", open);
+                            }
+                            // A text inside the code may hold braces of its own.
+                            b'"' => {
+                                self.pos += 1;
+                                while !matches!(self.peek(), b'"' | 0 | b'\n') {
+                                    self.pos += if self.peek() == b'\\' { 2 } else { 1 };
+                                }
+                                self.pos += 1;
+                            }
+                            b'{' => {
+                                depth += 1;
+                                self.pos += 1;
+                            }
+                            b'}' if depth == 0 => break,
+                            b'}' => {
+                                depth -= 1;
+                                self.pos += 1;
+                            }
+                            _ => self.pos += 1,
+                        }
+                    }
+                    let code = &self.src[code_start..self.pos];
+                    self.pos += 1;
+                    if code.trim().is_empty() {
+                        return self.err("there is nothing between `{` and `}`", open);
+                    }
+                    if !text.is_empty() {
+                        pieces.push(FormatPiece::Text(std::mem::take(&mut text)));
+                    }
+                    pieces.push(FormatPiece::Code(lex_at(code, self.base + code_start)?));
+                }
+                _ => text.push(self.literal_char(start)?),
+            }
+        }
     }
 
     fn string(&mut self) -> Result<Tok, Diag> {

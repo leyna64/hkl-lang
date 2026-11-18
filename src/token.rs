@@ -60,6 +60,7 @@ word_enum! {
         Auto => "auto",
         Mut => "mut",
         Const => "const",
+        Format => "format",
         Mode => "mode",
         New => "new",
         Return => "return",
@@ -122,6 +123,14 @@ word_enum! {
     }
 }
 
+/// A piece of a `format` text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormatPiece {
+    Text(String),
+    /// The tokens between `{` and `}`, ending with `Eof`.
+    Code(Vec<Token>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     /// Starts lowercase or with `_`: values, functions, modules, lifetimes.
@@ -133,6 +142,8 @@ pub enum Tok {
     Int(u64),
     Float(f64),
     Str(String),
+    /// The text after `format`: plain text, and the code between `{` and `}`.
+    FormatStr(Vec<FormatPiece>),
     Char(char),
 
     LParen,
@@ -189,6 +200,7 @@ impl Tok {
             Tok::Int(v) => return format!("`{v}`"),
             Tok::Float(v) => return format!("`{v}`"),
             Tok::Str(_) => return "a string".to_string(),
+            Tok::FormatStr(_) => return "a text to format".to_string(),
             Tok::Char(_) => return "a character".to_string(),
             Tok::Eof => return "end of file".to_string(),
             Tok::LParen => "(",

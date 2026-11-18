@@ -395,3 +395,61 @@ fn reading_lines() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("done"));
     assert_eq!(output.status.code(), Some(0));
 }
+
+#[test]
+fn formatting_text() {
+    let source = "import std::io; import std::string; import std::text; import std::list;
+        type Vec2 { int x; int y; }
+        extend Vec2 with Show {
+            void show(ref self, borrow String out) { (borrow out).push_str(ref format \"({self.x}, {self.y})\"); }
+        }
+        int main() {
+            int a = 3; int8 small = -7; uint64 big = 18446744073709551615; float ratio = 2.5; float32 third = 0.5;
+            String name = new String(\"hkl\");
+            Vec2 point = new Vec2(1, 2);
+            mut List<int> xs = new List<int>();
+            (borrow xs).push(4);
+            println(ref format \"a = {a}, a + 1 = {a + 1}, small = {small}, big = {big}\");
+            println(ref format \"ratio = {ratio}, third = {third}, flag {a > 2}, char {'x'}, text {\"lit\"}\");
+            println(ref format \"name: {name}, len {(ref name).len()}, first {xs[0]}, point {point}\");
+            println(ref format \"braces {{}} and {{{a}}}\");
+            println(ref format \"\");
+            println(ref format \"{a}{a}\");
+            String kept = format \"kept {a}\";
+            println(ref kept);
+            // A `String` is passed where a `str` is wanted.
+            println(ref name);
+            print_int((ref trim(ref kept)).len()); println(\"\");
+            mut String numbers = new String(\"\");
+            (borrow numbers).push_int(-9223372036854775807 - 1); (borrow numbers).push_str(\" \"); (borrow numbers).push_int(0);
+            println(ref numbers);
+            return 0;
+        }";
+    let Some((text, code)) = run_with("formatting", source, &[]) else { return };
+    assert_eq!(code, 0);
+    assert_eq!(
+        text,
+        "a = 3, a + 1 = 4, small = -7, big = 18446744073709551615\nratio = 2.5, third = 0.5, flag true, char x, text lit\nname: hkl, len 3, first 4, point (1, 2)\nbraces {} and {3}\n\n33\nkept 3\nhkl\n6\n-9223372036854775808 0\n"
+    );
+}
+
+#[test]
+fn formatting_is_checked() {
+    let fails = |source: &str, text: &str| {
+        let (map, result) = driver::check_text("main.hkl", source);
+        let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
+        assert!(rendered.iter().any(|r| r.contains(text)), "expected {text:?} in {rendered:#?}");
+    };
+    fails("import std::io; int main() { int a = 1; println(ref format \"{a}\"); return 0; }", "`format` makes a `String`: add `import std::string;`");
+    fails("import std::string; type P { int x; } int main() { P p = new P(1); String s = format \"{p}\"; return 0; }", "`show`");
+    fails("import std::string; int main() { String s = format \"{missing}\"; return 0; }", "cannot find `missing`");
+    fails("import std::string; int main() { String s = format \"a } b\"; return 0; }", "a `}` in a `format` text is written `}}`");
+    fails("import std::string; int main() { String s = format \"a { b\"; return 0; }", "this `{` is never closed");
+    fails("import std::string; int main() { String s = format \"a {} b\"; return 0; }", "there is nothing between `{` and `}`");
+    fails("import std::string; int main() { String s = format \"{1 2}\"; return 0; }", "expected `}`");
+    fails("import std::string; int main() { String s = format 5; return 0; }", "a text after `format`");
+    // The error is where the value is written, inside the text.
+    fails("import std::string;\nint main() {\n    String s = format \"abc {missing}\";\n    return 0;\n}\n", "main.hkl:3:29");
+    // A `str` is still not a `String`.
+    fails("import std::string; void f(ref String s) { } int main() { f(\"x\"); return 0; }", "expected `ref String`");
+}

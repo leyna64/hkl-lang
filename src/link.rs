@@ -484,6 +484,13 @@ impl Linker<'_> {
                 self.expr(cond);
                 self.block(body);
             }
+            ExprKind::Format(parts) => {
+                for part in parts {
+                    if let FormatPart::Value(value) = part {
+                        self.expr(value);
+                    }
+                }
+            }
             ExprKind::Closure(closure) => {
                 self.ty(&mut closure.ret);
                 for param in &mut closure.params {

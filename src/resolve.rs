@@ -963,6 +963,17 @@ impl<'a> Resolver<'a> {
                 }
             }
             ExprKind::Closure(closure) => self.closure(closure),
+            ExprKind::Format(parts) => {
+                // The result is a `String`, which the file has to know.
+                if !self.types.contains_key("String") || self.out_of_reach("String").is_some() {
+                    self.err("`format` makes a `String`: add `import std::string;`", expr.span);
+                }
+                for part in parts {
+                    if let FormatPart::Value(value) = part {
+                        self.expr(value);
+                    }
+                }
+            }
         }
     }
 

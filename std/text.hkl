@@ -28,40 +28,14 @@ public bool is_space(copy uint8 byte) {
 // ----- numbers -----
 
 public String int_to_text(copy int value) {
-    if value == 0 {
-        return new String("0");
-    }
-    // Collect the digits last first, then write them in order.
-    mut uint8[20] digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    mut int count = 0;
-    mut int rest = copy value;
-    while rest != 0 {
-        mut int digit = rest % 10;
-        if digit < 0 {
-            digit = -digit;
-        }
-        digits[count] = (48 + digit) as uint8;
-        count += 1;
-        rest = rest / 10;
-    }
     mut String out = new String("");
-    if value < 0 {
-        (borrow out).push_byte(45);
-    }
-    while count > 0 {
-        count -= 1;
-        (borrow out).push_byte(copy digits[count]);
-    }
+    (borrow out).push_int(copy value);
     return out;
 }
 
 public String float_to_text(copy float value) {
-    ptr<uint8> buffer = unsafe { hkl_mem_alloc(64); };
-    int length = unsafe { hkl_float_text(copy value, copy buffer, 64); };
-    String out = new String(unsafe { hkl_str_from(copy buffer, copy length); });
-    unsafe {
-        hkl_mem_free(copy buffer);
-    }
+    mut String out = new String("");
+    (borrow out).push_float(copy value);
     return out;
 }
 
@@ -185,14 +159,6 @@ public String join(ref List<str> parts, ref str separator) {
         (borrow out).push_str(ref parts[i]);
     }
     return out;
-}
-
-extend String {
-    // Adds a whole number, written in digits.
-    public void push_int(borrow self, copy int value) {
-        String digits = int_to_text(copy value);
-        (borrow self).push_str((ref digits).as_str());
-    }
 }
 
 extend str {

@@ -241,6 +241,12 @@ pub fn assignable(expected: &Ty, actual: &Ty) -> bool {
     if e == a {
         return true;
     }
+    // A reference to a `String` can be used as a reference to the text in it.
+    if matches!(expected, Ref(_)) && *e == Prim(PrimTy::Str) && matches!(actual, Ref(_) | Borrow(_)) {
+        if matches!(a, Named(name, args) if name == "String" && args.is_empty()) {
+            return true;
+        }
+    }
     let all = |xs: &[Ty], ys: &[Ty]| xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| assignable(x, y));
     match (e, a) {
         (Unknown, _) | (_, Unknown) | (_, Never) => true,
@@ -1307,6 +1313,8 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Break | ExprKind::Continue => Ty::Never,
             ExprKind::Closure(closure) => self.closure(closure),
+            // Turned into the calls that build the text before this stage.
+            ExprKind::Format(_) => Ty::Unknown,
         }
     }
 
