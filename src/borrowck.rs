@@ -666,7 +666,8 @@ impl<'a> Checker<'a> {
                         loans.extend(holds);
                         loans
                     }
-                    _ => holds,
+                    // A `ref` made from a `borrow` only reads.
+                    _ => holds.into_iter().map(|loan| Loan { mutable: false, ..loan }).collect(),
                 }
             }
             Mode::Borrow => {
@@ -958,7 +959,10 @@ impl<'a> Checker<'a> {
         for (i, arg) in args.iter().enumerate() {
             let Some((Mode::Borrow, place)) = self.mode_of(arg) else { continue };
             let Some(holder) = self.root(place) else { continue };
-            if !self.is_view(place) {
+            // What counts is the value being changed, not the reference to it: a `String`
+            // behind a `borrow` still cannot hold a reference.
+            let can_hold = self.info.types.get(&place.span).is_some_and(|ty| self.ty_view(strip(ty)));
+            if !can_hold {
                 continue;
             }
             let kept: Vec<Loan> = groups

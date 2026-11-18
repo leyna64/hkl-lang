@@ -1,1 +1,19 @@
-// The standard library module `std::process`.
+// `std::process`: ending the program and starting others.
+
+extern "C" {
+    void hkl_exit(copy int code);
+    int hkl_system(ref str command);
+}
+
+// Ends the program at once with this exit code. Nothing after the call runs, and
+// values that are still alive are not released.
+public void exit(copy int code) {
+    unsafe {
+        hkl_exit(copy code);
+    }
+}
+
+// Runs a command the way a shell would, waits for it, and gives its exit code.
+public int run(ref str command) {
+    return unsafe { hkl_system(ref command); };
+}

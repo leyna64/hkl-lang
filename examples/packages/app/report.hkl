@@ -1,0 +1,14 @@
+// A module of the `app` package.
+
+public void show(ref str label, copy int value) {
+    print(ref label);
+    print(": ");
+    print_int(copy value);
+    println("");
+}
+
+// The same name as a function in `mathlib`. Each file that imports both says which
+// one it means.
+public int double(copy int n) {
+    return n + n + 1000;
+}

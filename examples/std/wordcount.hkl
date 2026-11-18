@@ -1,0 +1,42 @@
+// Counts how often each word occurs in a text, using the standard library.
+//
+//   hklc run examples/std/wordcount.hkl
+//   hklc build examples/std/wordcount.hkl -o wordcount.exe
+//   wordcount.exe some_file.txt
+
+import std::env;
+import std::fs;
+import std::map;
+import std::text;
+
+int! main() {
+    // With a file name on the command line, count its words; otherwise use a sample.
+    List<String> arguments = args();
+    String content = if (ref arguments).len() > 1 {
+        read_file((ref arguments[1]).as_str())?;
+    } else {
+        new String("the quick brown fox jumps over the lazy dog the end");
+    };
+
+    // The words are views of `content`, so the map only stores where each one is.
+    mut Map<str, int> counts = new Map<str, int>();
+    for (str word in ref split((ref content).as_str(), 32)) {
+        if (ref word).is_empty() {
+            continue;
+        }
+        if (ref counts).contains(ref word) {
+            counts[word] += 1;
+        } else {
+            (borrow counts).insert(copy word, 1);
+        }
+    }
+
+    // A map keeps its entries in the order they were added.
+    for (int i in 0..(ref counts).len()) {
+        print(ref (ref counts).key_at(copy i));
+        print(": ");
+        print_int(copy (ref counts).value_at(copy i));
+        println("");
+    }
+    return 0;
+}

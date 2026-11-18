@@ -53,6 +53,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         ret: void(),
         scopes: Vec::new(),
         unsafe_depth: 0,
+        at_index: None,
         current_fn: 0,
         copy_needs: HashSet::new(),
         calls: Vec::new(),
@@ -545,6 +546,9 @@ struct Checker<'a> {
     ret: Ty,
     scopes: Vec<HashMap<String, Local>>,
     unsafe_depth: u32,
+    /// Set by `element_of` for a type that is indexed through its `at` method: what
+    /// `at` takes as its index. A list takes a whole number, a map takes a key.
+    at_index: Option<Ty>,
     /// Identifies the function being checked.
     current_fn: usize,
 
@@ -1249,6 +1253,10 @@ impl<'a> Checker<'a> {
                     Ty::Ptr(_) | Ty::Prim(_) | Ty::Param(_) => None,
                     _ => self.element_of(&iter_ty, iter.span),
                 };
+                // A loop counts through its collection, so `at` must take a whole number by
+                // value. A map takes a key by reference, even when the key is a number.
+                let counted = self.at_index.take().is_none_or(|index| is_int(&index));
+                let looped = looped.filter(|_| counted);
                 let element = match looped {
                     Some(element) => element,
                     None => {
@@ -1570,6 +1578,7 @@ impl<'a> Checker<'a> {
     /// The type of the elements of something that can be indexed: an array, a slice, a
     /// `ptr`, or a type with an `at` method. `None` if `ty` cannot be indexed.
     fn element_of(&mut self, ty: &Ty, span: Span) -> Option<Ty> {
+        self.at_index = None;
         match strip(ty).clone() {
             Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Ptr(inner) => Some(*inner),
             Ty::Unknown | Ty::Param(_) | Ty::Prim(PrimTy::Str) => Some(Ty::Unknown),
@@ -1581,6 +1590,7 @@ impl<'a> Checker<'a> {
                         for param in &sig.tparams {
                             map.entry(param.clone()).or_insert(Ty::Unknown);
                         }
+                        self.at_index = sig.params.first().map(|param| subst(param, &map));
                         return Some(strip(&subst(&sig.ret, &map)).clone());
                     }
                 }
@@ -1628,6 +1638,13 @@ impl<'a> Checker<'a> {
         };
         if matches!(strip(recv), Ty::Ptr(_)) && self.unsafe_depth == 0 {
             self.err("indexing a `ptr` needs an `unsafe` block", span);
+        }
+        // A type whose `at` takes something other than a whole number, like a map.
+        if let Some(key) = self.at_index.take() {
+            if !is_int(strip(&key)) {
+                self.coerce(&key, index, index_span);
+                return element;
+            }
         }
         match index {
             Ty::Range(_) => Ty::Slice(Box::new(element)),

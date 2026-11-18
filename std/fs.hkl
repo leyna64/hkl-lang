@@ -1,1 +1,46 @@
-// The standard library module `std::fs`.
+// `std::fs`: reading and writing files.
+
+extern "C" {
+    int hkl_file_size(ref str path);
+    int hkl_file_read(ref str path, copy ptr<uint8> buffer, copy int size);
+    int hkl_file_write(ref str path, ref str content);
+    ptr<uint8> hkl_mem_alloc(copy int size);
+    void hkl_mem_free(copy ptr<uint8> data);
+    str hkl_str_from(copy ptr<uint8> data, copy int len);
+}
+
+public bool file_exists(ref str path) {
+    int size = unsafe { hkl_file_size(ref path); };
+    return size >= 0;
+}
+
+// The whole content of a file. Fails with `Error::NotFound` if there is no such file
+// and with `Error::Io` if it cannot be read.
+public String! read_file(ref str path) {
+    int size = unsafe { hkl_file_size(ref path); };
+    if size < 0 {
+        return Error::NotFound;
+    }
+    ptr<uint8> buffer = unsafe { hkl_mem_alloc(copy size); };
+    int got = unsafe { hkl_file_read(ref path, copy buffer, copy size); };
+    if got < 0 {
+        unsafe {
+            hkl_mem_free(copy buffer);
+        }
+        return Error::Io;
+    }
+    String text = new String(unsafe { hkl_str_from(copy buffer, copy got); });
+    unsafe {
+        hkl_mem_free(copy buffer);
+    }
+    return text;
+}
+
+// Writes `content` to a file, replacing what was in it. Fails with `Error::Io`.
+public void! write_file(ref str path, ref str content) {
+    int result = unsafe { hkl_file_write(ref path, ref content); };
+    if result < 0 {
+        return Error::Io;
+    }
+    return;
+}

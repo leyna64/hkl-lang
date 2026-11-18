@@ -2131,7 +2131,8 @@ impl<'a> Gen<'a> {
         if let ExprKind::Range { lo, hi } = &index.kind {
             return self.slice_of(recv_val, lo, hi, expr);
         }
-        let i = self.value(index).code;
+        let index_val = self.expr(index, true);
+        let i = self.deref(index_val.clone()).code;
         match strip(&recv_val.ty).clone() {
             Ty::Prim(PrimTy::Str) => {
                 let r = self.place(recv_val, span);
@@ -2156,7 +2157,12 @@ impl<'a> Gen<'a> {
                 };
                 let (expected, ret) = self.signature(at.decl, at.self_ty.as_ref(), &at.map);
                 let pointer = self.coerce(recv_val, &expected[0], span);
-                let slot = self.temp(&format!("{}({pointer}, {i})", at.c), &ret, span);
+                // A list is indexed by a number, a map by a key that `at` takes by reference.
+                let key = match expected.get(1) {
+                    Some(wanted) => self.coerce(index_val, wanted, index.span),
+                    None => i,
+                };
+                let slot = self.temp(&format!("{}({pointer}, {key})", at.c), &ret, span);
                 Val { code: format!("(*{slot})"), ty: strip(&ret).clone(), lvalue: true }
             }
             other => {

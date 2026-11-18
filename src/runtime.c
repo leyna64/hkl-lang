@@ -166,6 +166,120 @@ void hkl_set_args(int argc, char** argv) {
     hkl_argv = argv;
 }
 
+int64_t hkl_arg_count(void) {
+    return hkl_argc;
+}
+
+hkl_str hkl_arg(int64_t index) {
+    const char* word = hkl_argv[hkl_index(index, hkl_argc)];
+    hkl_str text = { (const uint8_t*)word, (int64_t)strlen(word) };
+    return text;
+}
+
+/* ----- std::text ----- */
+
+int64_t hkl_float_text(double value, uint8_t* buffer, int64_t size) {
+    int written = snprintf((char*)buffer, (size_t)size, "%g", value);
+    if (written < 0) {
+        return 0;
+    }
+    return written >= size ? size - 1 : written;
+}
+
+/* ----- std::fs ----- */
+
+/* A copy of the text that ends with a zero byte, as C wants file names. */
+static char* hkl_c_string(hkl_str* text) {
+    char* copy = malloc((size_t)text->len + 1);
+    if (copy == NULL) {
+        hkl_stop("out of memory", 13);
+    }
+    memcpy(copy, text->ptr, (size_t)text->len);
+    copy[text->len] = 0;
+    return copy;
+}
+
+/* The size of a file in bytes, or -1 if it cannot be opened. */
+int64_t hkl_file_size(hkl_str* path) {
+    char* name = hkl_c_string(path);
+    FILE* file = fopen(name, "rb");
+    free(name);
+    if (file == NULL) {
+        return -1;
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fclose(file);
+    return size;
+}
+
+/* Reads up to `size` bytes. Returns how many were read, or -1. */
+int64_t hkl_file_read(hkl_str* path, uint8_t* buffer, int64_t size) {
+    char* name = hkl_c_string(path);
+    FILE* file = fopen(name, "rb");
+    free(name);
+    if (file == NULL) {
+        return -1;
+    }
+    size_t got = fread(buffer, 1, (size_t)size, file);
+    int failed = ferror(file);
+    fclose(file);
+    return failed ? -1 : (int64_t)got;
+}
+
+/* Replaces the content of a file. Returns 0, or -1 if that failed. */
+int64_t hkl_file_write(hkl_str* path, hkl_str* content) {
+    char* name = hkl_c_string(path);
+    FILE* file = fopen(name, "wb");
+    free(name);
+    if (file == NULL) {
+        return -1;
+    }
+    size_t written = fwrite(content->ptr, 1, (size_t)content->len, file);
+    int closed = fclose(file);
+    return written == (size_t)content->len && closed == 0 ? 0 : -1;
+}
+
+/* ----- std::process ----- */
+
+void hkl_exit(int64_t code) {
+    /* Ending early is a choice: what is still alive is not counted as lost. */
+    hkl_stopped = true;
+    fflush(stdout);
+    exit((int)code);
+}
+
+int64_t hkl_system(hkl_str* command) {
+    char* line = hkl_c_string(command);
+    fflush(stdout);
+    int result = system(line);
+    free(line);
+    return result;
+}
+
+/* ----- std::map ----- */
+
+uint64_t hkl_hash_str(hkl_str* text) {
+    /* FNV-1a. */
+    uint64_t hash = 14695981039346656037ULL;
+    for (int64_t i = 0; i < text->len; i++) {
+        hash ^= text->ptr[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+uint64_t hkl_hash_int(int64_t value) {
+    /* The finishing step of splitmix64: spreads nearby numbers far apart. */
+    uint64_t x = (uint64_t)value;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
 void hkl_main_failed(void) {
     fflush(stdout);
     fputs("hkl: main returned an error\n", stderr);

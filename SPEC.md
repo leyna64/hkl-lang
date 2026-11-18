@@ -313,22 +313,74 @@ extend Vec2 {
 - `auto` works with every built-in interface. User interfaces can support it too, by
   defining how their automatic implementation is generated (syntax still to be designed).
 
-## Modules
+## Modules and packages
 
-- One file is one module.
-- `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the directory of
-  the main file. Imports are followed through all files; each file is read once.
-- All files share one set of names. An imported name is used directly: `double_area(...)`,
-  not `shapes::double_area(...)`. Two files may not declare the same name.
-- Everything is private to its file by default; `public` makes it visible in other files.
-  This applies to functions, types, enums, interfaces, module-level variables, methods
-  and fields.
+One file is one module.
+
+Imports:
+
+- `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the root of the
+  package the importing file belongs to. Each file is read once.
+- A file sees its own declarations, the `public` declarations of the modules it imports,
+  and the prelude. Importing is not passed on: if `a` imports `b` and `b` imports `c`,
+  `a` does not see `c` unless it imports `c` itself. Using a name from a module that is
+  not imported is an error that names the `import` to add.
+- Everything is private to its file unless declared `public`. This applies to functions,
+  types, enums, interfaces, module-level variables, methods and fields.
+- Private names may repeat: two files can each have a private `helper`.
+- An imported name is used directly: `area(...)`. It can also be written with its module
+  in front: `shapes::area(...)`, `shapes::Rect`, or the full `geometry::shapes::area(...)`.
+- If two imported modules have a `public` declaration of the same name, a use must say
+  which one: `circles::area(2)`. A file's own declaration wins over an imported one.
 - A method that implements an interface is reachable wherever the interface is.
 - A type with a private field can only be made with `new` in its own file, unless it has
   a `public` constructor.
 - Error messages name the file they point into.
-- The prelude is one more file: its helpers (`hkl_print_int`, the fields of `List`) are
-  private to it.
+- Module-level variables keep one name across the whole program; two files may not
+  declare the same one.
+
+Packages:
+
+- A package is a directory with a file `hkl.toml`. The package of a file is the nearest
+  directory, going up from the file, that has one. Without any, the directory of the main
+  file is the package, with no dependencies.
+- `hkl.toml` names the package and the packages it may import from, by path:
+
+```
+name = "app"
+
+[dependencies]
+mathlib = "../mathlib"
+tools = { path = "../tools" }
+```
+
+- `import mathlib::stats;` then reads `stats.hkl` in the `mathlib` package, and
+  `import mathlib;` reads its `lib.hkl`.
+- A package only sees its own dependencies, not those of the packages it depends on.
+- There are no versions and no download of packages yet: a dependency is a directory.
+
+The standard library:
+
+- `import std::text;` reads a module of the standard library. It is part of the compiler,
+  so nothing needs to be installed. Its sources are in `std/`.
+- The prelude (`std/prelude.hkl`) is the part every file sees without an import.
+
+| Module | What it has |
+|---|---|
+| prelude | `print`, `println`, `print_int`, `print_float`, `print_char`, `panic`, `size_of`, `Error`, `Equal`, `List<T>`, `String`, methods on `str` |
+| `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
+| `std::fs` | `read_file`, `write_file`, `file_exists` |
+| `std::env` | `args` |
+| `std::process` | `exit`, `run` |
+| `std::map` | `Map<K, V>` with `insert`, `contains`, `map[key]`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for `int`, `str` and `String` |
+
+- A `Map` keeps its entries in the order they were added; `key_at(i)` and `value_at(i)`
+  walk through them. `map[key]` stops the program if the key is missing.
+- Indexing a type calls its `at` method with whatever `at` takes: a whole number for a
+  list, a key by reference for a map. A `for` loop needs an `at` that takes a whole
+  number, so a map is walked with `len`, `key_at` and `value_at`.
+- All of it is written in hkl. Where it needs the operating system it calls a small set
+  of C functions in the runtime through `extern "C"`.
 
 ## Unsafe and C interop
 
@@ -377,7 +429,7 @@ These were not discussed; they are the parser's current behaviour and open to ch
   body in the interface are optional.
 - Built in until the standard library exists: `String`, `List<T>`, `Error`, and the
   interfaces `Drop` (`drop`), `Deepcopy` (`deepcopy`), `From<E>` (`from`).
-- Paths through modules (`std::io::read`) are rejected: imported names are used directly.
+- A name can be written with its module in front (`shapes::area`); see "Modules and packages".
 
 ## Provisional rules chosen while writing the type checker
 
@@ -532,17 +584,7 @@ How it works:
   result does not fit the type or the divisor is zero. `hklc build --release` and
   `hklc run --release` leave these checks out.
 
-The prelude (`src/prelude.hkl`) is appended to every program until there is a standard
-library. It is written in hkl and provides:
-
-- `print`, `println`, `print_int`, `print_float`, `print_char`, `panic`, `size_of`.
-- The `Error` enum (`OutOfMemory`, `NotFound`, `PermissionDenied`, `InvalidArgument`, `Io`).
-- Methods on `str`: `len`, `is_empty`, `byte`.
-- `List<T>`: `new List<T>()`, `len`, `is_empty`, `push`, `pop`, `at`, `clear`, indexing,
-  `for` loops, `Drop` (releases every element, then the memory) and `Deepcopy`.
-- `String`: `new String("text")`, `len`, `is_empty`, `push_byte`, `push_str`, `as_str`,
-  `equals`, and `Deepcopy`.
-
+The prelude and the standard library are described under "Modules and packages".
 `List` and `String` use `unsafe`, `ptr<T>` and a few C functions for raw memory
 (`hkl_mem_alloc`, `hkl_mem_realloc`, `hkl_mem_free`), the way Rust's standard library does.
 
@@ -550,8 +592,8 @@ library. It is written in hkl and provides:
 
 1. Compiler written in Rust, emitting C. Done: lexer, parser, name resolution, type
    checker, interfaces and generics, C code generation, modules, borrow checker.
-2. Still needed before step 3: a map type, reading and writing files, and text helpers
-   (number parsing, building text from numbers).
+2. Done: imports with per-file visibility, packages, and a standard library with text
+   helpers, files, command-line arguments, running commands, and a map.
 3. Rewrite the compiler in hkl.
 
 ## Open questions
