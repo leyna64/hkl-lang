@@ -1682,3 +1682,142 @@ fn deep_copies_reach_through_heap_and_optional_values() {
     let Some(text) = output("deep_heap", &decls, body) else { return };
     assert_eq!(text, "1136\n1136\n4\n1\n3\n43\n4\n");
 }
+
+#[test]
+fn switch_arm_names_can_change_and_own_what_they_name() {
+    let source = r#"enum Kind { String Name, (heap<Node>, List<String>) Call, heap<Node>? Maybe, int Num, Nothing }
+type Node { Kind kind; int at; }
+type Clo { bool owning; String label; }
+enum Holder { heap<Clo> Closure, (Clo, int) Pair, Clo? Opt, Empty }
+
+String!String make(copy bool good) {
+    if good { return new String("fine"); }
+    return new String("bad");
+}
+
+void mark(borrow Holder h) {
+    switch by borrow h {
+        Holder::Closure c => { c.owning = true; (borrow c.label).push_str("!"); }
+        Holder::Pair (c, n) => { c.owning = true; n = n + 1; c.label = new String("replaced"); }
+        Holder::Opt some c => { c.owning = true; }
+        default => {}
+    }
+}
+
+String show(ref Holder h) {
+    return switch by h {
+        Holder::Closure c => format "closure {c.owning} {c.label}",
+        Holder::Pair (c, n) => format "pair {c.owning} {c.label} {n}",
+        Holder::Opt some c => format "opt {c.owning} {c.label}",
+        Holder::Opt none => new String("opt none"),
+        Holder::Empty => new String("empty"),
+    };
+}
+
+String name_of(move Node node) {
+    mut Node taken = move node;
+    switch by replace(borrow taken.kind, Kind::Nothing) {
+        Kind::Name text => { return text; }
+        default => {}
+    }
+    return new String("?");
+}
+
+List<String> take_apart(move Kind kind) {
+    switch by move kind {
+        Kind::Name text => {
+            mut List<String> out = new List<String>();
+            (borrow out).push(move text);
+            return out;
+        }
+        Kind::Call (callee, args) => {
+            mut List<String> out = move args;
+            mut heap<Node> held = move callee;
+            switch by replace(borrow held.kind, Kind::Nothing) {
+                Kind::Name text => { (borrow out).push(move text); }
+                default => {}
+            }
+            return out;
+        }
+        Kind::Maybe some inner => { return take_apart(Kind::Num(copy inner.at)); }
+        Kind::Maybe none => {}
+        Kind::Num n => {
+            mut List<String> out = new List<String>();
+            (borrow out).push(format "{n}");
+            return out;
+        }
+        Kind::Nothing => {}
+    }
+    return new List<String>();
+}
+
+int main() {
+    mut Holder a = Holder::Closure(heap new Clo(false, new String("a")));
+    mut Holder b = Holder::Pair(new Clo(false, new String("b")), 1);
+    mut Holder c = Holder::Opt(new Clo(false, new String("c")));
+    mark(borrow a); mark(borrow b); mark(borrow c);
+    println(ref show(ref a)); println(ref show(ref b)); println(ref show(ref c));
+
+    // A value nothing keeps: its parts can be taken.
+    mut List<String> kept = new List<String>();
+    switch by make(true) {
+        ok text => { (borrow kept).push(move text); }
+        error why => { (borrow kept).push(move why); }
+    }
+    switch by make(false) {
+        ok text => { (borrow kept).push(move text); }
+        error why => { (borrow kept).push(move why); }
+    }
+    String direct = switch by make(true) { ok text => text, error why => why, };
+    println(ref format "{kept[0]} {kept[1]} {direct}");
+
+    mut List<String> args = new List<String>();
+    (borrow args).push(new String("x"));
+    (borrow args).push(new String("y"));
+    Kind call = Kind::Call(heap new Node(Kind::Name(new String("f")), 1), move args);
+    List<String> parts = take_apart(move call);
+    println(ref format "{parts[0]} {parts[1]} {parts[2]} {(ref parts).len()}");
+    List<String> one = take_apart(Kind::Maybe(heap new Node(Kind::Nothing, 7)));
+    println(ref one[0]);
+    take_apart(Kind::Call(heap new Node(Kind::Call(heap new Node(Kind::Nothing, 1), new List<String>()), 2), new List<String>()));
+    take_apart(Kind::Maybe(none));
+    println(ref name_of(new Node(Kind::Name(new String("named")), 3)));
+    println(ref name_of(new Node(Kind::Call(heap new Node(Kind::Nothing, 1), new List<String>()), 3)));
+    return 0;
+}
+"#;
+    let Some((text, code)) = run("switch_names", source) else { return };
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "closure true a!
+pair true replaced 2
+opt true c
+fine bad fine
+x y f 3
+7
+named
+?
+");
+
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "enum E { String Name, None } String make() { return new String(\"x\"); } void take(move String s) { }";
+    // Without `borrow`, a name cannot be changed; without `move`, it cannot be taken.
+    fails(&format!("{decls} void f(borrow E e) {{ switch by e {{ E::Name n => {{ n = make(); }} E::None => {{}} }} }}"), "cannot change `n`");
+    fails(&format!("{decls} void f(move E e) {{ switch by e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} }}"), "`n` is only a view");
+    fails(&format!("{decls} void f(ref E e) {{ switch by borrow e {{ E::Name n => {{ n = make(); }} E::None => {{}} }} }}"), "borrow");
+    // What was handed over is gone afterwards.
+    fails(&format!("{decls} void f(move E e) {{ switch by move e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} switch by e {{ default => {{}} }} }}"), "moved");
+    // While names can change the value, nothing else can use it.
+    fails(
+        &format!("{decls} void look(ref E e) {{ }} void f(move E e) {{ mut E m = move e; switch by borrow m {{ E::Name n => {{ look(ref m); n = make(); }} E::None => {{}} }} }}"),
+        "`m`",
+    );
+    // A type with its own `drop` stays whole.
+    fails(
+        &format!("{decls} extend E with Drop {{ void drop(borrow self) {{ }} }} void f(move E e) {{ switch by move e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} }}"),
+        "has its own `drop`",
+    );
+}

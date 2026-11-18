@@ -3,7 +3,7 @@
 
 use crate::ast::*;
 use crate::token::{PrimTy, Span};
-use crate::typeck::{assignable, strip, Ty};
+use crate::typeck::{assignable, strip, Naming, Ty};
 
 use super::shared::{is_control, is_void};
 use super::{immediate, nothing, place, Dest, Gen, Local, Root, Val};
@@ -346,6 +346,14 @@ impl<'a> Gen<'a> {
         let subject_ty = strip(&subject_val.ty).clone();
         // The value is looked at through a pointer, so matching copies nothing.
         let handle = self.coerce(subject_val, &Ty::Ref(Box::new(subject_ty.clone())), subject.span);
+        let naming = self.info.switches.get(&subject.span).copied().unwrap_or_default();
+        // A value handed over to the `switch by` belongs to the arm that takes it:
+        // its names own what they name, and the arm releases the rest.
+        if naming == Naming::Own {
+            if let Some(flag) = self.owned.get(&handle).cloned() {
+                self.store("i1", "false", &flag);
+            }
+        }
 
         // Arms are tried in the order they are written; the one that takes everything
         // else goes last.
@@ -370,12 +378,25 @@ impl<'a> Gen<'a> {
             self.pattern(&arm.pattern, &handle, &subject_ty, &next, &mut names);
             self.open_scope();
             for (name, ty, source) in names {
+                if naming == Naming::Change {
+                    // The name is a `borrow` of the value inside the subject.
+                    let ty = Ty::Borrow(Box::new(ty));
+                    let slot = self.temp(&source, &ty, arm.pattern.span);
+                    self.dbg_variable(&name, &slot, &ty, arm.pattern.span);
+                    self.declare(Local { name, c: slot, ty, live: None, heap: false, variant: None });
+                    continue;
+                }
                 let ll = self.ll(&ty, arm.pattern.span);
                 let seen = self.load(&ll, &source);
                 let slot = self.temp(&seen, &ty, arm.pattern.span);
                 self.dbg_variable(&name, &slot, &ty, arm.pattern.span);
-                // The name is a view of the value inside the subject, which keeps owning it.
-                self.declare(Local { name, c: slot, ty, live: None, heap: false, variant: None });
+                // The name is a view of the value inside the subject, which keeps owning
+                // it; or, where the subject was handed over, the name owns the value.
+                let live = if naming == Naming::Own && self.droppable(&ty) { Some(self.flag(true)) } else { None };
+                self.declare(Local { name, c: slot, ty, live, heap: false, variant: None });
+            }
+            if naming == Naming::Own {
+                self.release_rest(&arm.pattern, &handle, &subject_ty);
             }
             self.into(&arm.body, dest);
             self.close_scope();
@@ -383,6 +404,66 @@ impl<'a> Gen<'a> {
             self.start(&next);
         }
         self.start(&end);
+    }
+
+    /// Releases the value of type `ty` at `ptr`, if it owns anything.
+    fn release_at(&mut self, ptr: &str, ty: &Ty, span: Span) {
+        if self.droppable(ty) {
+            let f = self.drop_fn(ty, span);
+            let p = self.p();
+            self.call("void", &format!("@{f}"), &[(p.to_string(), ptr.to_string())]);
+        }
+    }
+
+    /// After a pattern matched a value that was handed over: releases every part of
+    /// the value that the pattern gives no name. The named parts belong to their names.
+    fn release_rest(&mut self, pattern: &'a Pattern, ptr: &str, ty: &Ty) {
+        let span = pattern.span;
+        match &pattern.kind {
+            PatternKind::Binding(name) if name != "_" => {}
+            PatternKind::Default | PatternKind::Binding(_) | PatternKind::Literal(_) => self.release_at(ptr, ty, span),
+            PatternKind::Variant { path, parts } => {
+                // A value behind a `heap<T>` is taken out of its allocation, which goes.
+                let (ptr, ty, allocation) = match ty {
+                    Ty::Heap(inner) => {
+                        let held = self.load(self.p(), ptr);
+                        (held.clone(), (**inner).clone(), Some(held))
+                    }
+                    other => (ptr.to_string(), other.clone(), None),
+                };
+                let variant_name = path.segments.last().map_or("", |s| s.as_str());
+                let found = self.variants_of(&ty).and_then(|variants| variants.into_iter().find(|(name, _)| name == variant_name));
+                if let Some((_, payload)) = found {
+                    for (k, part_ty) in payload.iter().enumerate() {
+                        let inside = self.payload_ptr(&ty, &ptr, &payload, k, span);
+                        if parts.len() == payload.len() {
+                            self.release_rest(&parts[k], &inside, part_ty);
+                        } else {
+                            self.release_at(&inside, part_ty, span);
+                        }
+                    }
+                }
+                if let Some(held) = allocation {
+                    let p = self.p();
+                    self.call("void", "@hkl_f_hkl_dealloc", &[(p.to_string(), held)]);
+                }
+            }
+            PatternKind::Outcome { case, inner } => {
+                let index = match (case, ty) {
+                    (Outcome::Some, Ty::Failable(_)) => Some(1),
+                    (Outcome::Ok, Ty::Errorable(value, _)) if !is_void(value) => Some(1),
+                    (Outcome::Error, Ty::Errorable(value, _)) => Some(Self::error_index(value)),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    let (inside, carried) = self.part_ptr(ty, ptr, index, span);
+                    match inner {
+                        Some(inner) => self.release_rest(inner, &inside, &carried),
+                        None => self.release_at(&inside, &carried, span),
+                    }
+                }
+            }
+        }
     }
 
     /// Tests a pattern against the value of type `ty` at `ptr`. Where a test fails,

@@ -531,6 +531,13 @@ public str str_from(copy ptr<uint8> start, copy int len) {
     return "";
 }
 
+// Puts a new value in a place and hands back the one that was there. This is how a
+// value is taken out of a field or an element: something has to stay in its place.
+// The compiler writes this function itself.
+public T replace<T>(borrow T place, move T value) {
+    return value;
+}
+
 // Arithmetic that wraps around instead of stopping the program when the result does
 // not fit. Hashing wants that.
 public uint64 wrapping_add(copy uint64 first, copy uint64 second) {

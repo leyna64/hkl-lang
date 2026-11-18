@@ -254,7 +254,8 @@ Values:
   `Res picked = if flag { a; } else { b; };` neither `a` nor `b` may be used. This only
   applies where the value is used; a statement like `if flag { a; }` takes nothing.
 - Only a whole variable can be moved. A part of one (`move p.first`), a loop variable and
-  a name in a `switch by` arm cannot, unless the value can be copied. Use `deep` or `ref`.
+  a name in a `switch by` arm that is a view cannot, unless the value can be copied. Use
+  `deep`, `ref`, `replace`, or switch over `move` of the value.
 
 Borrows:
 
@@ -456,6 +457,19 @@ int size = switch by find(items, 3) {
 
 - `some`, `ok` and `error` are only special at the start of a `switch by` arm; elsewhere
   they are ordinary names.
+- What a name in an arm is depends on how the value is switched over:
+  - `switch by x` or `switch by ref x`: the names are views. The value keeps what
+    they name, so a name can be read but neither changed nor taken.
+  - `switch by borrow x`: each name is a `borrow` of what it names. Assigning to the
+    name, or to a field of it, changes the value itself: `Kind::Closure c => { c.owning = true; }`.
+    While the names are in use, `x` cannot be used in any other way.
+  - `switch by move x`, or over a value that nothing else keeps (the result of a call,
+    a new value): the names own what they name and can be handed on with `move`.
+    What the arm that matches gives no name is released, and `x` cannot be used
+    afterwards. A value whose type has its own `drop` is not taken apart this way.
+- `replace(borrow place, value)` puts a new value in a place and hands back the one that
+  was there. It is how a value is taken out of a field or an element, where something
+  has to stay: `List<Diag> found = replace(borrow parser.diags, new List<Diag>());`.
 - When `?` crosses from one error type to another, the target type must implement the
   built-in `From<E>` interface; `?` calls it. Without it, the mismatch is a compile error.
 

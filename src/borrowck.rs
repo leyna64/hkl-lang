@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diag::Diag;
 use crate::token::{PrimTy, Span};
-use crate::typeck::{strip, Ty, TypeInfo};
+use crate::typeck::{strip, Naming, Ty, TypeInfo};
 
 pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>) -> Vec<Diag> {
     let mut c = Checker {
@@ -1304,14 +1304,17 @@ impl<'a> Checker<'a> {
     }
 
     fn switch(&mut self, subject: &Expr, arms: &[Arm], discard: bool) -> Vec<Loan> {
-        // The names in an arm are views into the value being switched over.
+        // The names in an arm are views into the value being switched over; under
+        // `switch by borrow` what they name can be changed through them. Where the
+        // value is handed over to the `switch by`, the names own what they name.
+        let naming = self.info.switches.get(&subject.span).copied().unwrap_or_default();
         let place = peel(subject);
-        let views = if root_name(place).is_some() && !self.through_ptr(place) {
+        let views = if naming != Naming::Own && root_name(place).is_some() && !self.through_ptr(place) {
             let loans = self.expr(subject);
             match self.root(place) {
                 Some(id) if self.vars[id].kind == Kind::Value => {
                     let part = self.part_of(place);
-                    let mut all = vec![Loan { on: id, mutable: false, part }];
+                    let mut all = vec![Loan { on: id, mutable: naming == Naming::Change, part }];
                     all.extend(loans);
                     all
                 }
@@ -1331,8 +1334,9 @@ impl<'a> Checker<'a> {
             let mut names = Vec::new();
             pattern_names(&arm.pattern, &mut names);
             for name in names {
-                let id = self.declare(name, State::Set, Kind::Value, views.clone());
-                self.vars[id].view = true;
+                let kind = if naming == Naming::Change { Kind::Mut } else { Kind::Value };
+                let id = self.declare(name, State::Set, kind, views.clone());
+                self.vars[id].view = naming != Naming::Own;
             }
             let first_new = self.vars.len();
             self.discard = discard;

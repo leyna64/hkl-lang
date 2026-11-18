@@ -1197,6 +1197,18 @@ impl<'a> Gen<'a> {
                         let how = &first["wrapping_".len()..];
                         return immediate(self.def(format!("{how} i64 {}, {}", ops[0], ops[1])), ret);
                     }
+                    // `replace(borrow place, value)`: the new value goes in, the old one comes out.
+                    ("replace", 2) => {
+                        let (expected, ret) = self.signature(decl, None, &map);
+                        let ops = self.args(args, &expected);
+                        self.flush_consumes();
+                        let ll = self.ll(&ret, span);
+                        let old = self.load(&ll, &ops[0]);
+                        self.store(&ll, &ops[1], &ops[0]);
+                        let slot = self.temp(&old, &ret, span);
+                        self.own(&slot, &ret);
+                        return place(slot, ret);
+                    }
                     ("on_windows", 0) => return immediate(cfg!(windows).to_string(), Ty::Prim(PrimTy::Bool)),
                     ("on_macos", 0) => return immediate(cfg!(target_os = "macos").to_string(), Ty::Prim(PrimTy::Bool)),
                     _ => {}

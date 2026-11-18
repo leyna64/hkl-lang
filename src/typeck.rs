@@ -34,6 +34,38 @@ pub struct TypeInfo {
     pub copy_moves: HashSet<Span>,
     /// The collections of the `for` loops that go through a `next` method.
     pub iterations: HashSet<Span>,
+    /// How the names in the arms of each `switch by` have what they name, by where
+    /// the value that is switched over is written. A `switch by` that is not here
+    /// gives its names a view of the value.
+    pub switches: HashMap<Span, Naming>,
+}
+
+/// How the names in the arms of a `switch by` have what they name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Naming {
+    /// The names are views: the value that is switched over keeps what they name.
+    #[default]
+    View,
+    /// `switch by borrow x`: what the names stand for can be changed through them.
+    Change,
+    /// `switch by move x`, or over a value nothing else keeps: the names own what
+    /// they name, and what no name takes is released.
+    Own,
+}
+
+/// Whether an expression is a value that nothing keeps: the result of a call, a new
+/// value, the value of a block. A variable or a part of one is not.
+fn is_temporary(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Path(segments) => segments.len() > 1,
+        ExprKind::SelfValue
+        | ExprKind::Field { .. }
+        | ExprKind::TupleField { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::Mode { .. }
+        | ExprKind::Unary { op: UnOp::Deref, .. } => false,
+        _ => true,
+    }
 }
 
 /// Like `check`, and also returns what the code generator needs.
@@ -64,6 +96,8 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         call_maps: HashMap::new(),
         copy_moves: HashSet::new(),
         iterations: HashSet::new(),
+        switches: HashMap::new(),
+        naming: Naming::View,
         char_literals: HashMap::new(),
         file_starts: &module.file_starts,
         current_file: 0,
@@ -75,7 +109,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
     }
     c.finish_generics();
     c.diags.sort_by_key(|d| d.span.start);
-    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations })
+    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations, switches: c.switches })
 }
 
 // ----- types -----
@@ -613,6 +647,9 @@ struct Checker<'a> {
     call_maps: HashMap<Span, HashMap<String, Ty>>,
     copy_moves: HashSet<Span>,
     iterations: HashSet<Span>,
+    switches: HashMap<Span, Naming>,
+    /// How the names of the `switch by` arm being checked have what they name.
+    naming: Naming,
     /// The character literals of the program, by where they are written.
     char_literals: HashMap<Span, char>,
     file_starts: &'a [u32],
@@ -2703,7 +2740,10 @@ impl<'a> Checker<'a> {
             PatternKind::Default => {}
             PatternKind::Binding(name) => {
                 if name != "_" {
-                    self.declare(name, strip(expected).clone(), false);
+                    let ty = strip(expected).clone();
+                    // Under `switch by borrow`, a name is a `borrow` of what it names.
+                    let ty = if self.naming == Naming::Change { Ty::Borrow(Box::new(ty)) } else { ty };
+                    self.declare(name, ty, false);
                 }
             }
             PatternKind::Literal(literal) => {
@@ -2781,13 +2821,39 @@ impl<'a> Checker<'a> {
     }
 
     fn switch(&mut self, subject: &'a Expr, arms: &'a [Arm], span: Span) -> Ty {
-        let subject_ty = self.infer(subject);
-        let subject_ty = strip(&subject_ty).clone();
+        let written_ty = self.infer(subject);
+        let subject_ty = strip(&written_ty).clone();
         let value = match &subject_ty {
             Ty::Heap(inner) => strip(inner).clone(),
             other => other.clone(),
         };
         let cases = self.enum_of(&value);
+
+        // How the names in the arms have what they name.
+        let is_reference = matches!(written_ty, Ty::Ref(_) | Ty::Borrow(_));
+        // A type with its own `drop` is released whole, so nothing is taken out of it.
+        let own_drop = |name: &str| self.impls.contains(&(name.to_string(), "Drop".to_string()));
+        let whole = matches!(&value, Ty::Named(name, _) if own_drop(name));
+        let naming = match &subject.kind {
+            ExprKind::Mode { mode: Mode::Borrow, .. } => Naming::Change,
+            ExprKind::Mode { mode: Mode::Move, .. } if !is_reference => {
+                if whole {
+                    self.err(
+                        format!("a `{value}` has its own `drop`, which needs the whole value, so nothing can be taken out of it: switch over `ref` of it"),
+                        subject.span,
+                    );
+                    Naming::View
+                } else {
+                    Naming::Own
+                }
+            }
+            _ if is_temporary(subject) && !is_reference && !whole => Naming::Own,
+            _ => Naming::View,
+        };
+        if naming != Naming::View {
+            self.switches.insert(subject.span, naming);
+        }
+        let outer_naming = std::mem::replace(&mut self.naming, naming);
 
         let mut covered: Vec<&str> = Vec::new();
         let mut outcomes: Vec<Outcome> = Vec::new();
@@ -2829,7 +2895,9 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            self.naming = naming;
             self.pattern(&arm.pattern, &subject_ty);
+            self.naming = outer_naming;
             let body = self.infer(&arm.body);
             // Arms of different types are fine as long as the value is not used.
             result = unify(&result, &body).unwrap_or_else(void);
