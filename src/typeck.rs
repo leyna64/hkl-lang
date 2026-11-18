@@ -2741,8 +2741,14 @@ impl<'a> Checker<'a> {
             PatternKind::Binding(name) => {
                 if name != "_" {
                     let ty = strip(expected).clone();
-                    // Under `switch by borrow`, a name is a `borrow` of what it names.
-                    let ty = if self.naming == Naming::Change { Ty::Borrow(Box::new(ty)) } else { ty };
+                    // A name is a reference to what it names inside the value: a `borrow`
+                    // under `switch by borrow`. Where the value was handed over, the
+                    // name has the value itself.
+                    let ty = match self.naming {
+                        Naming::View => Ty::Ref(Box::new(ty)),
+                        Naming::Change => Ty::Borrow(Box::new(ty)),
+                        Naming::Own => ty,
+                    };
                     self.declare(name, ty, false);
                 }
             }

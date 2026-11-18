@@ -378,9 +378,10 @@ impl<'a> Gen<'a> {
             self.pattern(&arm.pattern, &handle, &subject_ty, &next, &mut names);
             self.open_scope();
             for (name, ty, source) in names {
-                if naming == Naming::Change {
-                    // The name is a `borrow` of the value inside the subject.
-                    let ty = Ty::Borrow(Box::new(ty));
+                if naming != Naming::Own {
+                    // The name is a reference to the value inside the subject, which
+                    // keeps owning it.
+                    let ty = if naming == Naming::Change { Ty::Borrow(Box::new(ty)) } else { Ty::Ref(Box::new(ty)) };
                     let slot = self.temp(&source, &ty, arm.pattern.span);
                     self.dbg_variable(&name, &slot, &ty, arm.pattern.span);
                     self.declare(Local { name, c: slot, ty, live: None, heap: false, variant: None });
@@ -390,9 +391,8 @@ impl<'a> Gen<'a> {
                 let seen = self.load(&ll, &source);
                 let slot = self.temp(&seen, &ty, arm.pattern.span);
                 self.dbg_variable(&name, &slot, &ty, arm.pattern.span);
-                // The name is a view of the value inside the subject, which keeps owning
-                // it; or, where the subject was handed over, the name owns the value.
-                let live = if naming == Naming::Own && self.droppable(&ty) { Some(self.flag(true)) } else { None };
+                // The subject was handed over: the name owns the value.
+                let live = if self.droppable(&ty) { Some(self.flag(true)) } else { None };
                 self.declare(Local { name, c: slot, ty, live, heap: false, variant: None });
             }
             if naming == Naming::Own {

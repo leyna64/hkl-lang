@@ -458,8 +458,9 @@ int size = switch by find(items, 3) {
 - `some`, `ok` and `error` are only special at the start of a `switch by` arm; elsewhere
   they are ordinary names.
 - What a name in an arm is depends on how the value is switched over:
-  - `switch by x` or `switch by ref x`: the names are views. The value keeps what
-    they name, so a name can be read but neither changed nor taken.
+  - `switch by x` or `switch by ref x`: each name is a `ref` to what it names inside
+    the value. It can be read, passed on and, where the value comes from the caller,
+    returned; it can be neither changed nor taken.
   - `switch by borrow x`: each name is a `borrow` of what it names. Assigning to the
     name, or to a field of it, changes the value itself: `Kind::Closure c => { c.owning = true; }`.
     While the names are in use, `x` cannot be used in any other way.

@@ -1334,7 +1334,11 @@ impl<'a> Checker<'a> {
             let mut names = Vec::new();
             pattern_names(&arm.pattern, &mut names);
             for name in names {
-                let kind = if naming == Naming::Change { Kind::Mut } else { Kind::Value };
+                let kind = match naming {
+                    Naming::View => Kind::Shared,
+                    Naming::Change => Kind::Mut,
+                    Naming::Own => Kind::Value,
+                };
                 let id = self.declare(name, State::Set, kind, views.clone());
                 self.vars[id].view = naming != Naming::Own;
             }

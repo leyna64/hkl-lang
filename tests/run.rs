@@ -1805,8 +1805,8 @@ named
     };
     let decls = "enum E { String Name, None } String make() { return new String(\"x\"); } void take(move String s) { }";
     // Without `borrow`, a name cannot be changed; without `move`, it cannot be taken.
-    fails(&format!("{decls} void f(borrow E e) {{ switch by e {{ E::Name n => {{ n = make(); }} E::None => {{}} }} }}"), "cannot change `n`");
-    fails(&format!("{decls} void f(move E e) {{ switch by e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} }}"), "`n` is only a view");
+    fails(&format!("{decls} void f(borrow E e) {{ switch by e {{ E::Name n => {{ n = make(); }} E::None => {{}} }} }}"), "`n` is a `ref`, so nothing can be changed through it");
+    fails(&format!("{decls} void f(move E e) {{ switch by e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} }}"), "cannot be taken out of a reference");
     fails(&format!("{decls} void f(ref E e) {{ switch by borrow e {{ E::Name n => {{ n = make(); }} E::None => {{}} }} }}"), "borrow");
     // What was handed over is gone afterwards.
     fails(&format!("{decls} void f(move E e) {{ switch by move e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} switch by e {{ default => {{}} }} }}"), "moved");
@@ -1820,4 +1820,64 @@ named
         &format!("{decls} extend E with Drop {{ void drop(borrow self) {{ }} }} void f(move E e) {{ switch by move e {{ E::Name n => {{ take(move n); }} E::None => {{}} }} }}"),
         "has its own `drop`",
     );
+}
+
+#[test]
+fn references_to_switch_arm_names_reach_into_the_value() {
+    let source = r#"enum Kind { String Name, (int, List<String>) Call }
+type Item { Kind kind; }
+type Table { List<String> names; }
+
+ref String first_name(ref Item item, ref String fallback) {
+    switch by item.kind {
+        Kind::Name text => { return text; }
+        Kind::Call (count, args) => {
+            if (ref args).len() > 0 { return args[0]; }
+        }
+    }
+    return fallback;
+}
+
+str name_view(ref Item item) {
+    switch by item.kind {
+        Kind::Name text => { return (ref text).as_str(); }
+        default => {}
+    }
+    return "";
+}
+
+ref List<String> args_of(ref List<Item> items, copy int index, ref List<String> none_given) {
+    switch by items[index].kind {
+        Kind::Call (count, args) => { return args; }
+        default => {}
+    }
+    return none_given;
+}
+
+int main() {
+    mut List<Item> items = new List<Item>();
+    (borrow items).push(new Item(Kind::Name(new String("alpha"))));
+    mut List<String> args = new List<String>();
+    (borrow args).push(new String("x"));
+    (borrow items).push(new Item(Kind::Call(2, move args)));
+    String fallback = new String("none");
+    List<String> empty = new List<String>();
+    println(first_name(ref items[0], ref fallback));
+    println(first_name(ref items[1], ref fallback));
+    println(name_view(ref items[0]));
+    println(ref format "{(ref args_of(ref items, 1, ref empty)).len()} {(ref args_of(ref items, 0, ref empty)).len()}");
+    return 0;
+}
+"#;
+    let Some((text, code)) = run("arm_references", source) else { return };
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "alpha
+x
+alpha
+1 0
+");
+    // A reference into a local value still cannot leave the function.
+    let full = with_std("enum K { String Name, None } ref String f() { K k = K::Name(new String(\"x\")); switch by k { K::Name t => { return t; } K::None => {} } return f(); }");
+    let diags = driver::check(&full).err().expect("expected an error");
+    assert!(diags.iter().any(|d| d.msg.contains("is gone when the function returns")), "{diags:#?}");
 }

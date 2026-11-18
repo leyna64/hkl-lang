@@ -102,7 +102,7 @@ fn only_whole_variables_are_moved() {
     );
     one_error(
         &format!("{decls} enum Holder {{ Res Full, Empty }} void f(ref Holder h) {{ switch by h {{ Holder::Full r => {{ take(move r); }} Holder::Empty => {{ }} }} }}"),
-        "`r` is only a view",
+        "cannot be taken out of a reference",
     );
 }
 
