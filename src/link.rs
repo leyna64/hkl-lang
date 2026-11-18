@@ -234,7 +234,7 @@ impl Linker<'_> {
                 for sup in &mut d.supers {
                     self.ty(sup);
                 }
-                for f in &mut d.methods {
+                for f in d.methods.iter_mut().chain(d.autos.iter_mut()) {
                     self.function(f);
                 }
             }
@@ -485,6 +485,7 @@ impl Linker<'_> {
                 self.expr(cond);
                 self.block(body);
             }
+            ExprKind::FieldLoop { body, .. } => self.block(body),
             ExprKind::Format(parts) => {
                 for part in parts {
                     if let FormatPart::Value(value) = part {

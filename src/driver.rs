@@ -104,6 +104,8 @@ fn check_module(mut module: Module) -> Result<Checked, Vec<Diag>> {
             diags.extend(borrowck::check(&module, &table, &block_modes));
         }
         diags.extend(type_diags);
+        // A message about code that `extend ... auto;` wrote is shown at the `extend`.
+        expand::relocate(&module, &mut diags);
         diags.sort_by_key(|d| d.span.start);
         types = table;
     }
@@ -312,6 +314,7 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
         file_imports: Vec::new(),
         file_names: names,
         builtin_file,
+        written: Vec::new(),
     };
     for file in files {
         module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());

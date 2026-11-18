@@ -463,6 +463,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
             file_imports: Vec::new(),
             file_names: names,
             builtin_file,
+            written: Vec::new(),
         };
         for file in files {
             module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());
@@ -499,6 +500,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
                 }
             }
             diags.extend(type_diags);
+            hklc::expand::relocate(&module, &mut diags);
             // What the code generator cannot compile yet would fail `hklc build`, so it
             // is shown too: as a warning, because the program itself is correct and
             // `hklc check` accepts it.

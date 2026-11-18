@@ -25,7 +25,7 @@ pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
 /// error the parser skips to the end of the statement or declaration and goes on. The
 /// module holds what could be read; it is only complete if there are no errors.
 pub fn parse_all_at(src: &str, base: usize) -> (Module, Vec<Diag>) {
-    let module = |items| Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), builtin_file: None };
+    let module = |items| Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), builtin_file: None, written: Vec::new() };
     let toks = match lex_at(src, base) {
         Ok(toks) => toks,
         Err(diag) => return (module(Vec::new()), vec![diag]),
@@ -422,8 +422,19 @@ impl Parser {
                 }
             }
         }
-        let methods = self.method_list(true)?;
-        Ok(ItemKind::Interface(InterfaceDecl { name, generics, supers, methods }))
+        self.expect(Tok::LBrace)?;
+        let mut methods = Vec::new();
+        let mut autos = Vec::new();
+        while !self.at(Tok::RBrace) {
+            // `auto` in front: how the method is written for a type by `extend ... auto;`.
+            if self.eat_kw(Kw::Auto) {
+                autos.push(self.method(false)?);
+            } else {
+                methods.push(self.method(true)?);
+            }
+        }
+        self.expect(Tok::RBrace)?;
+        Ok(ItemKind::Interface(InterfaceDecl { name, generics, supers, methods, autos }))
     }
 
     fn extend_decl(&mut self) -> PResult<ItemKind> {
@@ -1258,6 +1269,16 @@ impl Parser {
                 self.bump();
                 let cond = Box::new(self.header_expr()?);
                 ExprKind::While { cond, body: self.block()? }
+            }
+            Tok::Kw(Kw::For) if matches!(self.peek_at(1), Tok::Ident(_)) => {
+                // `for field in self { ... }`: the fields of a value, in an `auto` method.
+                self.bump();
+                let var = self.ident("a name for the field")?;
+                self.expect_kw(Kw::In)?;
+                if !self.eat_kw(Kw::SelfValue) {
+                    return self.err("the fields of a value are walked with `for field in self { ... }`; any other loop is written `for (Type name in values) { ... }`");
+                }
+                ExprKind::FieldLoop { var, body: self.block()? }
             }
             Tok::Kw(Kw::For) => {
                 self.bump();

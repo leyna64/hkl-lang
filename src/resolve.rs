@@ -30,6 +30,8 @@ pub fn resolve_modes(module: &Module) -> (Vec<Diag>, HashMap<Span, Mode>) {
         scopes: Vec::new(),
         self_ty: None,
         in_interface: false,
+        in_auto: false,
+        field_vars: Vec::new(),
         in_pattern: false,
         has_self: false,
         outer_locals: Vec::new(),
@@ -94,6 +96,10 @@ struct Resolver<'a> {
     /// Name of the type being extended, if any.
     self_ty: Option<String>,
     in_interface: bool,
+    /// Inside an `auto` method of an interface: `type_name` and `variant_name` are known.
+    in_auto: bool,
+    /// The names of the `for field in self` loops around the current point.
+    field_vars: Vec<&'a str>,
     /// True while resolving a `switch by` pattern, which never repeats generic arguments:
     /// the value being switched over decides them.
     in_pattern: bool,
@@ -329,6 +335,14 @@ impl<'a> Resolver<'a> {
                         self.err(format!("`{}` already has a method named `{}`", d.name, f.name), f.span);
                     }
                     self.function(f);
+                }
+                for f in &d.autos {
+                    if !d.methods.iter().any(|m| m.name == f.name) {
+                        self.err(format!("`{}` has no method `{}` that this could be the `auto` version of", d.name, f.name), f.span);
+                    }
+                    self.in_auto = true;
+                    self.function(f);
+                    self.in_auto = false;
                 }
                 self.in_interface = false;
             }
@@ -719,6 +733,10 @@ impl<'a> Resolver<'a> {
                 segments.len() == 1
                     && (self.is_local(name) || matches!(self.values.get(name), Some(ValueDef::Global)))
             }
+            // `field.value` in an `auto` method is a field of the value; `field.name` is a text.
+            ExprKind::Field { recv, name } if matches!(&recv.kind, ExprKind::Path(s) if s.len() == 1 && self.field_vars.contains(&s[0].name.as_str())) => {
+                name == "value"
+            }
             // `xs[1..3]` makes a new view; it is not a part of the variable.
             ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }) => false,
             ExprKind::Field { recv, .. } | ExprKind::TupleField { recv, .. } | ExprKind::Index { recv, .. } => {
@@ -980,6 +998,16 @@ impl<'a> Resolver<'a> {
                 }
             }
             ExprKind::Closure(closure) => self.closure(closure),
+            ExprKind::FieldLoop { var, body } => {
+                if !self.in_auto {
+                    self.err("`for field in self` walks the fields of a type: it belongs in an `auto` method of an interface", expr.span);
+                } else if !self.field_vars.is_empty() {
+                    self.err("a loop over the fields cannot be inside another one", expr.span);
+                }
+                self.field_vars.push(var.as_str());
+                self.block(body);
+                self.field_vars.pop();
+            }
             ExprKind::Format(parts) => {
                 // The result is a `String`, which the file has to know.
                 if !self.types.contains_key("String") || self.out_of_reach("String").is_some() {
@@ -1105,6 +1133,10 @@ impl<'a> Resolver<'a> {
                 return None;
             }
             if self.is_local(first) {
+                return None;
+            }
+            // What an `auto` method knows about the type it is written for.
+            if self.field_vars.contains(&first) || (self.in_auto && matches!(first, "type_name" | "variant_name")) {
                 return None;
             }
             if let Some(msg) = self.out_of_reach(first) {

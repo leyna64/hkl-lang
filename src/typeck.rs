@@ -1429,7 +1429,7 @@ impl<'a> Checker<'a> {
             ExprKind::Break | ExprKind::Continue => Ty::Never,
             ExprKind::Closure(closure) => self.closure(closure),
             // Turned into the calls that build the text before this stage.
-            ExprKind::Format(_) => Ty::Unknown,
+            ExprKind::Format(_) | ExprKind::FieldLoop { .. } => Ty::Unknown,
         }
     }
 
@@ -2552,7 +2552,13 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let Some(key) = key_of(&recv) else { return Method::Opaque };
+        let Some(key) = key_of(&recv) else {
+            // A pointer, a tuple, a `T?`: these have no methods at all.
+            if !matches!(recv, Ty::Unknown | Ty::Never | Ty::NoneLit | Ty::IntLit | Ty::FloatLit | Ty::Param(_)) {
+                self.err(format!("a `{recv}` has no method named `{name}`"), span);
+            }
+            return Method::Opaque;
+        };
         let own = self.methods.get(&key).and_then(|m| m.iter().find(|f| f.decl.name == name)).cloned();
         if let Some(info) = own {
             if self.method_hidden(info.decl) {
@@ -2580,6 +2586,8 @@ impl<'a> Checker<'a> {
 
         if self.structs.contains_key(key.as_str()) || self.enums.contains_key(key.as_str()) {
             self.err(format!("`{key}` has no method named `{name}`"), span);
+        } else if matches!(recv, Ty::Prim(_)) {
+            self.err(format!("a `{recv}` has no method named `{name}`"), span);
         }
         Method::Opaque
     }

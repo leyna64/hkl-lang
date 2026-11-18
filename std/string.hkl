@@ -140,6 +140,24 @@ extend String {
 // value between braces, so a type that implements `Show` can be used there.
 public interface Show {
     void show(ref self, borrow String out);
+
+    // `extend Type with Show auto;` writes the type like `Player { name: Ann hp: 10 }`,
+    // and an enum like `Shape::Circle { 0: 3 }`.
+    auto void show(ref self, borrow String out) {
+        (borrow out).push_str(type_name);
+        if (ref variant_name).len() > 0 {
+            (borrow out).push_str("::");
+            (borrow out).push_str(variant_name);
+        }
+        (borrow out).push_str(" {");
+        for field in self {
+            (borrow out).push_str(" ");
+            (borrow out).push_str(field.name);
+            (borrow out).push_str(": ");
+            (ref field.value).show(borrow out);
+        }
+        (borrow out).push_str(" }");
+    }
 }
 
 extend int8 with Show {

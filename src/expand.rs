@@ -34,6 +34,7 @@ pub fn expand(module: &mut Module) -> Vec<Diag> {
         }
     }
     let mut expander = Expander { aliases, consts, values: HashMap::new(), working: Vec::new(), diags: Vec::new() };
+    write_autos(module, &mut expander.diags);
     let mut names: Vec<(String, Span)> = expander.consts.values().map(|decl| (decl.name.clone(), decl.span)).collect();
     names.sort_by_key(|(_, span)| span.start);
     for (name, span) in names {
@@ -604,6 +605,7 @@ impl Expander {
                 let parts = std::mem::take(parts);
                 expr.kind = build_text(parts, span);
             }
+            ExprKind::FieldLoop { .. } => self.err("`for field in self` belongs in an `auto` method of an interface", span),
             ExprKind::Closure(closure) => {
                 self.ty(&mut closure.ret);
                 for param in &mut closure.params {
@@ -731,5 +733,336 @@ fn retarget(ty: &mut Type, span: Span) {
             retarget(ret, span);
         }
         TypeKind::Prim(_) | TypeKind::Lifetime(_) => {}
+    }
+}
+
+// ----- `extend Type with Interface auto;` -----
+
+/// What an `auto` method is written for.
+enum Shape<'d> {
+    Fields(&'d TypeDecl),
+    Variants(&'d EnumDecl),
+}
+
+/// Writes the methods of every `extend Type with Interface auto;` whose interface says
+/// how: the `auto` methods of the interface, with their loops over the fields replaced
+/// by one copy of the body for every field of the type.
+fn write_autos(module: &mut Module, diags: &mut Vec<Diag>) {
+    let mut interfaces: HashMap<String, InterfaceDecl> = HashMap::new();
+    let mut types: HashMap<String, TypeDecl> = HashMap::new();
+    let mut enums: HashMap<String, EnumDecl> = HashMap::new();
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Interface(decl) if !decl.autos.is_empty() => {
+                interfaces.insert(decl.name.clone(), decl.clone());
+            }
+            ItemKind::Type(decl) => {
+                types.insert(decl.name.clone(), decl.clone());
+            }
+            ItemKind::Enum(decl) => {
+                enums.insert(decl.name.clone(), decl.clone());
+            }
+            _ => {}
+        }
+    }
+    if interfaces.is_empty() {
+        return;
+    }
+    let mut pieces: Vec<Written> = Vec::new();
+    for item in &mut module.items {
+        let span = item.span;
+        let ItemKind::Extend(ext) = &mut item.kind else { continue };
+        if !matches!(ext.body, ExtendBody::Auto) {
+            continue;
+        }
+        let Some(Type { kind: TypeKind::Path(wanted), .. }) = &ext.interface else { continue };
+        let Some(interface) = interfaces.get(&wanted.segments[0]) else { continue };
+        let TypeKind::Path(target) = &ext.target.kind else {
+            diags.push(Diag::new(format!("`{}` can only be written out for a `type` or an `enum`", interface.name), span));
+            continue;
+        };
+        let name = &target.segments[0];
+        let shape = match (types.get(name), enums.get(name)) {
+            (Some(decl), _) => Shape::Fields(decl),
+            (_, Some(decl)) => Shape::Variants(decl),
+            _ => {
+                diags.push(Diag::new(format!("`{}` can only be written out for a `type` or an `enum`", interface.name), span));
+                continue;
+            }
+        };
+        let mut methods = Vec::new();
+        for method in &interface.methods {
+            match interface.autos.iter().find(|auto| auto.name == method.name) {
+                Some(auto) => {
+                    let mut written = auto.clone();
+                    // The method counts as written where the `extend` is: it may use
+                    // the fields of the type like any other method of it.
+                    written.span = span;
+                    if let Some(body) = &mut written.body {
+                        instantiate(body, &shape, &shown_name(name), span, &mut pieces, diags);
+                    }
+                    methods.push(written);
+                }
+                // A method with a body in the interface is used as it is.
+                None if method.body.is_some() => {}
+                None => diags.push(Diag::new(
+                    format!("`{}` does not say how `{}` is written for a type: it has no `auto` version of it", interface.name, method.name),
+                    span,
+                )),
+            }
+        }
+        ext.body = ExtendBody::Methods(methods);
+    }
+    module.written = pieces;
+}
+
+/// The name of a type as it is written in the program.
+fn shown_name(name: &str) -> String {
+    match name.rfind("__m") {
+        Some(at) if name[at + 3..].chars().all(|c| c.is_ascii_digit()) && at + 3 < name.len() => name[..at].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+fn text(value: &str, span: Span) -> ExprKind {
+    let _ = span;
+    ExprKind::Str(value.to_string())
+}
+
+fn itself(span: Span) -> Expr {
+    Expr { kind: ExprKind::SelfValue, span }
+}
+
+/// Turns the body of an `auto` method into the body for one type.
+fn instantiate(body: &mut Block, shape: &Shape, type_name: &str, at: Span, written: &mut Vec<Written>, diags: &mut Vec<Diag>) {
+    // Every loop over the fields becomes its body, once per field.
+    in_block(body, &mut |expr| {
+        let ExprKind::FieldLoop { var, body: inner } = &expr.kind else { return false };
+        let span = expr.span;
+        let copy_for = |place: Expr, label: String, what: String, written: &mut Vec<Written>, diags: &mut Vec<Diag>| {
+            let mut copy = inner.clone();
+            in_block(&mut copy, &mut |part| {
+                let ExprKind::Field { recv, name } = &part.kind else { return false };
+                if !matches!(&recv.kind, ExprKind::Path(s) if s.len() == 1 && s[0].name == *var) {
+                    return false;
+                }
+                match name.as_str() {
+                    "name" => part.kind = ExprKind::Str(label.clone()),
+                    "value" => part.kind = place.kind.clone(),
+                    other => diags.push(Diag::new(format!("a field has a `name` and a `value`, but no `{other}`"), part.span)),
+                }
+                true
+            });
+            written.push(Written { span: at, what });
+            respan_block(&mut copy, written.len() as u32);
+            Stmt::Expr(Expr { kind: ExprKind::Block(copy), span })
+        };
+        expr.kind = match shape {
+            Shape::Fields(decl) => {
+                let stmts = decl
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let place = Expr { kind: ExprKind::Field { recv: Box::new(itself(span)), name: field.name.clone() }, span };
+                        copy_for(place, field.name.clone(), format!("the field `{}` of `{type_name}`", field.name), written, diags)
+                    })
+                    .collect();
+                ExprKind::Block(Block { stmts, span })
+            }
+            // For an enum: what the variant the value is in carries.
+            Shape::Variants(decl) => {
+                let arms = decl
+                    .variants
+                    .iter()
+                    .map(|variant| {
+                        let names: Vec<String> = (0..variant.payload.len()).map(|k| format!("field__{k}")).collect();
+                        let parts = names.iter().map(|name| Pattern { kind: PatternKind::Binding(name.clone()), span }).collect();
+                        let stmts = names
+                            .iter()
+                            .enumerate()
+                            .map(|(k, name)| {
+                                let place = Expr { kind: ExprKind::Path(vec![PathSegment { name: name.clone(), generics: Vec::new() }]), span };
+                                copy_for(place, k.to_string(), format!("what `{type_name}::{}` carries", variant.name), written, diags)
+                            })
+                            .collect();
+                        let path = TypePath { segments: vec![decl.name.clone(), variant.name.clone()], generics: Vec::new() };
+                        Arm {
+                            pattern: Pattern { kind: PatternKind::Variant { path, parts }, span },
+                            body: Expr { kind: ExprKind::Block(Block { stmts, span }), span },
+                            span,
+                        }
+                    })
+                    .collect();
+                ExprKind::Switch { subject: Box::new(itself(span)), arms }
+            }
+        };
+        true
+    });
+    // The names the method knows the type by.
+    in_block(body, &mut |expr| {
+        let ExprKind::Path(segments) = &expr.kind else { return false };
+        if segments.len() != 1 {
+            return false;
+        }
+        let span = expr.span;
+        match segments[0].name.as_str() {
+            "type_name" => expr.kind = text(type_name, span),
+            "variant_name" => {
+                expr.kind = match shape {
+                    Shape::Fields(_) => text("", span),
+                    Shape::Variants(decl) => {
+                        let arms = decl
+                            .variants
+                            .iter()
+                            .map(|variant| {
+                                let path = TypePath { segments: vec![decl.name.clone(), variant.name.clone()], generics: Vec::new() };
+                                Arm {
+                                    pattern: Pattern { kind: PatternKind::Variant { path, parts: Vec::new() }, span },
+                                    body: Expr { kind: text(&variant.name, span), span },
+                                    span,
+                                }
+                            })
+                            .collect();
+                        ExprKind::Switch { subject: Box::new(itself(span)), arms }
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    });
+    written.push(Written { span: at, what: format!("`{type_name}`") });
+    respan_block(body, written.len() as u32);
+}
+
+/// Messages about code that `extend ... auto;` wrote point into the `auto` method of
+/// the interface, which the reader of the message did not write. They are moved to the
+/// `extend`, and say which part of the type they are about.
+pub fn relocate(module: &Module, diags: &mut [Diag]) {
+    for diag in diags {
+        let copy = (diag.span.end.saturating_sub(diag.span.start) >> 20) as usize;
+        if let Some(piece) = copy.checked_sub(1).and_then(|index| module.written.get(index)) {
+            diag.msg = format!("{}, in what `auto` writes for {}", diag.msg, piece.what);
+            diag.span = piece.span;
+        }
+    }
+}
+
+/// The stages after this one tell expressions apart by where they are. A copy of a
+/// method body would be in the same place as every other copy, so each one is moved:
+/// its expressions keep where they start, which is what messages show, and end
+/// somewhere no real expression ends.
+fn respan_block(block: &mut Block, copy: u32) {
+    const MARK: u32 = 1 << 20;
+    in_block(block, &mut |expr| {
+        if expr.span.end.saturating_sub(expr.span.start) < MARK {
+            expr.span.end = expr.span.end.saturating_add(copy.saturating_mul(MARK));
+        }
+        false
+    });
+}
+
+/// Calls `f` for every expression in a block, outer ones first. Where `f` says it
+/// replaced the expression, what is inside it is not visited.
+fn in_block(block: &mut Block, f: &mut dyn FnMut(&mut Expr) -> bool) {
+    for stmt in &mut block.stmts {
+        match stmt {
+            Stmt::Let(decl) => {
+                if let Some(init) = &mut decl.init {
+                    in_expr(init, f);
+                }
+            }
+            Stmt::Expr(expr) => in_expr(expr, f),
+        }
+    }
+}
+
+fn in_pattern(pattern: &mut Pattern, f: &mut dyn FnMut(&mut Expr) -> bool) {
+    match &mut pattern.kind {
+        PatternKind::Variant { parts, .. } => parts.iter_mut().for_each(|part| in_pattern(part, f)),
+        PatternKind::Outcome { inner: Some(inner), .. } => in_pattern(inner, f),
+        PatternKind::Literal(literal) => in_expr(literal, f),
+        _ => {}
+    }
+}
+
+fn in_expr(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
+    if f(expr) {
+        return;
+    }
+    match &mut expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::SelfValue
+        | ExprKind::Path(_)
+        | ExprKind::Break
+        | ExprKind::Continue
+        | ExprKind::Return(None) => {}
+        ExprKind::New { args: items, .. } | ExprKind::Tuple(items) | ExprKind::Array(items) => items.iter_mut().for_each(|item| in_expr(item, f)),
+        ExprKind::Init { fields, .. } => fields.iter_mut().for_each(|field| in_expr(&mut field.value, f)),
+        ExprKind::Call { callee, args } => {
+            in_expr(callee, f);
+            args.iter_mut().for_each(|arg| in_expr(arg, f));
+        }
+        ExprKind::MethodCall { recv, args, .. } => {
+            in_expr(recv, f);
+            args.iter_mut().for_each(|arg| in_expr(arg, f));
+        }
+        ExprKind::Field { recv: inner, .. }
+        | ExprKind::TupleField { recv: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Mode { expr: inner, .. }
+        | ExprKind::Heap(inner)
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Return(Some(inner)) => in_expr(inner, f),
+        ExprKind::Index { recv: a, index: b }
+        | ExprKind::Binary { lhs: a, rhs: b, .. }
+        | ExprKind::Assign { target: a, value: b, .. }
+        | ExprKind::Repeat { value: a, count: b }
+        | ExprKind::Range { lo: a, hi: b } => {
+            in_expr(a, f);
+            in_expr(b, f);
+        }
+        ExprKind::Block(block) | ExprKind::Unsafe(block) | ExprKind::ModeBlock { body: block, .. } | ExprKind::FieldLoop { body: block, .. } => {
+            in_block(block, f)
+        }
+        ExprKind::If { cond, then, els } => {
+            in_expr(cond, f);
+            in_block(then, f);
+            if let Some(els) = els {
+                in_expr(els, f);
+            }
+        }
+        ExprKind::While { cond, body } => {
+            in_expr(cond, f);
+            in_block(body, f);
+        }
+        ExprKind::For { iter, body, .. } => {
+            in_expr(iter, f);
+            in_block(body, f);
+        }
+        ExprKind::Switch { subject, arms } => {
+            in_expr(subject, f);
+            for arm in arms {
+                in_pattern(&mut arm.pattern, f);
+                in_expr(&mut arm.body, f);
+            }
+        }
+        ExprKind::Closure(closure) => {
+            closure.captures.iter_mut().for_each(|capture| in_expr(capture, f));
+            in_block(&mut closure.body, f);
+        }
+        ExprKind::Format(parts) => {
+            for part in parts {
+                if let FormatPart::Value(value) = part {
+                    in_expr(value, f);
+                }
+            }
+        }
     }
 }

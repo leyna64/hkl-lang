@@ -14,6 +14,17 @@ pub struct Module {
     pub file_names: Vec<String>,
     /// The file that holds the built-in declarations, which every file sees.
     pub builtin_file: Option<usize>,
+    /// The pieces of code that `extend ... auto;` wrote, in the order they were made.
+    pub written: Vec<Written>,
+}
+
+/// A piece of code written by `extend Type with Interface auto;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    /// Where the `extend` is: messages about the piece are shown there.
+    pub span: Span,
+    /// What the piece is for, as a message says it: "the field `hp` of `Player`".
+    pub what: String,
 }
 
 /// One import of a file: the file it reads, and the names it takes from it.
@@ -121,6 +132,9 @@ pub struct InterfaceDecl {
     /// Interfaces this one requires: `interface Ordered: Equal { ... }`.
     pub supers: Vec<Type>,
     pub methods: Vec<FnDecl>,
+    /// `auto` versions of methods: how `extend T with I auto;` writes them for a type.
+    /// Their bodies may walk the fields of the type with `for field in self`.
+    pub autos: Vec<FnDecl>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -320,6 +334,10 @@ pub enum ExprKind {
     Continue,
     /// `function int(copy int x) with (copy n, borrow total) { ... }`
     Closure(Box<Closure>),
+    /// `for field in self { ... }` in an `auto` method: the body, once for every
+    /// field of the type the method is written for. It is replaced by those copies
+    /// before the type checker runs.
+    FieldLoop { var: String, body: Block },
     /// `format "sum: {a + b}"`: a new `String` made of the text and the values. It is
     /// turned into the calls that build it before the type checker runs.
     Format(Vec<FormatPart>),

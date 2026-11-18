@@ -925,7 +925,7 @@ impl<'a> Checker<'a> {
                 }
                 loans
             }
-            ExprKind::Format(_) => Vec::new(),
+            ExprKind::Format(_) | ExprKind::FieldLoop { .. } => Vec::new(),
             ExprKind::Repeat { value, .. } => self.call(false, &[value.as_ref()], expr),
             ExprKind::Closure(closure) => {
                 let captures: Vec<&Expr> = closure.captures.iter().collect();

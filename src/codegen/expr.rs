@@ -300,8 +300,8 @@ impl<'a> Gen<'a> {
                 never()
             }
             ExprKind::Closure(closure) => self.closure(closure, expr, None),
-            ExprKind::Format(_) => {
-                self.unsupported("this `format`", span);
+            ExprKind::Format(_) | ExprKind::FieldLoop { .. } => {
+                self.unsupported("this", span);
                 nothing()
             }
             ExprKind::Break | ExprKind::Continue => {

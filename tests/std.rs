@@ -589,3 +589,97 @@ fn loops_over_next_are_checked() {
         "or something with a `next` method, found `Odd`",
     );
 }
+
+#[test]
+fn auto_writes_methods_from_the_fields() {
+    let source = "import std::io; import std::string; import std::list;
+        type Vec2 { int x; int y; }
+        extend Vec2 with Show auto;
+        type Player { String name; int hp; Vec2 at; bool alive; }
+        extend Player with Show auto;
+        enum Shape { int Circle, (int, int) Rect, Empty }
+        extend Shape with Show auto;
+        type Pair<A, B> { A first; B second; }
+        extend<A: Show, B: Show> Pair<A, B> with Show auto;
+        type Nothing { }
+        extend Nothing with Show auto;
+
+        interface Weight {
+            int weight(ref self);
+            int doubled(ref self) { return (ref self).weight() * 2; }
+            auto int weight(ref self) {
+                mut int total = 0;
+                for part in self { total += (ref part.value).weight(); }
+                return total;
+            }
+        }
+        extend int with Weight { int weight(ref self) { return 1; } }
+        extend bool with Weight { int weight(ref self) { return 1; } }
+        extend String with Weight { int weight(ref self) { return (ref self).len(); } }
+        extend Vec2 with Weight auto;
+        extend Player with Weight auto;
+        extend Shape with Weight auto;
+
+        // The names of the fields, as texts.
+        interface Described {
+            void names(ref self, borrow List<str> out);
+            auto void names(ref self, borrow List<str> out) {
+                (borrow out).push(type_name);
+                for field in self { (borrow out).push(field.name); }
+            }
+        }
+        extend Player with Described auto;
+
+        int main() {
+            Player p = new Player(new String(\"Ann\"), 10, new Vec2(3, 4), true);
+            println(ref format \"{p}\");
+            println(ref format \"{Shape::Circle(3)} {Shape::Rect(2, 5)} {Shape::Empty}\");
+            println(ref format \"{new Pair<int, bool>(1, false)} {new Nothing()}\");
+            println(ref format \"{(ref p).weight()} {(ref p).doubled()} {(ref Shape::Rect(2, 5)).weight()} {(ref Shape::Empty).weight()}\");
+            mut List<str> names = new List<str>();
+            (ref p).names(borrow names);
+            for (str name in ref names) { print(ref name); print(\" \"); }
+            println(\"\");
+            return 0;
+        }";
+    let Some((text, code)) = run_with("auto_fields", source, &[]) else { return };
+    assert_eq!(code, 0);
+    assert_eq!(
+        text,
+        "Player { name: Ann hp: 10 at: Vec2 { x: 3 y: 4 } alive: true }\nShape::Circle { 0: 3 } Shape::Rect { 0: 2 1: 5 } Shape::Empty { }\nPair { first: 1 second: false } Nothing { }\n7 14 2 0\nPlayer name hp at alive \n"
+    );
+}
+
+#[test]
+fn auto_methods_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let (map, result) = driver::check_text("main.hkl", source);
+        let rendered: Vec<String> = result.err().expect("expected an error").iter().map(|d| map.render(d)).collect();
+        assert!(rendered.iter().any(|r| r.contains(text)), "expected {text:?} in {rendered:#?}");
+    };
+    let weight = "interface Weight { int weight(ref self); auto int weight(ref self) { mut int total = 0; for part in self { total += (ref part.value).weight(); } return total; } } extend int with Weight { int weight(ref self) { return 1; } }";
+    // A field that cannot do what the method asks of it is named where `auto` is written.
+    fails(
+        &format!("{weight}\ntype Tag {{ bool on; }}\nextend Tag with Weight auto;\nint main() {{ return 0; }}"),
+        "main.hkl:3:1",
+    );
+    fails(&format!("{weight} type Tag {{ bool on; }} extend Tag with Weight auto; int main() {{ return 0; }}"), "`weight`");
+    // The loop belongs to `auto` methods.
+    fails("type T { int a; } extend T { int f(ref self) { for field in self { } return 0; } } int main() { return 0; }", "it belongs in an `auto` method of an interface");
+    fails(
+        "interface I { int f(ref self); auto int f(ref self) { for a in self { for b in self { } } return 0; } } int main() { return 0; }",
+        "a loop over the fields cannot be inside another one",
+    );
+    fails(
+        "interface I { int f(ref self); auto int f(ref self) { for a in self { int n = a.size; } return 0; } } type T { int x; } extend T with I auto; int main() { return 0; }",
+        "a field has a `name` and a `value`, but no `size`",
+    );
+    fails("interface I { int f(ref self); auto int g(ref self) { return 0; } } int main() { return 0; }", "`I` has no method `g` that this could be the `auto` version of");
+    fails(
+        "interface I { int f(ref self); int g(ref self); auto int f(ref self) { return 0; } } type T { int x; } extend T with I auto; int main() { return 0; }",
+        "it has no `auto` version of it",
+    );
+    fails("interface I { int f(ref self); auto int f(ref self) { return 0; } } extend int with I auto; int main() { return 0; }", "can only be written out for a `type` or an `enum`");
+    fails("interface I { int f(ref self); auto int f(ref self); } int main() { return 0; }", "a function needs a body here");
+    fails("int main() { for field in other { } return 0; }", "the fields of a value are walked with `for field in self { ... }`");
+}

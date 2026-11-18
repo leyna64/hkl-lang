@@ -489,6 +489,45 @@ extend Vec2 {
 - `auto` works with every built-in interface. User interfaces can support it too, by
   defining how their automatic implementation is generated (syntax still to be designed).
 
+## `auto` for your own interfaces
+
+```
+interface Weight {
+    int weight(ref self);
+
+    auto int weight(ref self) {
+        mut int total = 0;
+        for field in self {
+            total += (ref field.value).weight();
+        }
+        return total;
+    }
+}
+
+type Player { String name; int hp; }
+extend Player with Weight auto;
+```
+
+- `auto` in front of a method in an interface says how `extend Type with Interface
+  auto;` writes that method for a type. It is the `auto` version of the method with
+  the same name, and has the same parameters and result.
+- `for field in self { ... }` stands for its body once for every field of the type, in
+  the order they are declared. Inside, `field.value` is that field of `self` (a place,
+  so it takes a mode like any other) and `field.name` is its name as a `str`. The name
+  before `in` is yours to choose.
+- `type_name` is the name of the type as a `str`. For an enum, the loop runs over what
+  the variant the value is in carries (`field.name` is "0", "1", ...), and
+  `variant_name` is the name of that variant; for a `type` it is empty.
+- The written method is checked like one you wrote yourself. If a field cannot do what
+  the body asks of it, the message is shown at the `extend ... auto;` line and names
+  the field: "a `ptr<int>` has no method named `show`, in what `auto` writes for the
+  field `raw` of `Handle`".
+- A method of the interface that has a body is used as it is. One without a body and
+  without an `auto` version means the interface cannot be implemented with `auto`.
+- `Show` from `std::string` has an `auto` version: `extend Player with Show auto;`
+  makes `format "{player}"` give `Player { name: Ann hp: 10 }`, and an enum
+  `Shape::Circle { 0: 3 }`.
+
 ## Values of an interface
 
 ```
@@ -939,7 +978,5 @@ The built-in declarations and the standard library are described under "Modules 
 ## Open questions
 
 - Exact contents of the built-in `Error` enum: to be extended while writing the standard library.
-- Syntax for defining the `auto` implementation of a user interface whose methods need
-  something from the type. For now `auto` works when every method has a body.
 - Standard library scope needed for self-hosting.
 - Package versions and downloading packages: deferred.
