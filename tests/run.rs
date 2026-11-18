@@ -826,3 +826,50 @@ fn a_part_of_a_temporary_with_its_own_destructor_stays() {
     let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
     assert!(diags.iter().any(|d| d.msg.contains("has its own `drop`")), "{diags:#?}");
 }
+
+#[test]
+fn module_level_variables() {
+    let source = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        int limit = 10 * 2 + 1;
+        str greeting = \"hello\";
+        mut int counter = 0;
+        int doubled = limit * 2;
+        String name = new String(\"global\");
+        Res first = new Res(1);
+        Res second = make(2);
+        Res make(copy int id) {{ return new Res(copy id); }}
+        void bump() {{ counter += 1; }}
+        int main() {{
+            show(copy limit); show(copy doubled); println(ref greeting); println((ref name).as_str());
+            bump(); bump(); show(copy counter);
+            show(first.id + second.id);
+            return 0;
+        }}"
+    );
+    let Some((text, code)) = run("globals", &source) else { return };
+    assert_eq!(code, 0);
+    // Released when the program ends, the one declared last first.
+    assert_eq!(text, "21\n42\nhello\nglobal\n2\n3\n-2\n-1\n");
+
+    let full = driver::with_prelude(&format!("{SHOW} type Res {{ int id; }} extend Res with Drop {{ void drop(borrow self) {{ }} }} Res kept = new Res(1); void take(move Res r) {{ }} int main() {{ take(move kept); return 0; }}"));
+    let diags = driver::check(&full).err().expect("expected an error");
+    assert!(diags.iter().any(|d| d.msg.contains("the module-level variable `kept` cannot be moved")), "{diags:#?}");
+}
+
+#[test]
+fn main_names_the_error_it_failed_with() {
+    let Some((_, code)) = run("main_named_error", "int! main() { return Error::PermissionDenied; }") else { return };
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn negating_the_smallest_number_stops_the_program() {
+    let Some((text, code)) = run("neg_overflow", "int main() { int8 low = -128; println(\"start\"); int8 high = -low; println(\"end\"); return 0; }") else { return };
+    assert_eq!(text, "start\n");
+    assert_eq!(code, 101);
+    let Some(text) = output("neg_ok", "", "int a = 5; print_int(-a); int8 b = -127; print_int((-b) as int);") else { return };
+    assert_eq!(text, "-5127");
+}

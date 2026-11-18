@@ -39,6 +39,7 @@ pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mo
         diags: Vec::new(),
         forward: String::new(),
         decls: String::new(),
+        globals_c: String::new(),
         protos: String::new(),
         glue: String::new(),
         code: String::new(),
@@ -64,8 +65,8 @@ pub fn generate(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mo
         return Err(g.diags);
     }
     Ok(format!(
-        "{PREAMBLE}\n{}\n{}\n{}\n{}\n{}",
-        g.forward, g.decls, g.protos, g.glue, g.code
+        "{PREAMBLE}\n{}\n{}\n{}\n{}\n{}\n{}",
+        g.forward, g.decls, g.globals_c, g.protos, g.glue, g.code
     ))
 }
 
@@ -78,7 +79,7 @@ typedef struct { const uint8_t* ptr; int64_t len; } hkl_str;
 bool hkl_str_eq(hkl_str a, hkl_str b);
 void* hkl_alloc(int64_t size);
 void hkl_dealloc(void* p);
-void hkl_main_failed(void);
+void hkl_main_failed(int64_t error);
 void hkl_set_args(int argc, char** argv);
 int64_t hkl_index(int64_t i, int64_t len);
 void hkl_range(int64_t lo, int64_t hi, int64_t len);
@@ -180,6 +181,8 @@ struct Gen<'a> {
     // Sections of the output file, in order.
     forward: String,
     decls: String,
+    /// The C variables behind the module-level variables.
+    globals_c: String,
     protos: String,
     glue: String,
     code: String,
@@ -906,21 +909,46 @@ impl<'a> Gen<'a> {
                 ItemKind::Global(v) => {
                     let ty = self.lower(&v.ty, None, &none);
                     let c = self.ctype(&ty, v.span);
-                    let literal = v.init.as_ref().and_then(|init| match &init.kind {
-                        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Char(_) => {
-                            Some(self.literal(init).code)
-                        }
-                        _ => None,
-                    });
-                    match literal {
-                        Some(code) => self.decls.push_str(&format!("static {c} hkl_g_{} = {code};\n", v.name)),
-                        None => self.unsupported("a module-level variable whose value is not a plain literal", v.span),
-                    }
+                    self.globals_c.push_str(&format!("static {c} hkl_g_{};\n", v.name));
                 }
                 _ => {}
             }
         }
         // Generate in the order the instances were asked for.
+        while !self.pending.is_empty() {
+            let instance = self.pending.remove(0);
+            self.function(&instance);
+        }
+
+        // Module-level variables get their values when the program starts, in the order
+        // they are declared, and are released when it ends, last one first.
+        self.self_ty = None;
+        self.subst = HashMap::new();
+        self.ret = void();
+        self.scopes = vec![Vec::new()];
+        self.loops.clear();
+        self.out.clear();
+        self.indent = 1;
+        let mut release = String::new();
+        for item in &module.items {
+            let ItemKind::Global(v) = &item.kind else { continue };
+            let ty = self.lower(&v.ty, None, &none);
+            if let Some(init) = &v.init {
+                let mark = self.scopes[0].len();
+                let value = self.expr(init, true);
+                let code = self.coerce(value, &ty, init.span);
+                self.line(format!("hkl_g_{} = {code};", v.name));
+                self.end_statement(mark);
+            }
+            if self.droppable(&ty) {
+                let f = self.drop_fn(&ty, v.span);
+                release = format!("    {f}(&hkl_g_{});\n{release}", v.name);
+            }
+        }
+        let start = std::mem::take(&mut self.out);
+        self.protos.push_str("static void hkl_start(void);\nstatic void hkl_end(void);\n");
+        self.code.push_str(&format!("static void hkl_start(void) {{\n{start}}}\n\nstatic void hkl_end(void) {{\n{release}}}\n\n"));
+        // What the starting values use may itself be new.
         while !self.pending.is_empty() {
             let instance = self.pending.remove(0);
             self.function(&instance);
@@ -933,19 +961,23 @@ impl<'a> Gen<'a> {
                     self.unsupported("a `main` function with parameters", main.span);
                     String::new()
                 }
-                Ty::Errorable(value, _) => {
+                Ty::Errorable(value, error) => {
                     let c = self.ctype(&ret, main.span);
                     let code = if is_void(value) { "0" } else { "(int)r.value" };
-                    format!("    {c} r = hkl_f_main();\n    if (!r.ok) {{ hkl_main_failed(); return 1; }}\n    return {code};\n")
+                    // For the built-in `Error`, the message names which one it was.
+                    let which = if **error == Ty::Named("Error".into(), Vec::new()) { "r.error.tag" } else { "-1" };
+                    format!(
+                        "    {c} r = hkl_f_main();\n    hkl_end();\n    if (!r.ok) {{ hkl_main_failed({which}); return 1; }}\n    return {code};\n"
+                    )
                 }
-                other if is_void(other) => "    hkl_f_main();\n    return 0;\n".to_string(),
-                Ty::Prim(_) => "    return (int)hkl_f_main();\n".to_string(),
+                other if is_void(other) => "    hkl_f_main();\n    hkl_end();\n    return 0;\n".to_string(),
+                Ty::Prim(_) => "    int code = (int)hkl_f_main();\n    hkl_end();\n    return code;\n".to_string(),
                 other => {
                     self.unsupported(&format!("a `main` function that returns `{other}`"), main.span);
                     String::new()
                 }
             };
-            self.code.push_str(&format!("int main(int argc, char** argv) {{\n    hkl_set_args(argc, argv);\n{call}}}\n"));
+            self.code.push_str(&format!("int main(int argc, char** argv) {{\n    hkl_set_args(argc, argv);\n    hkl_start();\n{call}}}\n"));
         }
     }
 
@@ -1704,7 +1736,11 @@ impl<'a> Gen<'a> {
                 let value = self.value(inner);
                 let ty = self.ty_of(expr);
                 match op {
-                    UnOp::Neg => Val { code: format!("(-{})", value.code), ty, lvalue: false },
+                    // The smallest number of a type has no positive counterpart.
+                    UnOp::Neg => match self.checked_op(BinOp::Sub, &ty) {
+                        Some(checked) => Val { code: format!("{checked}(0, {})", value.code), ty, lvalue: false },
+                        None => Val { code: format!("(-{})", value.code), ty, lvalue: false },
+                    },
                     UnOp::Not => Val { code: format!("(!{})", value.code), ty, lvalue: false },
                     UnOp::BitNot => Val { code: format!("(~{})", value.code), ty, lvalue: false },
                     UnOp::Deref => Val { code: format!("(*{})", value.code), ty, lvalue: true },

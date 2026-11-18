@@ -41,6 +41,7 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
         diverged: false,
         returns_view: false,
         returns_ref: false,
+        globals: HashSet::new(),
     };
     for item in &module.items {
         match &item.kind {
@@ -49,6 +50,9 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
             }
             ItemKind::Enum(d) => {
                 c.enums.insert(&d.name, d);
+            }
+            ItemKind::Global(v) => {
+                c.globals.insert(v.name.clone());
             }
             _ => {}
         }
@@ -155,6 +159,8 @@ struct Checker<'a> {
     /// The function is declared `ref T f(...)` or `borrow T f(...)`: what it returns is a
     /// reference to the returned place, not the value in it.
     returns_ref: bool,
+    /// The module-level variables. They live for the whole program.
+    globals: HashSet<String>,
 }
 
 fn peel(expr: &Expr) -> &Expr {
@@ -636,6 +642,14 @@ impl<'a> Checker<'a> {
     fn moded(&mut self, mode: Mode, place: &Expr, span: Span) -> Vec<Loan> {
         self.place_parts(place);
         let Some(id) = self.root(place) else {
+            // A module-level variable is there for the whole program and for every
+            // function: nothing may take its value away.
+            if let Some(name) = root_name(place).filter(|name| self.globals.contains(*name)) {
+                if mode == Mode::Move && !self.info.copy_moves.contains(&span) {
+                    self.err(format!("the module-level variable `{name}` cannot be moved: use `deep` or `ref`"), span);
+                }
+                return Vec::new();
+            }
             // Something behind a raw pointer is not tracked.
             if root_name(place).is_some() || self.through_ptr(place) {
                 return Vec::new();

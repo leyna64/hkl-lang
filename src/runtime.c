@@ -280,7 +280,14 @@ uint64_t hkl_hash_int(int64_t value) {
     return x;
 }
 
-void hkl_main_failed(void) {
+/* `error` is the variant of the prelude's `Error` enum, in the order it declares them,
+   or -1 for another error type. */
+void hkl_main_failed(int64_t error) {
+    static const char* names[] = { "OutOfMemory", "NotFound", "PermissionDenied", "InvalidArgument", "Io" };
     fflush(stdout);
-    fputs("hkl: main returned an error\n", stderr);
+    if (error >= 0 && error < 5) {
+        fprintf(stderr, "hkl: main returned the error %s\n", names[error]);
+    } else {
+        fputs("hkl: main returned an error\n", stderr);
+    }
 }
