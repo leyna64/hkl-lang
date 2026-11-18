@@ -19,8 +19,20 @@ use crate::token::Span;
 /// One file of the program.
 pub struct LinkFile {
     pub items: Vec<Item>,
-    /// The modules this file imports: the path as written, and the index of the file.
-    pub imports: Vec<(Vec<String>, usize)>,
+    pub imports: Vec<LinkImport>,
+}
+
+/// One `import` of a file.
+#[derive(Clone)]
+pub struct LinkImport {
+    /// How the module is named in front of its names: the path as written, or the name
+    /// given with `as`.
+    pub qualifier: Vec<String>,
+    /// The index of the imported file.
+    pub target: usize,
+    /// The names taken from the module, if only some are.
+    pub names: Option<Vec<String>>,
+    pub span: Span,
 }
 
 /// What a name means in one file.
@@ -43,9 +55,14 @@ pub fn link(files: &mut [LinkFile], prelude: Option<usize>) -> Vec<Diag> {
 
     let mut diags = Vec::new();
     for index in 0..files.len() {
-        // The files whose public names this file can see without qualifying them.
-        let mut visible: Vec<usize> = files[index].imports.iter().map(|(_, target)| *target).collect();
-        visible.extend(prelude.filter(|p| *p != index));
+        // An import that lists names must list names the module really has.
+        for import in &files[index].imports {
+            for name in import.names.iter().flatten() {
+                if declared[import.target].get(name) != Some(&true) {
+                    diags.push(Diag::new(format!("the imported module has no public `{name}`"), import.span));
+                }
+            }
+        }
 
         let mut scope: HashMap<String, Meaning> = HashMap::new();
         for name in &shared {
@@ -53,7 +70,16 @@ pub fn link(files: &mut [LinkFile], prelude: Option<usize>) -> Vec<Diag> {
                 scope.insert(name.clone(), Meaning::One(internal(name, index, prelude)));
                 continue;
             }
-            let mut sources: Vec<usize> = visible.iter().copied().filter(|v| declared[*v].get(name) == Some(&true)).collect();
+            // The files whose public `name` this file sees without qualifying it.
+            let mut sources: Vec<usize> = files[index]
+                .imports
+                .iter()
+                .filter(|import| import.names.as_ref().is_none_or(|names| names.contains(name)))
+                .map(|import| import.target)
+                .chain(prelude.filter(|p| *p != index))
+                .filter(|v| declared[*v].get(name) == Some(&true))
+                .collect();
+            sources.sort();
             sources.dedup();
             match sources.as_slice() {
                 [] => {}
@@ -119,7 +145,7 @@ fn is_lower(name: &str) -> bool {
 struct Linker<'a> {
     index: usize,
     scope: HashMap<String, Meaning>,
-    imports: Vec<(Vec<String>, usize)>,
+    imports: Vec<LinkImport>,
     declared: &'a [HashMap<String, bool>],
     shared: &'a HashSet<String>,
     prelude: Option<usize>,
@@ -150,17 +176,23 @@ impl Linker<'_> {
     }
 
     /// The imported module that a qualifier such as `shapes` or `geometry::shapes` names.
-    fn module(&self, qualifier: &[String]) -> Option<usize> {
-        self.imports.iter().find(|(path, _)| path.ends_with(qualifier)).map(|(_, target)| *target)
+    fn module(&self, qualifier: &[String]) -> Option<LinkImport> {
+        self.imports.iter().find(|import| import.qualifier.ends_with(qualifier)).cloned()
     }
 
     /// `module::name`: the internal name of `name` in that module. Returns `None`, with
     /// the path left as it is, if the qualifier is not an imported module.
     fn qualified(&mut self, qualifier: &[String], name: &str, span: Span) -> Option<String> {
-        let target = self.module(qualifier)?;
+        let import = self.module(qualifier)?;
+        let target = import.target;
         if self.declared[target].get(name) != Some(&true) {
             self.diags.push(Diag::new(
                 format!("the module `{}` has no public `{name}`", qualifier.join("::")),
+                span,
+            ));
+        } else if import.names.as_ref().is_some_and(|names| !names.iter().any(|n| n == name)) {
+            self.diags.push(Diag::new(
+                format!("`{name}` is not among the names this file imports from `{}`", qualifier.join("::")),
                 span,
             ));
         }

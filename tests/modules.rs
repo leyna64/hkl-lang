@@ -218,3 +218,90 @@ fn modules_example_runs() {
     });
     assert!(c.contains("hkl_f_double_area"));
 }
+
+const SHAPES: &str = "public type Rect { public int w; public int h; } public int area(ref Rect r) { return r.w * r.h; } public int perimeter(ref Rect r) { return 2 * (r.w + r.h); } int hidden() { return 0; }";
+
+#[test]
+fn a_module_can_be_given_another_name() {
+    ok("alias", &[
+        ("main.hkl", "import geometry::shapes as geo; int main() { geo::Rect r = new geo::Rect(2, 3); return geo::area(ref r) + perimeter(ref r); }"),
+        ("geometry/shapes.hkl", SHAPES),
+    ]);
+    // The original name no longer names the module.
+    let found = errors("alias_only", &[
+        ("main.hkl", "import geometry::shapes as geo; int main() { Rect r = new Rect(2, 3); return shapes::area(ref r); }"),
+        ("geometry/shapes.hkl", SHAPES),
+    ]);
+    assert!(found.iter().any(|e| e.contains("cannot find module `shapes`")), "{found:#?}");
+}
+
+#[test]
+fn only_the_listed_names_are_imported() {
+    ok("selected", &[
+        ("main.hkl", "import geometry::shapes::{Rect, area}; int main() { Rect r = new Rect(2, 3); return area(ref r) + shapes::area(ref r); }"),
+        ("geometry/shapes.hkl", SHAPES),
+    ]);
+    one_error(
+        "not_selected",
+        &[("main.hkl", "import geometry::shapes::{Rect, area}; int main() { Rect r = new Rect(2, 3); return perimeter(ref r); }"), ("geometry/shapes.hkl", SHAPES)],
+        "`perimeter` is not among the names this file imports from its module",
+    );
+    one_error(
+        "not_selected_qualified",
+        &[("main.hkl", "import geometry::shapes::{Rect}; int main() { Rect r = new Rect(2, 3); return shapes::perimeter(ref r); }"), ("geometry/shapes.hkl", SHAPES)],
+        "`perimeter` is not among the names this file imports from `shapes`",
+    );
+    one_error(
+        "selected_missing",
+        &[("main.hkl", "import geometry::shapes::{Rect, volume}; int main() { return 0; }"), ("geometry/shapes.hkl", SHAPES)],
+        "the imported module has no public `volume`",
+    );
+    one_error(
+        "selected_private",
+        &[("main.hkl", "import geometry::shapes::{hidden}; int main() { return 0; }"), ("geometry/shapes.hkl", SHAPES)],
+        "the imported module has no public `hidden`",
+    );
+    // Listing names is how two modules with the same names are used side by side.
+    ok("selected_no_clash", &[
+        ("main.hkl", "import circles::{round_area}; import squares::{area}; int main() { return area(2) + round_area(2); }"),
+        ("circles.hkl", "public int area(copy int r) { return 3 * r * r; } public int round_area(copy int r) { return area(copy r); }"),
+        ("squares.hkl", "public int area(copy int side) { return side * side; }"),
+    ]);
+}
+
+#[test]
+fn every_syntax_error_is_reported() {
+    let main = "import lib;
+int main() {
+    int a = ;
+    int b = 2
+    int c = 3;
+    if a > { b = 1; }
+    return a + b + c;
+}
+
+void broken(int x) {
+    return;
+}
+
+type Point {
+    int x
+    int y;
+}
+
+int fine() {
+    return 1;
+}
+";
+    let found = errors("syntax_errors", &[("main.hkl", main), ("lib.hkl", "public int f() { return 1 +; }\npublic int g() { return 2; }")]);
+    let lines: Vec<String> = found.iter().map(|e| e.lines().next().unwrap_or("").to_string()).collect();
+    let has = |place: &str, text: &str| lines.iter().any(|l| l.contains(place) && l.contains(text));
+    assert!(has("main.hkl:3:13", "expected an expression"), "{lines:#?}");
+    assert!(has("main.hkl:4:14", "expected `;`"), "{lines:#?}");
+    // `a > { b = 1; }` reads as a comparison with a block, so the body is missed next.
+    assert!(has("main.hkl:7:5", "expected `{`"), "{lines:#?}");
+    assert!(has("main.hkl:10:13", "every parameter needs a passing mode"), "{lines:#?}");
+    assert!(has("main.hkl:15:10", "expected `;`"), "{lines:#?}");
+    assert!(has("lib.hkl:1:28", "expected an expression"), "{lines:#?}");
+    assert_eq!(lines.len(), 6, "{lines:#?}");
+}

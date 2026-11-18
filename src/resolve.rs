@@ -102,7 +102,7 @@ struct Resolver<'a> {
     block_modes: HashMap<Span, Mode>,
     file_starts: &'a [u32],
     /// For each file, the files it imports.
-    imports: &'a [Vec<usize>],
+    imports: &'a [Vec<FileImport>],
     file_names: &'a [String],
     prelude_file: Option<usize>,
     /// The file of the declaration being checked.
@@ -247,9 +247,16 @@ impl<'a> Resolver<'a> {
         if !public {
             return Some(format!("`{shown}` is private to its file: declare it `public` to use it here"));
         }
-        let imported = self.imports.get(self.current_file).is_none_or(|files| files.contains(&file));
-        if imported || Some(file) == self.prelude_file {
+        if Some(file) == self.prelude_file {
             return None;
+        }
+        let Some(imports) = self.imports.get(self.current_file) else { return None };
+        let of_file: Vec<&FileImport> = imports.iter().filter(|import| import.file == file).collect();
+        if of_file.iter().any(|import| import.names.as_ref().is_none_or(|names| names.iter().any(|n| n == shown))) {
+            return None;
+        }
+        if !of_file.is_empty() {
+            return Some(format!("`{shown}` is not among the names this file imports from its module: add it to the list in `{{ ... }}`"));
         }
         let module = self.file_names.get(file).map(|n| n.trim_end_matches(".hkl").replace(['/', '\\'], "::"));
         Some(match module {
@@ -262,9 +269,9 @@ impl<'a> Resolver<'a> {
         self.current_file = file_index(self.file_starts, item.span);
         let (types, lifetimes) = (self.type_params.len(), self.lifetimes.len());
         match &item.kind {
-            ItemKind::Import(path) => {
+            ItemKind::Import(import) => {
                 self.err(
-                    format!("cannot find module `{}`", path.join("::")),
+                    format!("cannot find module `{}`", import.path.join("::")),
                     item.span,
                 );
             }

@@ -17,12 +17,32 @@ pub fn parse(src: &str) -> PResult<Module> {
 
 /// Parses one file of a program. `base` is the position at which this file starts.
 pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
-    let mut parser = Parser { toks: lex_at(src, base)?, pos: 0, no_init: false };
+    let (module, mut diags) = parse_all_at(src, base);
+    if diags.is_empty() { Ok(module) } else { Err(diags.remove(0)) }
+}
+
+/// Parses one file and reports every syntax error in it, not only the first. After an
+/// error the parser skips to the end of the statement or declaration and goes on. The
+/// module holds what could be read; it is only complete if there are no errors.
+pub fn parse_all_at(src: &str, base: usize) -> (Module, Vec<Diag>) {
+    let module = |items| Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), prelude_file: None };
+    let toks = match lex_at(src, base) {
+        Ok(toks) => toks,
+        Err(diag) => return (module(Vec::new()), vec![diag]),
+    };
+    let mut parser = Parser { toks, pos: 0, no_init: false, diags: Vec::new() };
     let mut items = Vec::new();
     while *parser.peek() != Tok::Eof {
-        items.push(parser.item()?);
+        let before = parser.pos;
+        match parser.item() {
+            Ok(item) => items.push(item),
+            Err(diag) => {
+                parser.diags.push(diag);
+                parser.skip_declaration(before);
+            }
+        }
     }
-    Ok(Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), prelude_file: None })
+    (module(items), parser.diags)
 }
 
 struct RetSpec {
@@ -39,6 +59,8 @@ struct Parser {
     /// True while parsing the condition of `if`, `while` or `switch by`. There a `{`
     /// starts the body, so `Type { field = value; }` is only allowed inside parentheses.
     no_init: bool,
+    /// Errors found so far in statements; parsing went on after each.
+    diags: Vec<Diag>,
 }
 
 impl Parser {
@@ -164,6 +186,69 @@ impl Parser {
         Ok(out)
     }
 
+    // ----- going on after an error -----
+
+    /// Skips the rest of a broken statement: up to and including the next `;`, or a
+    /// `{ ... }` that ends it, but not past the `}` that closes the block around it.
+    fn skip_statement(&mut self, before: usize) {
+        if self.pos == before && !self.at(Tok::RBrace) {
+            self.bump();
+        }
+        let mut depth = 0;
+        loop {
+            match self.peek() {
+                Tok::Eof => return,
+                Tok::Semi if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                Tok::LBrace => depth += 1,
+                Tok::RBrace if depth == 0 => return,
+                Tok::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.bump();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// Skips the rest of a broken declaration: up to and including the next `;` outside
+    /// braces, or the `}` that ends its body.
+    fn skip_declaration(&mut self, before: usize) {
+        if self.pos == before {
+            self.bump();
+        }
+        let mut depth = 0;
+        loop {
+            match self.peek() {
+                Tok::Eof => break,
+                Tok::Semi if depth == 0 => {
+                    self.bump();
+                    break;
+                }
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => {
+                    if depth <= 1 {
+                        self.bump();
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+        // Closing braces left over from the broken declaration.
+        while self.at(Tok::RBrace) {
+            self.bump();
+        }
+    }
+
     // ----- items -----
 
     fn item(&mut self) -> PResult<Item> {
@@ -198,20 +283,38 @@ impl Parser {
     fn import(&mut self) -> PResult<ItemKind> {
         self.expect_kw(Kw::Import)?;
         let mut path = Vec::new();
+        let mut names = None;
         loop {
+            // `import a::b::{x, Y};` takes only the listed names.
+            if !path.is_empty() && self.eat(Tok::LBrace) {
+                let listed = self.comma_list(Tok::RBrace, |p| match p.bump().tok {
+                    Tok::Ident(name) | Tok::TypeIdent(name) => Ok(name),
+                    _ => {
+                        p.pos -= 1;
+                        p.expected("a name to import")
+                    }
+                })?;
+                if listed.is_empty() {
+                    return self.err("list at least one name, or leave out `::{}` to import everything");
+                }
+                names = Some(listed);
+                break;
+            }
             match self.bump().tok {
                 Tok::Ident(name) | Tok::TypeIdent(name) => path.push(name),
                 _ => {
                     self.pos -= 1;
-                    return self.expected("a module or type name");
+                    return self.expected("a module name");
                 }
             }
             if !self.eat(Tok::ColonColon) {
                 break;
             }
         }
+        // `import a::b as c;` gives the module another name.
+        let alias = if self.eat_kw(Kw::As) { Some(self.ident("a name for the module")?) } else { None };
         self.expect(Tok::Semi)?;
-        Ok(ItemKind::Import(path))
+        Ok(ItemKind::Import(ImportDecl { path, alias, names }))
     }
 
     fn generic_params(&mut self) -> PResult<Vec<GenericParam>> {
@@ -627,7 +730,15 @@ impl Parser {
             if self.at(Tok::Eof) {
                 return Err(Diag::new("this block is never closed", start));
             }
-            stmts.push(self.stmt()?);
+            // An error in one statement does not stop the rest from being read.
+            let before = self.pos;
+            match self.stmt() {
+                Ok(stmt) => stmts.push(stmt),
+                Err(diag) => {
+                    self.diags.push(diag);
+                    self.skip_statement(before);
+                }
+            }
         }
         self.bump();
         self.no_init = outer;

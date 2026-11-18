@@ -8,12 +8,31 @@ pub struct Module {
     /// The position at which each file of the program starts, in ascending order.
     /// A program read from a single text has one entry.
     pub file_starts: Vec<u32>,
-    /// For each file, the files it imports. Empty for a program read from a single text.
-    pub file_imports: Vec<Vec<usize>>,
+    /// For each file, what it imports. Empty for a program read from a single text.
+    pub file_imports: Vec<Vec<FileImport>>,
     /// For each file, the name shown in messages.
     pub file_names: Vec<String>,
     /// The file that holds the prelude, whose public names every file sees.
     pub prelude_file: Option<usize>,
+}
+
+/// One import of a file: the file it reads, and the names it takes from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileImport {
+    pub file: usize,
+    /// `None` takes every public name; `Some` only the listed ones.
+    pub names: Option<Vec<String>>,
+}
+
+/// `import geometry::shapes;`, `import geometry::shapes as geo;` or
+/// `import geometry::shapes::{area, Rect};`
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportDecl {
+    pub path: Vec<String>,
+    /// The name the module is written with in front of its names: `geo::area`.
+    pub alias: Option<String>,
+    /// The names taken from the module, if only some are.
+    pub names: Option<Vec<String>>,
 }
 
 /// The index of the file that a position belongs to.
@@ -30,8 +49,7 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
-    /// `import std::io;`
-    Import(Vec<String>),
+    Import(ImportDecl),
     Type(TypeDecl),
     Enum(EnumDecl),
     Interface(InterfaceDecl),

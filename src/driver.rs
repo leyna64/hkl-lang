@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{file_index, ItemKind, Mode, Module};
+use crate::ast::{file_index, FileImport, ImportDecl, ItemKind, Mode, Module};
 use crate::diag::Diag;
-use crate::link::{self, LinkFile};
+use crate::link::{self, LinkFile, LinkImport};
 use crate::token::Span;
 use crate::typeck::TypeInfo;
 use crate::{borrowck, codegen, parser, resolve, typeck};
@@ -198,8 +198,8 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
     let mut indices: HashMap<String, usize> = HashMap::new();
     let mut files: Vec<LinkFile> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    // For every file, the modules it imports: the path as written and the module's key.
-    let mut wanted: Vec<Vec<(Vec<String>, String)>> = Vec::new();
+    // For every file, its imports, each with the key of the module it names.
+    let mut wanted: Vec<Vec<(ImportDecl, String, Span)>> = Vec::new();
 
     let prelude = Pending {
         key: "std:prelude".to_string(),
@@ -226,39 +226,39 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
             },
         };
         let start = map.next_start();
-        let parsed = parser::parse_at(&text, start as usize);
+        let (parsed, syntax_errors) = parser::parse_all_at(&text, start as usize);
+        errors.extend(syntax_errors);
         map.files.push(SourceFile { name: pending.name.clone(), start, text });
         indices.insert(pending.key, files.len());
         names.push(pending.name);
 
         let mut file = LinkFile { items: Vec::new(), imports: Vec::new() };
         let mut imports = Vec::new();
-        match parsed {
-            Ok(module) => {
-                for item in module.items {
-                    let ItemKind::Import(segments) = &item.kind else {
-                        file.items.push(item);
-                        continue;
-                    };
-                    match find_module(segments, pending.package, &mut packages, &root) {
-                        Ok(found) => {
-                            imports.push((segments.clone(), found.key.clone()));
-                            queue.push(found);
-                        }
-                        Err(msg) => errors.push(Diag::new(msg, item.span)),
-                    }
+        for item in parsed.items {
+            let ItemKind::Import(import) = &item.kind else {
+                file.items.push(item);
+                continue;
+            };
+            match find_module(&import.path, pending.package, &mut packages, &root) {
+                Ok(found) => {
+                    imports.push((import.clone(), found.key.clone(), item.span));
+                    queue.push(found);
                 }
+                Err(msg) => errors.push(Diag::new(msg, item.span)),
             }
-            Err(diag) => errors.push(diag),
         }
         files.push(file);
         wanted.push(imports);
     }
 
     for (file, imports) in files.iter_mut().zip(wanted) {
-        for (segments, key) in imports {
+        for (import, key, span) in imports {
             if let Some(index) = indices.get(&key) {
-                file.imports.push((segments, *index));
+                let qualifier = match import.alias {
+                    Some(alias) => vec![alias],
+                    None => import.path,
+                };
+                file.imports.push(LinkImport { qualifier, target: *index, names: import.names, span });
             }
         }
     }
@@ -280,7 +280,7 @@ fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Resu
         prelude_file,
     };
     for file in files {
-        module.file_imports.push(file.imports.iter().map(|(_, index)| *index).collect());
+        module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());
         module.items.extend(file.items);
     }
     let result = check_module(module);
