@@ -175,6 +175,20 @@ int64_t hkl_arg_count(void) {
     return hkl_argc;
 }
 
+/* All arguments as texts, for a `main` that takes them. The list is made once and
+   lives as long as the program. */
+hkl_str* hkl_arg_list(void) {
+    static hkl_str* list = NULL;
+    if (list == NULL) {
+        list = malloc(sizeof(hkl_str) * (size_t)(hkl_argc > 0 ? hkl_argc : 1));
+        for (int i = 0; i < hkl_argc; i++) {
+            list[i].ptr = (const uint8_t*)hkl_argv[i];
+            list[i].len = (int64_t)strlen(hkl_argv[i]);
+        }
+    }
+    return list;
+}
+
 void hkl_arg(hkl_str* out, int64_t index) {
     const char* word = hkl_argv[hkl_index(index, hkl_argc)];
     hkl_str text = { (const uint8_t*)word, (int64_t)strlen(word) };

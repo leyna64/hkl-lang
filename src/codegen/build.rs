@@ -379,6 +379,8 @@ impl<'a> Gen<'a> {
              declare void @hkl_dealloc({p})\n\
              declare void @hkl_main_failed(i64)\n\
              declare void @hkl_set_args(i32, {p})\n\
+             declare i64 @hkl_arg_count()\n\
+             declare {p} @hkl_arg_list()\n\
              declare i64 @hkl_index(i64, i64)\n\
              declare void @hkl_range(i64, i64, i64)\n\
              declare void @hkl_overflow()\n\
@@ -437,7 +439,7 @@ impl<'a> Gen<'a> {
     /// The names the generated code itself declares. A program that declares one of
     /// them again uses the same declaration.
     pub(super) fn reserve_runtime(&mut self) {
-        for name in ["hkl_str_eq", "hkl_alloc", "hkl_dealloc", "hkl_main_failed", "hkl_set_args", "hkl_index", "hkl_range", "hkl_overflow", "hkl_div_zero"] {
+        for name in ["hkl_str_eq", "hkl_alloc", "hkl_dealloc", "hkl_main_failed", "hkl_set_args", "hkl_arg_count", "hkl_arg_list", "hkl_index", "hkl_range", "hkl_overflow", "hkl_div_zero"] {
             self.emitted.insert(format!("extern {name}"));
         }
     }

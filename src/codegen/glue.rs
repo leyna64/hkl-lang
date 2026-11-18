@@ -537,11 +537,37 @@ impl<'a> Gen<'a> {
             self.call("void", "@hkl_set_args", &[("i32".to_string(), "%argc".to_string()), (p.to_string(), "%argv".to_string())]);
             self.call("void", "@hkl_start", &[]);
             let int32 = Ty::Prim(PrimTy::Int32);
+            // `main` may take the arguments of the program: `int main(copy str[] args)`.
+            let (params, _) = self.signature(main, None, &none);
+            let texts = Ty::Slice(Box::new(Ty::Prim(PrimTy::Str)));
+            let mut args: Vec<(String, String)> = Vec::new();
+            let mut fits = params.is_empty();
+            if let [param] = params.as_slice() {
+                if *crate::typeck::strip(param) == texts {
+                    fits = true;
+                    let ll = self.ll(&texts, main.span);
+                    let list = self.call(p, "@hkl_arg_list", &[]);
+                    let count = self.call("i64", "@hkl_arg_count", &[]);
+                    let view = self.def(format!("insertvalue {ll} zeroinitializer, {p} {list}, 0"));
+                    let view = self.def(format!("insertvalue {ll} {view}, i64 {count}, 1"));
+                    // By value, or as a reference to a slot that holds it.
+                    args.push(if matches!(param, Ty::Ref(_) | Ty::Borrow(_)) {
+                        let slot = self.alloca(&ll);
+                        self.store(&ll, &view, &slot);
+                        (p.to_string(), slot)
+                    } else {
+                        (ll, view)
+                    });
+                }
+            }
             match &ret {
-                _ if !main.params.is_empty() => self.unsupported("a `main` function with parameters", main.span),
+                _ if !fits => self.unsupported(
+                    "this `main`: it takes no parameters, or the arguments of the program as `copy str[] args`",
+                    main.span,
+                ),
                 Ty::Errorable(value, error) => {
                     let ll = self.ll(&ret, main.span);
-                    let result = self.call(&ll, "@hkl_f_main", &[]);
+                    let result = self.call(&ll, "@hkl_f_main", &args);
                     self.call("void", "@hkl_end", &[]);
                     let ok = self.def(format!("extractvalue {ll} {result}, 0"));
                     let failed = self.def(format!("xor i1 {ok}, true"));
@@ -565,13 +591,13 @@ impl<'a> Gen<'a> {
                     }
                 }
                 other if is_void(other) => {
-                    self.call("void", "@hkl_f_main", &[]);
+                    self.call("void", "@hkl_f_main", &args);
                     self.call("void", "@hkl_end", &[]);
                     self.ret("i32 0");
                 }
                 Ty::Prim(_) => {
                     let ll = self.ll(&ret, main.span);
-                    let code = self.call(&ll, "@hkl_f_main", &[]);
+                    let code = self.call(&ll, "@hkl_f_main", &args);
                     self.call("void", "@hkl_end", &[]);
                     let code = self.convert(code, &ret, &int32);
                     self.ret(&format!("i32 {code}"));

@@ -475,3 +475,22 @@ fn a_map_is_walked_through_its_entries() {
     assert_eq!(code, 0);
     assert_eq!(text, "3 is three\n2 is two\n5\n");
 }
+
+#[test]
+fn main_takes_the_arguments() {
+    let source = "import std::io; import std::string;
+        int main(copy str[] args) {
+            for (str arg in ref args[1..(ref args).len()]) { println(ref arg); }
+            return (ref args).len();
+        }";
+    let Some((text, code)) = run_with("main_args", source, &["one", "two words"]) else { return };
+    assert_eq!(text, "one\ntwo words\n");
+    assert_eq!(code, 3);
+    // By reference works too; anything else is refused.
+    let by_ref = "import std::io; void main(ref str[] args) { println(ref args[1]); }";
+    let Some((text, _)) = run_with("main_args_ref", by_ref, &["x"]) else { return };
+    assert_eq!(text, "x\n");
+    let (_, result) = driver::check_text("main.hkl", "int main(copy int n) { return n; }");
+    let diags = driver::emit(&result.unwrap()).expect_err("expected the code generator to refuse this");
+    assert!(diags[0].msg.contains("the arguments of the program as `copy str[] args`"), "{diags:#?}");
+}

@@ -774,6 +774,8 @@ How it works:
   It is refused for a type with its own `drop`, which needs the whole value, and through
   a `heap<T>` or an array; store the value in a variable first in those cases.
 - `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
+- `main` takes no parameters, or the arguments the program was started with:
+  `int main(copy str[] args)`. `args[0]` is the name of the program.
 - When `main` fails with one of the built-in errors, the message names it, as in
   "main returned the error NotFound".
 - Unary `-` is checked like the other arithmetic: negating the smallest number of a type
