@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use hklc::ast::{ExtendBody, FnDecl, ItemKind, Module, file_index};
+use hklc::ast::{ExtendBody, FileImport, FnDecl, ImportDecl, ItemKind, Module, file_index};
 use hklc::diag::Diag;
 use hklc::token::Span;
-use hklc::link::{self, LinkFile};
+use hklc::link::{self, LinkFile, LinkImport};
 use hklc::{borrowck, codegen, driver, parser, resolve, typeck};
 
 // `STD`: the modules of the standard library, collected by `build.rs`.
@@ -348,7 +348,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
         .items
         .iter()
         .filter_map(|item| match &item.kind {
-            ItemKind::Import(segments) => Some(segments),
+            ItemKind::Import(import) => Some(&import.path),
             _ => None,
         })
         .collect();
@@ -362,7 +362,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
     let mut indices: HashMap<String, usize> = HashMap::new();
     indices.insert(path.map_or("main".to_string(), path_key), 0);
     // For every file, the modules it imports: the path as written and the module's key.
-    let mut wanted: Vec<Vec<(Vec<String>, String)>> = Vec::new();
+    let mut wanted: Vec<Vec<(ImportDecl, String, Span)>> = Vec::new();
     // Modules still to read, each with the `import` asking for it, the document's
     // `import` it descends from, and whether those two are the same.
     let prelude = Pending { key: "std:prelude".into(), name: "std/prelude.hkl".into(), source: Source::Text(driver::PRELUDE), package: None };
@@ -377,13 +377,13 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
         let mut imports = Vec::new();
         let is_document = files.is_empty();
         for item in items {
-            let ItemKind::Import(segments) = &item.kind else {
+            let ItemKind::Import(import) = &item.kind else {
                 file.items.push(item);
                 continue;
             };
-            match find_module(segments, package, &mut packages, open) {
+            match find_module(&import.path, package, &mut packages, open) {
                 Ok(found) => {
-                    imports.push((segments.clone(), found.key.clone()));
+                    imports.push((import.clone(), found.key.clone(), item.span));
                     queue.push((found, item.span, if is_document { Some(item.span) } else { via }, is_document));
                 }
                 Err(msg) => errors.push(Diag::new(msg, item.span)),
@@ -437,9 +437,13 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
     }
 
     for (file, imports) in files.iter_mut().zip(wanted) {
-        for (segments, key) in imports {
+        for (import, key, span) in imports {
             if let Some(index) = indices.get(&key) {
-                file.imports.push((segments, *index));
+                let qualifier = match import.alias {
+                    Some(alias) => vec![alias],
+                    None => import.path,
+                };
+                file.imports.push(LinkImport { qualifier, target: *index, names: import.names, span });
             }
         }
     }
@@ -461,7 +465,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
             prelude_file,
         };
         for file in files {
-            module.file_imports.push(file.imports.iter().map(|(_, index)| *index).collect());
+            module.file_imports.push(file.imports.iter().map(|i| FileImport { file: i.target, names: i.names.clone() }).collect());
             module.items.extend(file.items);
         }
 
