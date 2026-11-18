@@ -693,6 +693,257 @@ The standard library:
   compiler or in a program: where something needs the operating system, it calls the
   C library (`malloc`, `putchar`, `fopen`, ...) through `extern "C"`.
 
+## Concurrency
+
+Status: designed, not implemented. Nothing in this section is in the compiler yet.
+
+A program does several things at once by starting routines as tasks. There is no
+`async` and no `await`: a task has a stack of its own, so a function is the same
+function whether a task runs it or not, and any function can be called from a task. In
+the first version every task is a thread of the operating system.
+
+The words `routine`, `invoke`, `group`, `live`, `wait` and `cancel` become keywords.
+
+### Routines
+
+```
+routine int checksum(ref str text) { ... }
+
+int sum = checksum("abc");               // an ordinary call, it runs right here
+```
+
+- `routine` in front of a function says that it may be started as a task. It stays an
+  ordinary function: it can be called from anywhere, and it can call anything.
+- The compiler checks a routine where it is declared:
+  - a `copy`, `deep` or `move` parameter, and the result, need a type that can be sent
+    to another task;
+  - a `ref` parameter needs a type that can be shared between tasks;
+  - a `borrow` parameter is allowed as it is: the borrow checker keeps everything else
+    away from the value while the task runs.
+
+  For a generic `T` this is checked where the routine is used.
+- Whether a type can be sent, and whether it can be shared, follows from its fields.
+  There is no annotation, as with copying. A `ptr<T>` can be neither; a type that is
+  built on `unsafe` says so itself.
+- A method can be a routine; `self` counts as a parameter.
+- Only a named function can be a routine. There is no routine closure.
+
+### Starting a task and waiting for it
+
+```
+group tasks;
+int[25] results;
+for (uint8 i in 0..25) {
+    results[i] = invoke checksum(ref texts[i]) in tasks;
+}
+wait tasks;                               // from here on `results` can be read
+
+int now = wait invoke checksum("abc");    // start one task and wait for it right away
+```
+
+- `invoke f(arguments)` starts the routine `f` as a task. The arguments are passed as
+  in a call. Calling `f` without `invoke` runs it right there, as always.
+- A `group` holds tasks. `invoke ... in tasks` puts the new task into the group
+  `tasks`. An `invoke` without `in` belongs to the function it is written in.
+- `wait tasks;` waits until every task of the group is done. A group that is not
+  waited for is waited for where it dies, and the tasks of a function before the
+  function returns. No task is still running when what started it is gone.
+- Waiting is always written. `int n = invoke f();` does not wait; `wait invoke f()`
+  does, and gives the result.
+- The result of a task goes to the place the `invoke` is assigned to. The place is
+  written when the task is done, and cannot be used before the wait. In a loop, an
+  element of an array can be that place if its index is the loop variable, so that
+  no two tasks write the same element.
+- Where the number of tasks is not known beforehand, the `invoke` gives a handle that
+  can be stored, in a list for example; `wait` on the handle gives the result. A
+  handle cannot leave the function it was made in.
+- What is passed with `ref` or `borrow` stays borrowed until the wait. So
+  `invoke add(borrow total)` twice is an error, and a variable that only lives for one
+  round of a loop cannot be passed by reference.
+- The result of a routine that can fail (`T!`, `T!E`) must be taken. An `invoke` of
+  one that drops the result is an error.
+- When a function is left early, by `return` or `?`, while tasks of it are running,
+  they are asked to stop and then waited for.
+- `panic` stops the whole program, in a task as anywhere else.
+
+### Stack size
+
+```
+routine int small(copy int n) { ... }                          // the usual size
+routine<none><256> int parse(ref str text) { ... }             // 256 kB, no live values
+
+const int parser_stack = 512;
+routine<float progress = 0.0><parser_stack> int deep(ref str text) { ... }
+```
+
+- A task gets a stack of a usual size when nothing is written.
+- A second pair of `<` `>` gives the size in kilobytes. It is a whole number that is
+  known when the program is compiled: a literal or a constant.
+- The first pair holds the live values, described below. `none` there says that the
+  routine has none.
+
+### Live values
+
+A routine can show values to the rest of the program while it is still running.
+
+```
+routine<float progress = 0.0> int method(copy char param) {
+    ...
+    progress = 0.5;
+    ...
+}
+
+live<float>[25] progress;
+group tasks;
+for (uint8 i in 0..25) {
+    results[i] = invoke<progress[i]> method(('a' as uint8 + i) as char) in tasks;
+}
+while progress[12] < 1.0 {
+    show(progress[12]);
+}
+wait tasks;
+```
+
+- `routine<Type name = value>` declares a live value. Inside the routine the name is a
+  variable that can be assigned to. Nothing else can change it.
+- The starting value is required. If it holds a comparison, it stands in parentheses,
+  because `>` ends the list.
+- The type must be one that can be copied.
+- The caller keeps the value in a `live<T>` and names it at the `invoke`:
+  `invoke<slot> f()`. A `live<T>` has no value before that; from the `invoke` on it
+  has the starting value.
+- Naming one is not required. In an `invoke` without it, and in an ordinary call, what
+  the routine assigns is dropped.
+- A `live<T>` is read like a `T`. Every read gives a copy of the value as it is at
+  that moment. It can be passed by `ref` to other routines, which can read it too.
+- It is the latest value, not a list of all of them: a reader that looks rarely misses
+  what was written in between. A channel is for values that must all arrive.
+- A live value is assigned as a whole: `status = new Status(10, 200, 1.5);`, not
+  `status.done = 10;`. A reader never sees a part of one value next to a part of
+  another.
+- A routine can have several live values. Each is assigned on its own and kept in a
+  `live` of its own:
+
+  ```
+  routine<float progress = 0.0, int stage = 0> void work() { progress = 0.5; stage = 3; }
+
+  invoke<p, s> work() in tasks;
+  ```
+
+- Values that belong together are one live value, a tuple or a `type`. They are
+  written and read together. `live<float, int>` is short for `live<(float, int)>`:
+
+  ```
+  routine<(float, int) state = (0.0, 0)> void work() { state = (0.5, 3); }
+
+  live<float, int> slot;
+  invoke<slot> work() in tasks;
+  ```
+
+- `update()` waits for the next change instead of looking again and again. The loop
+  ends when the task is done:
+
+  ```
+  for (Status s in (ref status).update()) {
+      println(ref format "{s.done} of {s.total}");
+  }
+  ```
+
+### Routines as function values
+
+```
+routine function<int(copy char)> worker = method;
+results[0] = invoke worker('a') in tasks;
+
+routine<float> function<int(copy char)> tracked = method;
+results[1] = invoke<progress[1]> tracked('b') in tasks;
+
+function<int(copy char)> plain = worker;
+```
+
+- `routine function<...>` is the type of a routine as a value. Only such a value, or a
+  routine named right there, can follow `invoke`.
+- The types of the live values are part of the type: `routine<float> function<...>`.
+  A routine that has live values also fits the type without them; what it assigns is
+  then dropped.
+- A routine fits a plain `function<...>` of the same parameters and result. A function
+  that is not a routine does not fit a `routine function<...>`.
+- The stack size is not part of the type. It travels with the value.
+
+### Groups that live long
+
+```
+routine<none><1024> void serve(ref group g, move Listener listener) {
+    for (Connection c in borrow listener) {
+        invoke handle(move c) in g;
+    }
+}
+
+int main() {
+    group threads;
+    invoke serve(ref threads, new Listener(8080)) in threads;
+    // whatever main does itself
+    wait threads;
+    return 0;
+}
+```
+
+- A group is declared where it should live: in `main` for the whole run of the
+  program, or as a module-level variable. There are no tasks that belong to nothing.
+- A group is never moved. It is passed by `ref`, also to routines, so a task can put
+  more tasks into the group it is in.
+- An `invoke` into a group that came in by `ref` takes only what the task can keep:
+  arguments passed with `move`, `copy` or `deep`, or a `ref` to a module-level value.
+  The function cannot know how much longer than its own variables the group lives.
+
+### Stopping tasks
+
+- `cancel tasks;` asks every task of a group to stop. Nothing is stopped by force.
+- A task that was asked to stop finds out where it waits in the standard library (for
+  a channel, a lock, input, a pause): the call comes back with the error
+  `Error::Cancelled`. It is passed on with `?` like every other error, and everything
+  the task holds is released the usual way.
+- No parameter carries this. Every task knows the group it is in.
+- A group can have a time limit. Groups made by its tasks have it as well.
+
+### Module-level variables
+
+- A `mut` module-level variable exists once for every task. Each task starts with the
+  declared value. A program without tasks works as before.
+- The compiler warns where a routine, or something a routine calls, uses one: the
+  change is not seen by the other tasks.
+- A module-level variable without `mut` exists once and is read by all tasks. If its
+  type cannot be shared, a routine cannot use it.
+- State that tasks change together is a module-level variable without `mut` whose type
+  is a lock or an atomic number.
+
+### What tasks share
+
+These are in the standard library, written in hkl.
+
+- Nothing is changed through a `ref`, also not in `unsafe`, except inside one built-in
+  cell type. The compiler may rely on that. Everything below is built on the cell.
+- A lock owns the value it guards. The value is reached only while the lock is held.
+- Atomic numbers.
+- Channels with a fixed number of places. A channel has a sending and a receiving
+  end, each a value that is owned. It is closed when the last sending end dies.
+  Receiving gives a `T?`, so a `for` loop takes values until the channel is closed.
+- A pointer that counts its owners across tasks. Making one is written out, like `heap`.
+- Later: a loop that splits a range into parts and runs them at once, on a fixed
+  number of threads. One task per element is too many.
+
+### Order of work
+
+1. The rule about `ref` and the cell type.
+2. Which types can be sent and shared; the rule for module-level variables.
+3. `routine`, `invoke`, `group` and `wait` on threads of the operating system. The
+   output buffer and the leak check of the runtime must work with several threads.
+4. Live values.
+5. Lock, atomic numbers, channels, the counting pointer.
+6. `cancel` and time limits.
+7. Loops that run at once. Then: whether many tasks should share a few threads, for
+   programs with very many connections.
+
 ## Unsafe and C interop
 
 - `unsafe { }` blocks allow raw pointer use.
@@ -1027,9 +1278,17 @@ The built-in declarations and the standard library are described under "Modules 
    The compiler written in hkl reads the standard library from the directory that
    `HKL_STD` names, or from `std`. It does not change a tree in place: a stage that
    changes names writes the tree anew.
+6. Planned: concurrency, in the order given under "Concurrency".
 
 ## Open questions
 
 - Exact contents of the built-in `Error` enum: to be extended while writing the standard library.
 - Standard library scope needed for self-hosting.
 - Package versions and downloading packages: deferred.
+- Concurrency, still to be decided:
+  - the usual stack size of a task;
+  - how a type built on `unsafe` says that it can be sent or shared;
+  - the type of a stored task handle, and the names of the cell, the lock, the atomic
+    numbers, the channel and the counting pointer;
+  - how a time limit is given to a group;
+  - whether a group can be a field of a type.
