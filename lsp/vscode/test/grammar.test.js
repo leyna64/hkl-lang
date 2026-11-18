@@ -28,7 +28,10 @@ extend Shape with HasArea {
     }
 }
 
+import geometry::shapes;
+
 int! main() {
+    int first = pair.0.1 + heap_value;
     mut List<int> items = new List<int>();
     str text = "tab\\there \\q";
     char c = '\\n';
@@ -103,6 +106,13 @@ async function main() {
     expect('3.14', 'constant.numeric.float.hkl');
     expect('default', 'keyword.control.hkl');
     expect('0x1F', 'constant.numeric.hex.hkl');
+    expect('import', 'storage.type.hkl');
+    expect('geometry', 'entity.name.namespace.hkl');
+    expect('shapes', 'entity.name.namespace.hkl');
+    // `pair.0.1` reads two parts of a tuple; it is not the number 0.1.
+    expect('0', 'constant.numeric.integer.hkl', 0);
+    expect('1', 'constant.numeric.integer.hkl', 0);
+    expect('heap_value', 'variable.other.hkl');
     expect('int', 'support.type.primitive.hkl');
     expect('!', 'keyword.operator.logical.hkl');
     expect('main', 'entity.name.function.hkl');

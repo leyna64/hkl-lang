@@ -27,6 +27,8 @@ pub enum Kind {
     Variable,
     Parameter,
     Number,
+    /// A part of an `import` path.
+    Namespace,
 }
 
 pub const TOKEN_TYPES: &[&str] = &[
@@ -43,6 +45,7 @@ pub const TOKEN_TYPES: &[&str] = &[
     "variable",
     "parameter",
     "number",
+    "namespace",
 ];
 
 pub const TOKEN_MODIFIERS: &[&str] = &["declaration", "defaultLibrary", "control", "passing", "literal"];
@@ -85,11 +88,13 @@ pub struct Scan {
 /// The declarations of the prelude, which every program sees.
 pub fn prelude() -> &'static Scan {
     static PRELUDE: OnceLock<Scan> = OnceLock::new();
-    PRELUDE.get_or_init(|| scan_with(driver::PRELUDE, None))
+    PRELUDE.get_or_init(|| scan_with(driver::PRELUDE, None, &[]))
 }
 
-pub fn scan(src: &str) -> Scan {
-    scan_with(src, Some(prelude()))
+/// Scans a document. `imported` are the scans of the files it imports: their
+/// declarations are known in the document too.
+pub fn scan(src: &str, imported: &[&Scan]) -> Scan {
+    scan_with(src, Some(prelude()), imported)
 }
 
 /// Tokens of the whole text, skipping what the lexer rejects: after an error, lexing
@@ -362,7 +367,7 @@ impl Scanner<'_> {
         }
     }
 
-    fn classify(&self, prelude: Option<&Scan>) -> Vec<Highlight> {
+    fn classify(&self, prelude: Option<&Scan>, imported: &[&Scan]) -> Vec<Highlight> {
         // The kind of every type name, the prelude's first so the file can shadow it.
         let mut type_kinds: HashMap<&str, (Kind, u32)> = HashMap::new();
         for name in ["Drop", "Deepcopy", "From"] {
@@ -385,7 +390,7 @@ impl Scanner<'_> {
             }
         }
         let mut own_fns: HashSet<&str> = HashSet::new();
-        for decl in &self.decls {
+        for decl in imported.iter().flat_map(|scan| &scan.decls).chain(&self.decls) {
             match decl.kind {
                 Kind::Struct | Kind::Enum | Kind::Interface => {
                     type_kinds.insert(&decl.name, (decl.kind, 0));
@@ -400,6 +405,7 @@ impl Scanner<'_> {
         let mut out = Vec::new();
         let no_params = HashSet::new();
         let mut params = &no_params;
+        let mut in_import = false;
         for (i, token) in self.tokens.iter().enumerate() {
             if let Some(names) = self.fn_params.get(&i) {
                 params = names;
@@ -407,7 +413,16 @@ impl Scanner<'_> {
             let prev = if i == 0 { &Tok::Eof } else { self.tok(i - 1) };
             let next = self.tok(i + 1);
 
-            let (kind, mods) = if let Some(&decl) = self.decl_at.get(&i) {
+            match &token.tok {
+                Tok::Kw(Kw::Import) => in_import = true,
+                Tok::Semi | Tok::LBrace | Tok::RBrace => in_import = false,
+                _ => {}
+            }
+
+            let (kind, mods) = if in_import && ident(&token.tok).is_some() {
+                // `import geometry::shapes;`
+                (Kind::Namespace, 0)
+            } else if let Some(&decl) = self.decl_at.get(&i) {
                 (self.decls[decl].kind, MOD_DECLARATION)
             } else {
                 match &token.tok {
@@ -486,7 +501,7 @@ impl Scanner<'_> {
     }
 }
 
-fn scan_with(src: &str, prelude: Option<&Scan>) -> Scan {
+fn scan_with(src: &str, prelude: Option<&Scan>, imported: &[&Scan]) -> Scan {
     let tokens = lex_resilient(src);
     let mut scanner = Scanner {
         tokens: &tokens,
@@ -496,7 +511,7 @@ fn scan_with(src: &str, prelude: Option<&Scan>) -> Scan {
         decl_at: HashMap::new(),
     };
     scanner.collect();
-    let highlights = scanner.classify(prelude);
+    let highlights = scanner.classify(prelude, imported);
     let decls = scanner.decls;
     Scan { tokens, highlights, decls }
 }
@@ -516,36 +531,68 @@ impl Scan {
         Some((index + pick.0, pick.1))
     }
 
-    /// The declarations the name at `offset` may refer to.
-    pub fn definitions(&self, offset: usize) -> Vec<&Decl> {
-        let Some((i, token)) = self.token_at(offset) else { return Vec::new() };
-        let Some(name) = ident(&token.tok).or(type_ident(&token.tok)) else { return Vec::new() };
+    /// The name at `offset` and what stands before it.
+    pub fn name_at(&self, offset: usize) -> Option<Name> {
+        let (i, token) = self.token_at(offset)?;
+        let name = ident(&token.tok).or(type_ident(&token.tok))?;
         let prev = |n: usize| i.checked_sub(n).map(|j| &self.tokens[j].tok);
-        let after_dot = prev(1) == Some(&Tok::Dot);
         // `Shape::Circle`: the variant of that enum, not one with the same name elsewhere.
         let owner = match (prev(1), prev(2)) {
-            (Some(Tok::ColonColon), Some(Tok::TypeIdent(owner))) => Some(owner.as_str()),
+            (Some(Tok::ColonColon), Some(Tok::TypeIdent(owner))) => Some(owner.clone()),
             _ => None,
         };
+        Some(Name {
+            name: name.to_string(),
+            owner,
+            after_dot: prev(1) == Some(&Tok::Dot),
+            is_type: type_ident(&token.tok).is_some(),
+        })
+    }
 
-        let named: Vec<&Decl> = self.decls.iter().filter(|d| d.name == name).collect();
+    /// The declarations of this file that `name` may refer to. `used_at` is where the
+    /// name stands when it is used in this same file: only there can it be a parameter.
+    pub fn find(&self, name: &Name, used_at: Option<usize>) -> Vec<&Decl> {
+        let named: Vec<&Decl> = self.decls.iter().filter(|d| d.name == name.name).collect();
         let pick = |keep: &dyn Fn(&Decl) -> bool| named.iter().copied().filter(|d| keep(d)).collect::<Vec<_>>();
-        let narrowed = if let Some(owner) = owner {
-            pick(&|d| d.container.as_deref() == Some(owner))
-        } else if after_dot {
+        let local = |d: &Decl| matches!(d.kind, Kind::Parameter | Kind::TypeParameter);
+        let narrowed = if let Some(owner) = &name.owner {
+            pick(&|d| d.container.as_deref() == Some(owner.as_str()))
+        } else if name.after_dot {
             pick(&|d| matches!(d.kind, Kind::Method | Kind::Property))
-        } else if type_ident(&token.tok).is_some() {
-            pick(&|d| matches!(d.kind, Kind::Struct | Kind::Enum | Kind::Interface | Kind::TypeParameter | Kind::EnumMember))
+        } else if name.is_type {
+            pick(&|d| match d.kind {
+                Kind::Struct | Kind::Enum | Kind::Interface | Kind::EnumMember => true,
+                Kind::TypeParameter => used_at.is_some(),
+                _ => false,
+            })
         } else {
             // A parameter belongs to the nearest function above.
-            let param = named.iter().copied().filter(|d| d.kind == Kind::Parameter && d.start <= offset).last();
+            let param = used_at.and_then(|at| named.iter().copied().filter(|d| d.kind == Kind::Parameter && d.start <= at).last());
             match param {
                 Some(param) => vec![param],
                 None => pick(&|d| d.kind == Kind::Function),
             }
         };
-        if narrowed.is_empty() { pick(&|d| d.kind != Kind::Parameter && d.kind != Kind::TypeParameter) } else { narrowed }
+        if narrowed.is_empty() { pick(&|d| !local(d)) } else { narrowed }
     }
+
+    /// The declarations of this file that the name at `offset` may refer to.
+    #[cfg(test)]
+    pub fn definitions(&self, offset: usize) -> Vec<&Decl> {
+        self.name_at(offset).map_or(Vec::new(), |name| self.find(&name, Some(offset)))
+    }
+}
+
+/// A name in the source, with what is needed to tell which declaration it means.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Name {
+    pub name: String,
+    /// `Shape` in `Shape::Circle`.
+    pub owner: Option<String>,
+    /// Whether it follows a `.`: a field or a method.
+    pub after_dot: bool,
+    /// Whether it starts uppercase.
+    pub is_type: bool,
 }
 
 #[cfg(test)]
@@ -599,7 +646,7 @@ int main() {
 
     #[test]
     fn declarations_are_found() {
-        let scan = scan(SRC);
+        let scan = scan(SRC, &[]);
         let found: Vec<(&str, Kind, Option<&str>)> =
             scan.decls.iter().map(|d| (d.name.as_str(), d.kind, d.container.as_deref())).collect();
         assert_eq!(
@@ -626,7 +673,7 @@ int main() {
 
     #[test]
     fn tokens_are_classified() {
-        let scan = scan(SRC);
+        let scan = scan(SRC, &[]);
         let kind = |needle: &str| kind_of(&scan, SRC, needle);
         assert_eq!(kind("type Vec2"), (Kind::Keyword, 0));
         assert_eq!(kind("Vec2 {"), (Kind::Struct, MOD_DECLARATION));
@@ -657,7 +704,7 @@ int main() {
     #[test]
     #[should_panic(expected = "is not in the source")]
     fn the_test_helper_rejects_missing_text() {
-        let scan = scan(SRC);
+        let scan = scan(SRC, &[]);
         kind_of(&scan, SRC, "not there at all");
     }
 
@@ -676,7 +723,7 @@ int main() {
 
     #[test]
     fn definitions_follow_names() {
-        let scan = scan(SRC);
+        let scan = scan(SRC, &[]);
         let at = |needle: &str| SRC.find(needle).unwrap() + 1;
         let names = |offset: usize| scan.definitions(offset).iter().map(|d| (d.kind, d.start)).collect::<Vec<_>>();
 
@@ -685,6 +732,38 @@ int main() {
         assert_eq!(names(at("first;")), vec![(Kind::Parameter, SRC.find("first").unwrap())]);
         assert_eq!(names(at("x;\n    return 0")), vec![(Kind::Property, SRC.find("x;").unwrap())]);
         assert_eq!(names(at("return")), Vec::new());
+    }
+
+    #[test]
+    fn imported_declarations_are_known() {
+        let library = scan("public type Rect {
+    public int width;
+}
+
+public int double_area(ref Rect rect) {
+    return 0;
+}
+", &[]);
+        let src = "import geometry::shapes;
+
+int main() {
+    Rect room = new Rect(4);
+    return double_area(ref room);
+}
+";
+        let scan = scan(src, &[&library]);
+        assert_eq!(kind_of(&scan, src, "geometry"), (Kind::Namespace, 0));
+        assert_eq!(kind_of(&scan, src, "shapes"), (Kind::Namespace, 0));
+        assert_eq!(kind_of(&scan, src, "Rect room"), (Kind::Struct, 0));
+        assert_eq!(kind_of(&scan, src, "room ="), (Kind::Variable, MOD_DECLARATION));
+        // The document does not declare them, the imported file does.
+        assert_eq!(scan.definitions(src.find("double_area").unwrap()), Vec::<&Decl>::new());
+        let name = scan.name_at(src.find("double_area").unwrap()).unwrap();
+        let found = library.find(&name, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, Kind::Function);
+        let name = scan.name_at(src.find("Rect room").unwrap()).unwrap();
+        assert_eq!(library.find(&name, None)[0].kind, Kind::Struct);
     }
 
     #[test]
