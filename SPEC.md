@@ -522,8 +522,11 @@ How it works:
   with memory it allocated and never freed says so and exits with code 102. The
   compiler's own end-to-end tests all run with it on. It counts what `heap`, `List` and
   `String` allocate, not what a program takes from C itself (`malloc` through `extern`).
-- Not supported: taking a part that owns something out of a temporary
-  (`String name = make_person().name;`). Store the value in a variable first.
+- A part can be taken out of a temporary: `String name = make_person().name;` moves the
+  name out and releases the rest of the person right away. This works through fields and
+  tuple parts (`make_pair().0`, `make_outer().inner.name`, `maybe_person()?.name`).
+  It is refused for a type with its own `drop`, which needs the whole value, and through
+  a `heap<T>` or an array; store the value in a variable first in those cases.
 - `main` may return `void`, a number (the exit code), or a `T!` (exit code 1 on error).
 - `+`, `-`, `*`, `/` and `%` on whole numbers stop the program (exit code 101) when the
   result does not fit the type or the divisor is zero. `hklc build --release` and

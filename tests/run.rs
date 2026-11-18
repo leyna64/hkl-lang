@@ -777,3 +777,52 @@ fn the_leak_check_catches_a_leak() {
     let Some((_, code)) = run("no_leak", tidy) else { return };
     assert_eq!(code, 0);
 }
+
+#[test]
+fn a_part_can_be_taken_out_of_a_temporary() {
+    let decls = format!(
+        "{SHOW}
+        type Res {{ int id; }}
+        extend Res with Drop {{ void drop(borrow self) {{ show(-self.id); }} }}
+        type Person {{ String name; Res badge; int age; }}
+        type Team {{ Person lead; Res room; }}
+        Person person(copy int id) {{ return new Person(new String(\"Ada\"), new Res(copy id), 36); }}
+        Person? maybe(copy int id) {{ return person(copy id); }}
+        Team team() {{ return new Team(person(30), new Res(31)); }}
+        (Res, Res) pair() {{ return (new Res(40), new Res(41)); }}
+        int badge_of(move Res badge) {{ return badge.id; }}
+        Res? through_check() {{ Res badge = maybe(50)?.badge; return move badge; }}"
+    );
+    let body = "
+        String name = person(1).name; show(100);
+        println((ref name).as_str());
+        Res badge = person(2).badge; show(200);
+        show(copy person(3).age); show(300);
+        show(badge_of(person(4).badge)); show(400);
+        String lead = team().lead.name; show(500);
+        Res second = pair().1; show(600);
+        switch by through_check() { some found => { show(copy found.id); } none => { } } show(700);";
+    let Some(text) = output("parts", &decls, body) else { return };
+    // Taking the name releases the badge at once; taking the badge keeps it.
+    let expected = "\
+-1\n100\nAda\n\
+200\n\
+36\n-3\n300\n\
+-4\n4\n400\n\
+-31\n-30\n500\n\
+-40\n600\n\
+50\n-50\n700\n\
+-41\n-2\n";
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn a_part_of_a_temporary_with_its_own_destructor_stays() {
+    let source = "type Guard { String label; } extend Guard with Drop { void drop(borrow self) { } }
+        Guard guard() { return new Guard(new String(\"g\")); }
+        int main() { String label = guard().label; return 0; }";
+    let full = driver::with_prelude(source);
+    let checked = driver::check(&full).unwrap_or_else(|d| panic!("{:?}", d));
+    let diags = driver::emit_c(&checked).expect_err("expected the code generator to refuse this");
+    assert!(diags.iter().any(|d| d.msg.contains("has its own `drop`")), "{diags:#?}");
+}

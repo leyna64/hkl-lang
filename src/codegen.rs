@@ -1117,6 +1117,74 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `make_person().name`, used by value: moves a part that owns something out of a
+    /// temporary. The part becomes a temporary of its own and everything else in the old
+    /// one is released right away. A value that is not such a part is returned unchanged.
+    fn take_part(&mut self, value: Val, span: Span) -> Val {
+        // The temporary this value is a part of: the longest one whose code it starts with.
+        let whole = self
+            .owned
+            .keys()
+            .filter(|temp| value.code.starts_with(&format!("{temp}.")) || value.code.starts_with(&format!("{temp}->")))
+            .max_by_key(|temp| temp.len())
+            .cloned();
+        let Some(whole) = whole else { return value };
+        let owner = self.scopes.iter().rev().flat_map(|scope| scope.iter().rev()).find(|l| l.name.is_empty() && l.c == whole).cloned();
+        let (Some(owner), Some(path)) = (owner, value.code.strip_prefix(&format!("{whole}."))) else {
+            self.unsupported(
+                "taking a part that owns something out of a `heap` value that is not stored in a variable: store the value first",
+                span,
+            );
+            return value;
+        };
+
+        // Walk from the temporary down to the part, collecting everything beside the way.
+        let mut prefix = whole.clone();
+        let mut ty = owner.ty.clone();
+        let mut beside: Vec<(String, Ty)> = Vec::new();
+        for step in path.split('.') {
+            let fields: Option<Vec<(String, Ty)>> = match &ty {
+                // A type with its own destructor expects to be whole when it runs.
+                Ty::Named(name, _) if self.impls.contains(&(name.clone(), "Drop".to_string())) => {
+                    self.unsupported(
+                        &format!("taking a part out of a `{name}` that is not stored in a variable: `{name}` has its own `drop`, which needs the whole value"),
+                        span,
+                    );
+                    return value;
+                }
+                Ty::Named(..) => self.fields_of(&ty),
+                Ty::Tuple(parts) => Some(parts.iter().enumerate().map(|(i, t)| (format!("_{i}"), t.clone())).collect()),
+                _ => None,
+            };
+            let next = fields.as_ref().and_then(|fields| fields.iter().find(|(name, _)| name == step)).map(|(_, t)| t.clone());
+            let (Some(fields), Some(next)) = (fields, next) else {
+                self.unsupported(
+                    "taking this part out of a value that is not stored in a variable: store the value first",
+                    span,
+                );
+                return value;
+            };
+            for (name, field_ty) in fields {
+                if name != step && self.droppable(&field_ty) {
+                    beside.push((format!("{prefix}.{name}"), field_ty));
+                }
+            }
+            prefix = format!("{prefix}.{step}");
+            ty = next;
+        }
+
+        let part = self.temp(&value.code, &value.ty, span);
+        self.own(&part, &value.ty);
+        for (code, field_ty) in beside {
+            let f = self.drop_fn(&field_ty, span);
+            self.line(format!("{f}(&{code});"));
+        }
+        if let Some(live) = owner.live {
+            self.line(format!("{live} = false;"));
+        }
+        Val { code: part, ty: value.ty, lvalue: true }
+    }
+
     /// Generates an expression whose value nobody takes.
     fn discard(&mut self, expr: &'a Expr) {
         let value = self.expr(expr, false);
@@ -1375,15 +1443,9 @@ impl<'a> Gen<'a> {
         // Used by value, a temporary is taken over: it is not released at the end of
         // the statement.
         let by_value = !matches!(to, Ty::Ref(_) | Ty::Borrow(_)) && !matches!(value.ty, Ty::Ref(_) | Ty::Borrow(_));
+        let value = if by_value && self.droppable(&value.ty) { self.take_part(value, span) } else { value };
         if by_value {
             self.consume(&value.code);
-            let part_of_temporary = self.owned.keys().any(|temp| value.code.starts_with(&format!("{temp}.")));
-            if part_of_temporary && self.droppable(&value.ty) {
-                self.unsupported(
-                    "taking a part that owns something out of a value that is not stored in a variable: store the value first",
-                    span,
-                );
-            }
         }
         match to {
             Ty::Ref(inner) | Ty::Borrow(inner) => {
