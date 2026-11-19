@@ -2032,10 +2032,11 @@ show(wait invoke checksum(\"abc\"));
 fn the_tasks_of_a_function_are_done_when_it_returns() {
     let decls = format!(
         "{SHOW}
-Cell<int> hits;
+import std::sync;
+Atomic hits = new Atomic(0);
 routine void bump() {{
     for (int i in 0..1000) {{
-        atomic_add((ref hits).place(), 1);
+        (ref hits).add(1);
     }}
 }}
 void all() {{
@@ -2048,7 +2049,7 @@ routine int! careful(copy int n) {{ if n > 2 {{ return Error::InvalidArgument; }
     );
     let body = "
 all();
-show(atomic_load((ref hits).place()));
+show((ref hits).get());
 int! good = wait invoke careful(1);
 int! bad = wait invoke careful(5);
 switch by good { ok n => { show(copy n); } error e => { show(-1); } }
@@ -2143,4 +2144,210 @@ fn tasks_are_checked() {
     );
     fails("routine<none><big> void f() { } int main() { return 0; }", "the size of the stack is a whole number that is known when the program is compiled");
     fails("int n = 3; routine<none><n> void f() { } int main() { return 0; }", "the size of the stack is a whole number that is known when the program is compiled");
+}
+
+#[test]
+fn tasks_share_through_the_standard_library() {
+    let decls = r####"import std::io;
+import std::list;
+import std::string;
+import std::sync;
+
+Atomic hits = new Atomic(0);
+Lock<List<int>> seen = new Lock<List<int>>(new List<int>());
+
+routine void count(copy int n) {
+    for (int i in 0..n) {
+        (ref hits).add(1);
+    }
+    (ref seen).change(function void(borrow List<int> list) with (copy n) { (borrow list).push(copy n); });
+}
+
+routine void produce(move Sender<String> out, copy int n) {
+    for (int i in 0..n) {
+        (ref out).send(format "item {i}");
+    }
+}
+
+routine int total(ref Shared<List<int>> numbers) {
+    mut int sum = 0;
+    ref List<int> list = (ref numbers).get();
+    for (int i in 0..(ref list).len()) {
+        sum += list[i];
+    }
+    return sum;
+}
+
+"####;
+    let body = r####"
+    group tasks;
+    for (int i in 0..6) {
+        invoke count(500) in tasks;
+    }
+    wait tasks;
+    print_int((ref hits).get());
+    println("");
+    List<int> all = (ref seen).get();
+    print_int((ref all).len());
+    println("");
+
+    Channel<String> pipe = new Channel<String>(2);
+    Receiver<String> items = (ref pipe).receiver();
+    invoke produce((ref pipe).sender(), 5) in tasks;
+    invoke produce((ref pipe).sender(), 5) in tasks;
+    mut int got = 0;
+    for (int i in 0..10) {
+        switch by (ref items).next() {
+            some text => { got += (ref text).len(); }
+            none => {}
+        }
+    }
+    wait tasks;
+    print_int(copy got);
+    println("");
+
+    mut List<int> numbers = new List<int>();
+    (borrow numbers).push(4);
+    (borrow numbers).push(38);
+    Shared<List<int>> shared = new Shared<List<int>>(move numbers);
+    int a = invoke total(ref shared) in tasks;
+    int b = invoke total(ref shared) in tasks;
+    wait tasks;
+    print_int(a + b);
+    println("");
+    "####;
+    let Some(text) = output("tasks_sync", decls, body) else { return };
+    assert_eq!(text, "3000
+6
+60
+84
+");
+}
+
+#[test]
+fn tasks_are_asked_to_stop() {
+    let decls = r####"import std::io;
+import std::string;
+import std::sync;
+import std::time;
+
+Atomic rounds = new Atomic(0);
+Atomic stopped = new Atomic(0);
+
+routine void! patient() {
+    for (int i in 0..1000) {
+        (ref rounds).add(1);
+        pause(10)?;
+    }
+    return;
+}
+
+routine void spin() {
+    switch by patient() {
+        ok => {}
+        error e => {
+            if e == Error::Cancelled { (ref stopped).add(1); }
+        }
+    }
+}
+
+routine void! reader(move Receiver<int> values) {
+    int first = (ref values).receive()?;
+    return;
+}
+
+void! fails() {
+    invoke spin();
+    invoke spin();
+    int never = invoke_fail()?;
+    return;
+}
+
+int! invoke_fail() {
+    return Error::NotFound;
+}
+
+"####;
+    let body = r####"
+    group tasks;
+    invoke spin() in tasks;
+    invoke spin() in tasks;
+    switch by pause(60) { ok => {} error e => {} }
+    cancel tasks;
+    wait tasks;
+    print_int((ref stopped).get());
+    println("");
+
+    group timed;
+    (ref timed).limit(50);
+    invoke spin() in timed;
+    wait timed;
+    print_int((ref stopped).get());
+    println("");
+
+    Channel<int> pipe = new Channel<int>(1);
+    Sender<int> keep = (ref pipe).sender();
+    void! result = invoke reader((ref pipe).receiver()) in tasks;
+    cancel tasks;
+    wait tasks;
+    switch by result { ok => { println("ok"); } error e => { println(if e == Error::Cancelled { "cancelled"; } else { "other"; }); } }
+
+    switch by fails() { ok => {} error e => { println("failed"); } }
+    print_int((ref stopped).get());
+    println("");
+    "####;
+    let Some(text) = output("tasks_cancel", decls, body) else { return };
+    assert_eq!(text, "2
+3
+cancelled
+failed
+5
+");
+}
+
+#[test]
+fn what_goes_to_another_task_is_checked() {
+    let source = with_std(r####"import std::io;
+import std::list;
+import std::sync;
+
+type Raw { ptr<int> at; }
+mut int counter = 0;
+Cell<int> cell = new Cell<int>(0);
+Atomic fine = new Atomic(0);
+
+routine void takes_raw(copy Raw raw) { }
+routine void takes_fn(copy function<void()> work) { }
+routine void shares_cell(ref Cell<int> c) { }
+routine ptr<int> gives_raw() { return 0 as ptr<int>; }
+routine void okay(ref Atomic a, move List<int> list, borrow Cell<int> c) { }
+routine T pass<T>(move T value) { return value; }
+routine void uses() {
+    counter += 1;
+    counter += 1;
+    (ref cell).set(1);
+    (ref fine).add(1);
+}
+
+int main() {
+    Raw raw = new Raw(0 as ptr<int>);
+    Raw back = wait invoke pass::<Raw>(move raw);
+    int n = wait invoke pass::<int>(3);
+    return n;
+}
+"####);
+    let diags = driver::check(&source).err().expect("expected errors");
+    let said: Vec<&str> = diags.iter().map(|d| d.msg.as_str()).collect();
+    for wanted in [
+        "a routine cannot take a `Raw`: it cannot be sent to another task",
+        "a routine cannot take a `function<void()>`: it cannot be sent to another task",
+        "a routine cannot take a `Cell<int>` by `ref`: it cannot be shared between tasks",
+        "the result of a routine goes to another task, and a `ptr<int>` cannot be sent to one",
+        "`counter` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks",
+        "the module-level variable `cell` is a `Cell<int>`, which cannot be shared between tasks, so a routine cannot use it",
+        "the result of a routine goes to another task, and a `Raw` cannot be sent to one",
+    ] {
+        assert!(said.contains(&wanted), "expected {wanted:?} in {said:#?}");
+    }
+    assert_eq!(diags.iter().filter(|d| !d.is_warning).count(), 7, "{said:#?}");
 }

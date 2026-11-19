@@ -907,12 +907,13 @@ public void params_in(ref Ty ty, borrow List<String> out) {
         Ty::Dynamic items => { params_in_each(ref items, borrow out); }
         Ty::Failable inner => { params_in(ref inner, borrow out); }
         Ty::Heap inner => { params_in(ref inner, borrow out); }
-        Ty::Ptr inner => { params_in(ref inner, borrow out); }
-        Ty::Slice inner => { params_in(ref inner, borrow out); }
-        Ty::Ref inner => { params_in(ref inner, borrow out); }
         Ty::Borrow inner => { params_in(ref inner, borrow out); }
         Ty::Range inner => { params_in(ref inner, borrow out); }
         Ty::Array (inner, length) => { params_in(ref inner, borrow out); }
+        // Copying a pointer, a reference or a view copies none of what it leads to.
+        Ty::Ptr => {}
+        Ty::Slice => {}
+        Ty::Ref => {}
         Ty::Errorable (value, wrong) => {
             params_in(ref value, borrow out);
             params_in(ref wrong, borrow out);

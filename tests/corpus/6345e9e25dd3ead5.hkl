@@ -1,0 +1,75 @@
+import std::io;
+import std::string;
+import std::sync;
+import std::time;
+
+Atomic rounds = new Atomic(0);
+Atomic stopped = new Atomic(0);
+
+routine void! patient() {
+    for (int i in 0..1000) {
+        (ref rounds).add(1);
+        pause(10)?;
+    }
+    return;
+}
+
+routine void spin() {
+    switch by patient() {
+        ok => {}
+        error e => {
+            if e == Error::Cancelled { (ref stopped).add(1); }
+        }
+    }
+}
+
+routine void! reader(move Receiver<int> values) {
+    int first = (ref values).receive()?;
+    return;
+}
+
+void! fails() {
+    invoke spin();
+    invoke spin();
+    int never = invoke_fail()?;
+    return;
+}
+
+int! invoke_fail() {
+    return Error::NotFound;
+}
+
+
+int main() {
+
+    group tasks;
+    invoke spin() in tasks;
+    invoke spin() in tasks;
+    switch by pause(60) { ok => {} error e => {} }
+    cancel tasks;
+    wait tasks;
+    print_int((ref stopped).get());
+    println("");
+
+    group timed;
+    (ref timed).limit(50);
+    invoke spin() in timed;
+    wait timed;
+    print_int((ref stopped).get());
+    println("");
+
+    Channel<int> pipe = new Channel<int>(1);
+    Sender<int> keep = (ref pipe).sender();
+    void! result = invoke reader((ref pipe).receiver()) in tasks;
+    cancel tasks;
+    wait tasks;
+    switch by result { ok => { println("ok"); } error e => { println(if e == Error::Cancelled { "cancelled"; } else { "other"; }); } }
+
+    switch by fails() { ok => {} error e => { println("failed"); } }
+    print_int((ref stopped).get());
+    println("");
+    
+return 0;
+}
+
+import std::io; import std::list; import std::string;

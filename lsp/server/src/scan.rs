@@ -431,6 +431,9 @@ impl Scanner<'_> {
                         Kw::True | Kw::False | Kw::NoneValue => (Kind::Keyword, MOD_LITERAL),
                         Kw::Copy | Kw::Deep | Kw::Ref | Kw::Borrow | Kw::Move => (Kind::Keyword, MOD_PASSING),
                         Kw::Return
+                        | Kw::Invoke
+                        | Kw::Wait
+                        | Kw::Cancel
                         | Kw::Switch
                         | Kw::By
                         | Kw::Default

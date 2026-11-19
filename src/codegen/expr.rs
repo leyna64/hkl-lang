@@ -1634,6 +1634,7 @@ impl<'a> Gen<'a> {
         match value.ty.clone() {
             Ty::Failable(inner_ty) => {
                 self.when(&bad, |g| {
+                    g.cancel_own_tasks();
                     g.drops_down_to(0);
                     g.ret(&format!("{ret_ll} zeroinitializer"));
                 });
@@ -1650,6 +1651,7 @@ impl<'a> Gen<'a> {
                     let error = g.convert_error(error, &error_ty, &wanted, span);
                     let wanted_ll = g.ll(&wanted, span);
                     let failed = g.def(format!("insertvalue {ret_ll} zeroinitializer, {wanted_ll} {error}, {at}"));
+                    g.cancel_own_tasks();
                     g.drops_down_to(0);
                     g.ret(&format!("{ret_ll} {failed}"));
                 });

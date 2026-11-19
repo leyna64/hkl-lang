@@ -197,6 +197,19 @@ type Checker {
     // Whether the function that was called last is a routine: 1 yes, 0 no, -1 if
     // what was called is not a function that is named there.
     int called_routine;
+    // What the function that was called last takes, with the generic parameters put
+    // in: its receiver first, if it has one. And whether it is generic. Nothing if
+    // `has_called_params` is false.
+    bool has_called_params;
+    List<Ty> called_params;
+    bool called_generic;
+    // The function being checked is a routine.
+    bool in_routine;
+    // The types that say themselves that they can be sent to another task (`Send`)
+    // or shared between tasks (`Share`), by "Type Send" or "Type Share": where in
+    // `marks` it is. For each generic argument of the type: what the `extend` asks of it.
+    Map<String, int> mark_keys;
+    List<List<List<String>>> marks;
     // How the names of the `switch by` arm being checked have what they name.
     Naming naming;
     // The character literals of the program, by where they are written.
@@ -227,7 +240,8 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         move modes, new List<Diag>(), new List<FnAt>(), new List<int>(), new List<Owner>(), new List<int>(),
         new List<String>(), no_bounds(), Ty::Unknown, false, void_ty(), false,
         new List<List<Local>>(), 0, 0, Ty::Unknown, false, 0,
-        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1, Naming::View,
+        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1,
+        false, new List<Ty>(), false, false, new Map<String, int>(), new List<List<List<String>>>(), Naming::View,
         new Map<Span, char>(), move file_starts, 0, new List<bool>());
     collect(borrow c, ref module);
     for (int i in 0..(ref module.items).len()) {
@@ -642,6 +656,9 @@ void collect(borrow Checker c, ref Module module) {
                                     (borrow c.from_keys).push(new String(ref key));
                                     (borrow c.from_sources).push(lower(ref path.generics[0], ref generics, true, ref self_ty));
                                 }
+                                if (ref interface_name).equals("Send") || (ref interface_name).equals("Share") {
+                                    note_marks(borrow c, ref decl, ref key, ref interface_name);
+                                }
                                 String both = format "{key} {interface_name}";
                                 if !(ref c.impls).contains(ref both) {
                                     (borrow c.impls).insert(move both, true);
@@ -670,6 +687,40 @@ void collect(borrow Checker c, ref Module module) {
             }
             default => {}
         }
+    }
+}
+
+// `extend<T: Send> Lock<T> with Share`: what each argument must be.
+void note_marks(borrow Checker c, ref ExtendDecl decl, ref str key, ref str interface_name) {
+    Bounds asked = bounds_of(ref decl.generics);
+    mut List<List<String>> per_argument = new List<List<String>>();
+    switch by decl.target.kind {
+        TypeKind::Path target => {
+            for (int i in 0..(ref target.generics).len()) {
+                mut List<String> wanted = new List<String>();
+                switch by target.generics[i].kind {
+                    TypeKind::Path named => {
+                        if (ref named.segments).len() == 1 {
+                            int at = bounds_index(ref asked, ref named.segments[0]);
+                            if at >= 0 {
+                                wanted = deep asked.interfaces[at];
+                            }
+                        }
+                    }
+                    default => {}
+                }
+                (borrow per_argument).push(move wanted);
+            }
+        }
+        default => {}
+    }
+    String both = format "{key} {interface_name}";
+    int at = index_of(ref c.mark_keys, ref both);
+    if at >= 0 {
+        c.marks[at] = move per_argument;
+    } else {
+        (borrow c.mark_keys).insert(move both, (ref c.marks).len());
+        (borrow c.marks).push(move per_argument);
     }
 }
 
@@ -852,6 +903,40 @@ void check_function(borrow Checker c, ref Module module, copy int id) {
 // Checks a function whose types are `sig`. `self_ty` is the type of the block it is
 // declared in, if `owned`.
 void check_body(borrow Checker c, ref Module module, ref FnDecl decl, move Sig sig, copy bool owned, move Ty self_ty) {
+    c.in_routine = switch by decl.as_routine { some r => true, none => false, };
+    // What a routine takes and gives goes from one task to another.
+    if c.in_routine {
+        mut bool receiver_seen = false;
+        for (int i in 0..(ref decl.params).len()) {
+            switch by decl.params[i].kind {
+                ParamKind::SelfParam => {
+                    if !receiver_seen && owned {
+                        Ty receiver = with_mode(copy decl.params[i].passing, deep self_ty);
+                        task_fit(borrow c, ref module, ref receiver, copy decl.params[i].span);
+                    }
+                    receiver_seen = true;
+                }
+                default => {}
+            }
+        }
+        mut int next = 0;
+        for (int i in 0..(ref decl.params).len()) {
+            switch by decl.params[i].kind {
+                ParamKind::SelfParam => {}
+                default => {
+                    if next < (ref sig.params).len() {
+                        task_fit(borrow c, ref module, ref sig.params[next], copy decl.params[i].span);
+                    }
+                    next += 1;
+                }
+            }
+        }
+        mut List<String> seen = new List<String>();
+        if !fits_task(ref c, ref module, ref sig.ret, false, borrow seen) {
+            Ty ret = deep sig.ret;
+            fail(borrow c, ref format "the result of a routine goes to another task, and a `{ret}` cannot be sent to one", copy decl.ret.ty.span);
+        }
+    }
     c.tparams = deep sig.tparams;
     c.bounds = deep sig.bounds;
     c.has_self_ty = copy owned;
@@ -1039,7 +1124,21 @@ Ty check_block(borrow Checker c, ref Module module, ref Block block) {
 Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Expr>? tasks, copy Span span) {
     InvokeKind kind = take_invoke_as(borrow c, copy span);
     c.called_routine = -1;
+    c.has_called_params = false;
     Ty ret = infer(borrow c, ref module, ref call);
+    // A generic routine is checked here, where the types it is used with are known.
+    bool had_params = copy c.has_called_params;
+    c.has_called_params = false;
+    List<Ty> params = replace(borrow c.called_params, new List<Ty>());
+    if had_params && c.called_generic {
+        for (int i in 0..(ref params).len()) {
+            task_fit(borrow c, ref module, ref params[i], copy call.span);
+        }
+        mut List<String> seen = new List<String>();
+        if !fits_task(ref c, ref module, ref ret, false, borrow seen) {
+            fail(borrow c, ref format "the result of a routine goes to another task, and a `{ret}` cannot be sent to one", copy call.span);
+        }
+    }
     int called = copy c.called_routine;
     c.called_routine = -1;
     if called == 0 {
@@ -1083,6 +1182,141 @@ Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Exp
         }
     }
     return Ty::Unknown;
+}
+
+// Reports a parameter of a routine whose type cannot go to another task the way
+// it is passed.
+void task_fit(borrow Checker c, ref Module module, ref Ty param, copy Span span) {
+    mut List<String> seen = new List<String>();
+    switch by param {
+        // The borrow checker keeps everything else away from the value.
+        Ty::Borrow => {}
+        Ty::Ref inner => {
+            if !fits_task(ref c, ref module, ref inner, true, borrow seen) {
+                Ty shown = same(ref inner);
+                fail(borrow c, ref format "a routine cannot take a `{shown}` by `ref`: it cannot be shared between tasks", copy span);
+            }
+        }
+        default => {
+            if !fits_task(ref c, ref module, ref param, false, borrow seen) {
+                Ty shown = deep param;
+                fail(borrow c, ref format "a routine cannot take a `{shown}`: it cannot be sent to another task", copy span);
+            }
+        }
+    }
+}
+
+// Whether a value of this type can be sent to another task, or with `share`,
+// whether tasks can use one such value together. It follows from what the type
+// is made of; a type that is built on `ptr` says so itself with
+// `extend ... with Send` and `extend ... with Share`.
+bool fits_task(ref Checker c, ref Module module, ref Ty ty, copy bool share, borrow List<String> seen) {
+    switch by ty {
+        Ty::Ptr => { return false; }
+        Ty::Function => { return false; }
+        // A reference lets its holder read: that is sharing.
+        Ty::Ref inner => { return fits_task(ref c, ref module, ref inner, true, borrow seen); }
+        Ty::Slice inner => { return fits_task(ref c, ref module, ref inner, true, borrow seen); }
+        Ty::Borrow inner => { return !share && fits_task(ref c, ref module, ref inner, false, borrow seen); }
+        Ty::Heap inner => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
+        Ty::Failable inner => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
+        Ty::Array (inner, length) => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
+        Ty::Range inner => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
+        Ty::Errorable (value, wrong) => {
+            return fits_task(ref c, ref module, ref value, copy share, borrow seen) && fits_task(ref c, ref module, ref wrong, copy share, borrow seen);
+        }
+        Ty::Tuple items => { return all_fit_task(ref c, ref module, ref items, copy share, borrow seen); }
+        Ty::Variant (name, variant) => {
+            Ty whole = Ty::Named(new String(ref name), new List<Ty>());
+            return fits_task(ref c, ref module, ref whole, copy share, borrow seen);
+        }
+        Ty::Dynamic items => { return all_fit_task(ref c, ref module, ref items, copy share, borrow seen); }
+        Ty::Named (name, args) => { return named_fits_task(ref c, ref module, ref ty, ref name, ref args, copy share, borrow seen); }
+        // Numbers, texts, and what is not known yet: a generic parameter is
+        // checked where the routine is used.
+        default => {}
+    }
+    return true;
+}
+
+bool all_fit_task(ref Checker c, ref Module module, ref List<Ty> items, copy bool share, borrow List<String> seen) {
+    for (int i in 0..(ref items).len()) {
+        if !fits_task(ref c, ref module, ref items[i], copy share, borrow seen) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// `fits_task` for a type with a name.
+bool named_fits_task(ref Checker c, ref Module module, ref Ty ty, ref str name, ref List<Ty> args, copy bool share, borrow List<String> seen) {
+    str which = if share { "Share"; } else { "Send"; };
+    String both = format "{name} {which}";
+    int marked = index_of(ref c.mark_keys, ref both);
+    if marked >= 0 {
+        ref List<List<String>> asked = ref c.marks[marked];
+        for (int i in 0..(ref args).len()) {
+            if i >= (ref asked).len() {
+                continue;
+            }
+            for (int k in 0..(ref asked[i]).len()) {
+                ref String bound = ref asked[i][k];
+                if (ref bound).equals("Send") && !fits_task(ref c, ref module, ref args[i], false, borrow seen) {
+                    return false;
+                }
+                if (ref bound).equals("Share") && !fits_task(ref c, ref module, ref args[i], true, borrow seen) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    // The one type that is changed through a `ref`.
+    if name == "Cell" {
+        return !share && all_fit_task(ref c, ref module, ref args, false, borrow seen);
+    }
+    str shared = if share { "true"; } else { "false"; };
+    String key = format "{ty} {shared}";
+    if !see(borrow seen, ref key) {
+        return true;
+    }
+    int struct_item = index_of(ref c.structs, ref name);
+    if struct_item >= 0 {
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        List<String> tparams = type_param_names(ref decl.generics);
+        TyMap map = struct_map(ref decl, ref ty);
+        for (int i in 0..(ref decl.fields).len()) {
+            Ty written = lower(ref decl.fields[i].ty, ref tparams, false, Ty::Unknown);
+            Ty field = subst(ref written, ref map);
+            if !fits_task(ref c, ref module, ref field, copy share, borrow seen) {
+                return false;
+            }
+        }
+        return true;
+    }
+    int enum_item = index_of(ref c.enums, ref name);
+    if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        List<String> tparams = type_param_names(ref decl.generics);
+        mut TyMap map = no_types();
+        if (ref args).len() == (ref tparams).len() {
+            for (int i in 0..(ref tparams).len()) {
+                map_set(borrow map, ref tparams[i], deep args[i]);
+            }
+        }
+        for (int i in 0..(ref decl.variants).len()) {
+            for (int k in 0..(ref decl.variants[i].payload).len()) {
+                Ty written = lower(ref decl.variants[i].payload[k], ref tparams, false, Ty::Unknown);
+                Ty part = subst(ref written, ref map);
+                if !fits_task(ref c, ref module, ref part, copy share, borrow seen) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    // A value of an interface: nothing says what is behind it.
+    return false;
 }
 
 // Takes out what the place an `invoke` stands in makes of its result; a handle if
@@ -1979,7 +2213,16 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
     ref String first = ref segments[0].name;
     if (ref segments).len() == 1 {
         if has_local(ref c, ref first) {
-            return local_type(ref c, ref first);
+            Ty ty = local_type(ref c, ref first);
+            // A module-level variable that is not `mut` is one value for all tasks.
+            bool global = local_scope(ref c, ref first) == -1;
+            if c.in_routine && global && !local_mutable(ref c, ref first) {
+                mut List<String> seen = new List<String>();
+                if !fits_task(ref c, ref module, ref ty, true, borrow seen) {
+                    fail(borrow c, ref format "the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it", copy span);
+                }
+            }
+            return ty;
         }
         // The name of a function, without a call, is that function as a value.
         int id = index_of(ref c.fns, ref first);
@@ -2113,7 +2356,6 @@ bool text_less(ref str first, ref str second) {
 
 // Checks the arguments of a call against a signature and returns the result type.
 Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref List<Expr> args, ref str what, copy Span span) {
-    c.called_routine = if sig.is_routine && !sig.is_extern { 1; } else { 0; };
     mut TyMap map = move given;
     for (int i in 0..(ref sig.tparams).len()) {
         if map_index(ref map, ref sig.tparams[i]) < 0 {
@@ -2177,6 +2419,16 @@ Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref 
         (borrow c.info.call_maps).insert(copy span, deep map);
         (borrow c.calls).push(new CallRecord(copy c.current_fn, copy sig.id, deep map, new String(ref what), copy span));
     }
+    // For an `invoke`: what was called. Set last, after the arguments, which may
+    // be calls themselves.
+    c.called_routine = if sig.is_routine && !sig.is_extern { 1; } else { 0; };
+    mut List<Ty> params = new List<Ty>();
+    for (int i in 0..(ref sig.params).len()) {
+        (borrow params).push(subst(ref sig.params[i], ref map));
+    }
+    c.has_called_params = true;
+    c.called_params = move params;
+    c.called_generic = (ref sig.tparams).len() > 0;
     return subst(ref sig.ret, ref map);
 }
 
@@ -2934,6 +3186,10 @@ bool implements(ref Checker c, ref Module module, ref Ty given, ref str interfac
     if interface_name == "Deepcopy" {
         return deep_copyable(ref c, ref ty);
     }
+    if interface_name == "Send" || interface_name == "Share" {
+        mut List<String> seen = new List<String>();
+        return fits_task(ref c, ref module, ref ty, interface_name == "Share", borrow seen);
+    }
     String key = key_of(ref ty);
     return (ref key).len() > 0 && has_impl(ref c, ref key, ref interface_name);
 }
@@ -3601,7 +3857,12 @@ Ty method_call(borrow Checker c, ref Module module, ref Expr receiver, ref str n
                 str word = mode_word(copy sig.self_mode);
                 fail(borrow c, ref format "`{name}` takes its receiver by `{word}`", copy receiver.span);
             }
-            return call(borrow c, ref module, ref sig, move map, ref args, ref format "`{name}`", copy span);
+            Ty ret = call(borrow c, ref module, ref sig, move map, ref args, ref format "`{name}`", copy span);
+            // For an `invoke`: the receiver is handed to the task like an argument.
+            if sig.has_self && c.has_called_params {
+                (borrow c.called_params).insert(0, with_mode(copy sig.self_mode, stripped(ref receiver_ty)));
+            }
+            return ret;
         }
         Method::Opaque => {}
     }

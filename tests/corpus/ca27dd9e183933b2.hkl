@@ -1,0 +1,30 @@
+import std::io;
+import std::list;
+import std::sync;
+
+type Raw { ptr<int> at; }
+mut int counter = 0;
+Cell<int> cell = new Cell<int>(0);
+Atomic fine = new Atomic(0);
+
+routine void takes_raw(copy Raw raw) { }
+routine void takes_fn(copy function<void()> work) { }
+routine void shares_cell(ref Cell<int> c) { }
+routine ptr<int> gives_raw() { return 0 as ptr<int>; }
+routine void okay(ref Atomic a, move List<int> list, borrow Cell<int> c) { }
+routine T pass<T>(move T value) { return value; }
+routine void uses() {
+    counter += 1;
+    counter += 1;
+    (ref cell).set(1);
+    (ref fine).add(1);
+}
+
+int main() {
+    Raw raw = new Raw(0 as ptr<int>);
+    Raw back = wait invoke pass::<Raw>(move raw);
+    int n = wait invoke pass::<int>(3);
+    return n;
+}
+
+import std::io; import std::list; import std::string;

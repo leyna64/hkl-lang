@@ -533,7 +533,8 @@ const KEYWORDS: &[Kw] = &[
     Kw::Switch, Kw::By, Kw::Default, Kw::If, Kw::Else, Kw::While, Kw::For, Kw::In, Kw::Break, Kw::Continue,
     Kw::Copy, Kw::Deep, Kw::Ref, Kw::Borrow, Kw::Move, Kw::Dynamic, Kw::Function, Kw::Failable, Kw::Errorable, Kw::Heap,
     Kw::Stack, Kw::Ptr, Kw::Import, Kw::Public, Kw::Unsafe, Kw::Extern, Kw::As, Kw::True, Kw::False,
-    Kw::NoneValue, Kw::SelfValue,
+    Kw::NoneValue, Kw::SelfValue, Kw::Const, Kw::Format, Kw::Embed, Kw::Routine, Kw::Invoke, Kw::Group, Kw::Live,
+    Kw::Wait, Kw::Cancel,
 ];
 
 const PRIMITIVES: &[PrimTy] = &[

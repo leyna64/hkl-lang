@@ -13,7 +13,7 @@ import stdlib;
 import token;
 
 // The modules of the standard library: the name of each after `std::`.
-const int std_count = 10;
+const int std_count = 11;
 
 str std_name(copy int index) {
     return switch by index {
@@ -27,6 +27,7 @@ str std_name(copy int index) {
         7 => "map",
         8 => "math",
         9 => "time",
+        10 => "sync",
         default => "",
     };
 }

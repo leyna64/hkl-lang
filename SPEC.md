@@ -714,9 +714,9 @@ The standard library:
 Status: being implemented, in both compilers. Done: `routine`, `invoke`, `group` and
 `wait` on threads of the operating system, results that go to places and to handles,
 the stack size, the borrow rules for tasks, `mut` module-level variables per task,
-and the cell type. Not done yet: the checks for what can be sent and shared, live
-values, routines as function values, `cancel`, and the shared types of the standard
-library.
+the cell type, the checks for what can be sent and shared (`Send`, `Share`),
+`cancel`, time limits, and `std::sync` (`Atomic`, `Lock`, `Channel`, `Shared`). Not
+done yet: live values, routines as function values, and loops that run at once.
 
 How the implementation differs from the text below so far:
 
@@ -725,8 +725,17 @@ How the implementation differs from the text below so far:
   of the result's type, not used as a statement, and not behind `wait`.
 - An array that tasks fill needs a value first, like every variable that is read
   later: `mut int[25] results = [0; 25];`.
-- Where a function is left, its own tasks are waited for; they are not asked to stop
-  yet.
+- Where a function is left because a `?` failed, its own tasks are asked to stop and
+  then waited for. A plain `return` only waits.
+- A type says that it can be sent or shared with `extend T with Send { }` and
+  `extend T with Share { }`; for a generic type the bounds say when:
+  `extend<T: Send> Lock<T> with Share { }`.
+- `cancel tasks;` is `(ref tasks).stop()`. A time limit is set with
+  `(ref tasks).limit(milliseconds)`. A task finds out that it was asked to stop in
+  `pause` (`std::time`) and in `send` and `receive` of a channel, which then fail
+  with `Error::Cancelled`.
+- The warning about a `mut` module-level variable and the check of one that is not
+  `mut` look at the routine itself, not yet at what it calls.
 - `(ref place) as ptr<T>` is the address of a place. `Cell<T>` and the `atomic_...`
   functions are in the built-in file. An `if` whose condition is `on_windows()` or
   `on_macos()` generates only the side that holds.

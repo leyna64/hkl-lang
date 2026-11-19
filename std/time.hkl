@@ -28,3 +28,12 @@ public int cpu_ms() {
     }
     return ticks / 1000;
 }
+
+// Waits for this many milliseconds. A task that is asked to stop while it waits
+// comes back at once with `Error::Cancelled`.
+public void! pause(copy int milliseconds) {
+    if !hkl_pause(copy milliseconds) {
+        return Error::Cancelled;
+    }
+    return;
+}

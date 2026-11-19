@@ -1092,6 +1092,14 @@ impl Parser {
             ExprKind::Invoke { call: Box::new(call), group }
         } else if self.eat_kw(Kw::Wait) {
             ExprKind::Wait(Box::new(self.unary()?))
+        } else if self.eat_kw(Kw::Cancel) {
+            // `cancel tasks` asks the tasks of a group to stop: `(ref tasks).stop()`.
+            let tasks = self.unary()?;
+            let recv = match tasks.kind {
+                ExprKind::Mode { .. } => tasks,
+                _ => Expr { span: tasks.span, kind: ExprKind::Mode { mode: Mode::Ref, expr: Box::new(tasks) } },
+            };
+            ExprKind::MethodCall { recv: Box::new(recv), name: "stop".to_string(), args: Vec::new() }
         } else {
             return self.postfix();
         };

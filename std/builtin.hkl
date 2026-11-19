@@ -39,7 +39,10 @@ extern "C" {
     int32 pthread_mutex_destroy(copy ptr<uint8> lock);
     int32 pthread_cond_init(copy ptr<uint8> condition, copy ptr<uint8> attributes);
     int32 pthread_cond_wait(copy ptr<uint8> condition, copy ptr<uint8> lock);
+    int32 pthread_cond_timedwait(copy ptr<uint8> condition, copy ptr<uint8> lock, copy ptr<uint8> until);
     int32 pthread_cond_broadcast(copy ptr<uint8> condition);
+    // The time of day: 64 bits of seconds, then the nanoseconds.
+    int32 hkl_time_now(copy ptr<uint8> spec, copy int32 base) as "timespec_get" windows "_timespec64_get";
     int32 pthread_cond_destroy(copy ptr<uint8> condition);
 }
 
@@ -163,6 +166,10 @@ public enum Error {
     PermissionDenied,
     InvalidArgument,
     Io,
+    // The task was asked to stop.
+    Cancelled,
+    // The other side of a channel is gone.
+    Closed,
 }
 
 extend str {
@@ -886,6 +893,8 @@ void hkl_main_failed(copy int error) {
         2 => "hkl: main returned the error PermissionDenied\n",
         3 => "hkl: main returned the error InvalidArgument\n",
         4 => "hkl: main returned the error Io\n",
+        5 => "hkl: main returned the error Cancelled\n",
+        6 => "hkl: main returned the error Closed\n",
         default => "hkl: main returned an error\n",
     };
     hkl_err(str_start(ref message), str_length(ref message));
@@ -936,6 +945,17 @@ public int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int siz
 }
 
 // ----- tasks -----
+
+// A type whose values can be sent to another task. Whether a type is one follows
+// from what it is made of; a type that is built on `ptr` says so itself:
+// `extend<T: Send> List<T> with Send { }`.
+public interface Send {
+}
+
+// A type of which several tasks can use one value at the same time.
+public interface Share {
+}
+
 //
 // What `routine`, `invoke`, `group` and `wait` are made of. The compiler calls
 // `hkl_group_start`, `hkl_task_block` and `hkl_task_done` by name.
@@ -1039,6 +1059,38 @@ public void hkl_sys_wait(copy ptr<uint8> room) {
     }
 }
 
+// The same, but for `milliseconds` at most.
+public void hkl_sys_wait_for(copy ptr<uint8> room, copy int milliseconds) {
+    ptr<uint8> place = ((room as int) + 128) as ptr<uint8>;
+    if on_windows() {
+        unsafe {
+            win_sleep_at(copy place, copy room, milliseconds as uint32, 0);
+        }
+    } else {
+        ptr<int> until = hkl_alloc(16) as ptr<int>;
+        unsafe {
+            hkl_time_now(until as ptr<uint8>, 1);
+            int nanos = ((until as ptr<int32>)[2] as int) + (milliseconds % 1000) * 1000000;
+            until[0] = until[0] + milliseconds / 1000 + nanos / 1000000000;
+            until[1] = nanos % 1000000000;
+            pthread_cond_timedwait(copy place, copy room, until as ptr<uint8>);
+        }
+        hkl_dealloc(until as ptr<uint8>);
+    }
+}
+
+// Milliseconds since the start of 1970.
+public int hkl_now_ms() {
+    ptr<uint8> spec = hkl_alloc(16);
+    unsafe {
+        hkl_time_now(copy spec, 1);
+    }
+    int seconds = unsafe { (spec as ptr<int>)[0]; };
+    int32 nanos = unsafe { (spec as ptr<int32>)[2]; };
+    hkl_dealloc(copy spec);
+    return seconds * 1000 + (nanos as int) / 1000000;
+}
+
 // Wakes every task that waits at this lock.
 public void hkl_sys_wake(copy ptr<uint8> room) {
     ptr<uint8> place = ((room as int) + 128) as ptr<uint8>;
@@ -1062,6 +1114,13 @@ type HklTask {
 type HklGroup {
     ptr<uint8> sys;
     ptr<HklTask> first;
+    // Not 0 once the tasks of the group were asked to stop.
+    int stopped;
+    // When the tasks of the group are to stop by themselves, in milliseconds since
+    // 1970; 0 for never.
+    int deadline;
+    // The group of the task that made this group. What stops that one stops this one.
+    ptr<HklGroup> parent;
 }
 
 // What a new thread is handed: the code of the task, what it works on, and the
@@ -1087,8 +1146,28 @@ extend Group {
         unsafe {
             state[0].sys = hkl_sys_new();
             state[0].first = 0 as ptr<HklTask>;
+            state[0].stopped = 0;
+            state[0].deadline = 0;
+            state[0].parent = copy hkl_current_group;
         }
         return Group { state = copy state; };
+    }
+
+    // Asks every task of the group to stop. Nothing is stopped by force: a task finds
+    // out where it waits in the standard library, which then gives `Error::Cancelled`.
+    // This is what `cancel tasks;` does.
+    public void stop(ref self) {
+        unsafe {
+            atomic_store((ref self.state[0].stopped) as ptr<int>, 1);
+        }
+    }
+
+    // Gives the tasks of the group this much time from now. After that they are asked
+    // to stop, as by `cancel`.
+    public void limit(ref self, copy int milliseconds) {
+        unsafe {
+            atomic_store((ref self.state[0].deadline) as ptr<int>, hkl_now_ms() + milliseconds);
+        }
     }
 
     // Waits until every task of the group is done, also the ones that are started
@@ -1132,6 +1211,12 @@ extend Group with Drop {
         }
         hkl_dealloc(self.state as ptr<uint8>);
     }
+}
+
+extend Group with Send {
+}
+
+extend Group with Share {
 }
 
 // Where a new thread starts.
@@ -1196,6 +1281,51 @@ public void hkl_run_now(copy function<void(copy ptr<uint8>)> work, copy ptr<uint
     Group once = new Group();
     hkl_group_start(ref once, copy work, copy record, copy stack_kb);
     (ref once).join();
+}
+
+// Whether the running task was asked to stop: its group, or one around it, was
+// cancelled or has run out of time.
+public bool hkl_cancelled() {
+    mut ptr<HklGroup> state = copy hkl_current_group;
+    mut int now = 0;
+    while (state as int) != 0 {
+        unsafe {
+            if atomic_load((ref state[0].stopped) as ptr<int>) != 0 {
+                return true;
+            }
+            int deadline = atomic_load((ref state[0].deadline) as ptr<int>);
+            if deadline != 0 {
+                if now == 0 {
+                    now = hkl_now_ms();
+                }
+                if now > deadline {
+                    return true;
+                }
+            }
+            state = copy state[0].parent;
+        }
+    }
+    return false;
+}
+
+// Waits for this many milliseconds. Says false if the task was asked to stop
+// before the time was over.
+public bool hkl_pause(copy int milliseconds) {
+    ptr<uint8> sys = hkl_done_place();
+    int until = hkl_now_ms() + milliseconds;
+    while true {
+        if hkl_cancelled() {
+            return false;
+        }
+        int left = until - hkl_now_ms();
+        if left <= 0 {
+            return true;
+        }
+        hkl_sys_lock(copy sys);
+        hkl_sys_wait_for(copy sys, if left < 20 { left; } else { 20; });
+        hkl_sys_unlock(copy sys);
+    }
+    return true;
 }
 
 // Where tasks wait for the result of another task.
@@ -1280,4 +1410,7 @@ extend<T> Task<T> with Drop {
         }
         hkl_dealloc(copy self.block);
     }
+}
+
+extend<T: Send> Task<T> with Send {
 }

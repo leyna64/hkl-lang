@@ -113,6 +113,17 @@ impl<'a> Gen<'a> {
         });
     }
 
+    /// Where a function is left because something failed: its own tasks are asked to stop.
+    pub(super) fn cancel_own_tasks(&mut self) {
+        let Some((slot, made)) = self.fn_group.clone() else { return };
+        let Some(stop) = self.find_method(&group_ty(), "stop", &HashMap::new(), Span::default()) else { return };
+        let p = self.p();
+        let still = self.load("i1", &made);
+        self.when(&still, |g| {
+            g.call("void", &format!("@{}", stop.c), &[(p.to_string(), slot.clone())]);
+        });
+    }
+
     /// Before the variables of a scope are released: a group among them waits for
     /// its tasks, which may still write to the others.
     pub(super) fn join_group(&mut self, local: &Local) {

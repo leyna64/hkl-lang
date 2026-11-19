@@ -104,11 +104,11 @@
       "patterns": [
         {
           "name": "keyword.control.hkl",
-          "match": "\\b(?:if|else|while|for|in|break|continue|return|switch|by|default)\\b"
+          "match": "\\b(?:if|else|while|for|in|break|continue|return|switch|by|default|invoke|wait|cancel)\\b"
         },
         {
           "name": "storage.type.hkl",
-          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as)\\b"
+          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as|const|format|embed|routine)\\b"
         },
         {
           "name": "storage.modifier.hkl",
@@ -132,7 +132,7 @@
         },
         {
           "name": "support.type.hkl",
-          "match": "\\b(?:failable|errorable|ptr|dynamic|function)\\b"
+          "match": "\\b(?:failable|errorable|ptr|dynamic|function|group|live)\\b"
         },
         {
           "comment": "`Shape::Circle`: a variant follows a type. After a module (`shapes::Rect`) the name is a type.",

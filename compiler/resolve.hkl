@@ -127,6 +127,12 @@ type Resolver {
     bool in_pattern;
     // Whether the current function has a `self` parameter.
     bool has_self;
+    // The function being looked at is a routine.
+    bool in_routine;
+    // The module-level variables that are `mut`.
+    List<String> mut_globals;
+    // The ones the routine being looked at was warned about already.
+    List<String> own_copies;
     // Inside a closure: the variables of the functions around it. They are out of
     // reach unless captured.
     List<String> outer_locals;
@@ -166,6 +172,7 @@ public Resolved resolve(ref Module module) {
         new Map<String, int>(), new List<List<MethodInfo>>(), new List<Diag>(),
         new List<String>(), new List<String>(), new List<List<String>>(), 0,
         new String(""), false, false, false, new List<String>(), false, false,
+        false, new List<String>(), new List<String>(),
         new List<String>(), 0, new List<Cover>(), 0, new List<BlockMode>(),
         move file_starts, move imports, move file_names, copy module.builtin_file, 0, new Map<String, Home>());
     collect(borrow r, ref module);
@@ -413,6 +420,9 @@ void collect(borrow Resolver r, ref Module module) {
                 if decl.constant {
                     declare_value(borrow r, ref decl.name, copy is_const, copy item.span);
                 } else {
+                    if decl.mutable {
+                        (borrow r.mut_globals).push(new String(ref decl.name));
+                    }
                     declare_value(borrow r, ref decl.name, copy is_global, copy item.span);
                 }
             }
@@ -821,6 +831,11 @@ void resolve_function(borrow Resolver r, ref FnDecl decl) {
 
     mut List<String> scope = new List<String>();
     r.has_self = false;
+    r.in_routine = switch by decl.as_routine {
+        some => true,
+        none => false,
+    };
+    cut(borrow r.own_copies, 0);
     for (int i in 0..(ref decl.params).len()) {
         ref Param param = ref decl.params[i];
         switch by param.lifetime {
@@ -1756,6 +1771,14 @@ int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span
                 arg_count(borrow r, ref format "`{first}`", copy wanted, copy call, copy span);
             }
             return meaning;
+        }
+        if meaning == is_global || meaning == is_const {
+            // Every task has its own copy of a `mut` module-level variable.
+            if r.in_routine && has_name(ref r.mut_globals, ref first) && !has_name(ref r.own_copies, ref first) {
+                (borrow r.own_copies).push(new String(ref first));
+                (borrow r.diags).push(warning(ref format "`{first}` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks", copy span));
+            }
+            return -1;
         }
         if meaning == no_meaning {
             if has_name(ref r.outer_locals, ref first) {

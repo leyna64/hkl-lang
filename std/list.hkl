@@ -257,3 +257,10 @@ extend<T> List<T> with Equal {
         return true;
     }
 }
+
+// A list can go where its elements can.
+extend<T: Send> List<T> with Send {
+}
+
+extend<T: Share> List<T> with Share {
+}

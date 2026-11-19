@@ -93,6 +93,9 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         methods: HashMap::new(),
         globals: HashMap::new(),
         impls: HashSet::new(),
+        marks: HashMap::new(),
+        called_params: None,
+        in_routine: false,
         from_impls: Vec::new(),
         block_modes,
         diags: Vec::new(),
@@ -609,9 +612,9 @@ fn params_in(ty: &Ty, out: &mut Vec<String>) {
     match ty {
         Ty::Param(name) => out.push(name.clone()),
         Ty::Named(_, items) | Ty::Tuple(items) | Ty::Dynamic(items) => items.iter().for_each(|t| params_in(t, out)),
-        Ty::Failable(t) | Ty::Heap(t) | Ty::Ptr(t) | Ty::Slice(t) | Ty::Ref(t) | Ty::Borrow(t) | Ty::Range(t) | Ty::Array(t, _) => {
-            params_in(t, out)
-        }
+        Ty::Failable(t) | Ty::Heap(t) | Ty::Borrow(t) | Ty::Range(t) | Ty::Array(t, _) => params_in(t, out),
+        // Copying a pointer, a reference or a view copies none of what it leads to.
+        Ty::Ptr(_) | Ty::Slice(_) | Ty::Ref(_) => {}
         Ty::Errorable(value, error) => {
             params_in(value, out);
             params_in(error, out);
@@ -637,6 +640,15 @@ struct Checker<'a> {
     globals: HashMap<&'a str, Local>,
     /// (type, interface) pairs declared with `extend Type with Interface`.
     impls: HashSet<(String, String)>,
+    /// The types that say themselves that they can be sent to another task (`Send`)
+    /// or shared between tasks (`Share`). For each generic argument of the type:
+    /// what the `extend` asks of it.
+    marks: HashMap<(String, String), Vec<Vec<String>>>,
+    /// What the function that was called last takes, with the generic parameters put
+    /// in: its receiver first, if it has one. And whether it is generic.
+    called_params: Option<(Vec<Ty>, bool)>,
+    /// The function being checked is a routine.
+    in_routine: bool,
     /// `extend Target with From<Source>`: (target, source).
     from_impls: Vec<(String, Ty)>,
     block_modes: &'a HashMap<Span, Mode>,
@@ -838,6 +850,22 @@ impl<'a> Checker<'a> {
                         self.from_impls.push((key.clone(), source));
                     }
                 }
+                if interface == "Send" || interface == "Share" {
+                    // `extend<T: Send> Lock<T> with Share`: what each argument must be.
+                    let asked = bounds_of(&ext.generics);
+                    let per_argument = match &ext.target.kind {
+                        TypeKind::Path(target) => target
+                            .generics
+                            .iter()
+                            .map(|argument| match &argument.kind {
+                                TypeKind::Path(named) if named.segments.len() == 1 => asked.get(&named.segments[0]).cloned().unwrap_or_default(),
+                                _ => Vec::new(),
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    self.marks.insert((key.clone(), interface.clone()), per_argument);
+                }
                 self.impls.insert((key.clone(), interface));
             }
 
@@ -959,6 +987,21 @@ impl<'a> Checker<'a> {
 
     fn function(&mut self, info: &FnInfo<'a>) {
         let sig = self.sig(info, None);
+        self.in_routine = info.decl.routine.is_some();
+        // What a routine takes and gives goes from one task to another.
+        if self.in_routine {
+            let receiver = info.decl.params.iter().find(|param| matches!(param.kind, ParamKind::SelfParam));
+            if let (Some(param), Some(owner)) = (receiver, &info.owner) {
+                self.task_fit(&with_mode(param.mode, owner.self_ty.clone()), param.span);
+            }
+            let named = info.decl.params.iter().filter(|param| !matches!(param.kind, ParamKind::SelfParam));
+            for (param, ty) in named.zip(&sig.params) {
+                self.task_fit(ty, param.span);
+            }
+            if !self.fits_task(&sig.ret, false, &mut HashSet::new()) {
+                self.err(format!("the result of a routine goes to another task, and a `{}` cannot be sent to one", sig.ret), info.decl.ret.span);
+            }
+        }
 
         self.tparams = sig.tparams.clone();
         self.bounds = sig.bounds.clone();
@@ -1047,11 +1090,99 @@ impl<'a> Checker<'a> {
         last
     }
 
+    /// Reports a parameter of a routine whose type cannot go to another task the way
+    /// it is passed.
+    fn task_fit(&mut self, param: &Ty, span: Span) {
+        match param {
+            // The borrow checker keeps everything else away from the value.
+            Ty::Borrow(_) => {}
+            Ty::Ref(inner) => {
+                if !self.fits_task(inner, true, &mut HashSet::new()) {
+                    self.err(format!("a routine cannot take a `{inner}` by `ref`: it cannot be shared between tasks"), span);
+                }
+            }
+            other => {
+                if !self.fits_task(other, false, &mut HashSet::new()) {
+                    self.err(format!("a routine cannot take a `{other}`: it cannot be sent to another task"), span);
+                }
+            }
+        }
+    }
+
+    /// Whether a value of this type can be sent to another task, or with `share`,
+    /// whether tasks can use one such value together. It follows from what the type
+    /// is made of; a type that is built on `ptr` says so itself with
+    /// `extend ... with Send` and `extend ... with Share`.
+    fn fits_task(&self, ty: &Ty, share: bool, seen: &mut HashSet<String>) -> bool {
+        match ty {
+            Ty::Ptr(_) | Ty::Function(..) => false,
+            // A reference lets its holder read: that is sharing.
+            Ty::Ref(inner) | Ty::Slice(inner) => self.fits_task(inner, true, seen),
+            Ty::Borrow(inner) => !share && self.fits_task(inner, false, seen),
+            Ty::Heap(inner) | Ty::Failable(inner) | Ty::Array(inner, _) | Ty::Range(inner) => self.fits_task(inner, share, seen),
+            Ty::Errorable(value, error) => self.fits_task(value, share, seen) && self.fits_task(error, share, seen),
+            Ty::Tuple(items) => items.iter().all(|item| self.fits_task(item, share, seen)),
+            Ty::Variant(name, _) => self.fits_task(&Ty::Named(name.clone(), Vec::new()), share, seen),
+            Ty::Dynamic(options) => options.iter().all(|option| self.fits_task(option, share, seen)),
+            Ty::Named(name, args) => {
+                let which = if share { "Share" } else { "Send" };
+                if let Some(asked) = self.marks.get(&(name.clone(), which.to_string())) {
+                    return args.iter().enumerate().all(|(i, arg)| {
+                        asked.get(i).is_none_or(|bounds| {
+                            bounds.iter().all(|bound| match bound.as_str() {
+                                "Send" => self.fits_task(arg, false, seen),
+                                "Share" => self.fits_task(arg, true, seen),
+                                _ => true,
+                            })
+                        })
+                    });
+                }
+                // The one type that is changed through a `ref`.
+                if name == "Cell" {
+                    return !share && args.iter().all(|arg| self.fits_task(arg, false, seen));
+                }
+                if !seen.insert(format!("{ty} {share}")) {
+                    return true;
+                }
+                if let Some(decl) = self.structs.get(name.as_str()) {
+                    let tparams = type_param_names(&decl.generics);
+                    let map = self.struct_map(decl, args);
+                    decl.fields.iter().all(|f| self.fits_task(&subst(&self.lower(&f.ty, &tparams, None), &map), share, seen))
+                } else if let Some(decl) = self.enums.get(name.as_str()) {
+                    let tparams = type_param_names(&decl.generics);
+                    let map: HashMap<String, Ty> = if args.len() == tparams.len() {
+                        tparams.iter().cloned().zip(args.iter().cloned()).collect()
+                    } else {
+                        HashMap::new()
+                    };
+                    let mut payloads = decl.variants.iter().flat_map(|v| &v.payload);
+                    payloads.all(|t| self.fits_task(&subst(&self.lower(t, &tparams, None), &map), share, seen))
+                } else {
+                    // A value of an interface: nothing says what is behind it.
+                    false
+                }
+            }
+            // Numbers, texts, and what is not known yet: a generic parameter is
+            // checked where the routine is used.
+            _ => true,
+        }
+    }
+
     /// `invoke work(1) in tasks`: starts the call of a routine as a task.
     fn invoke(&mut self, call: &'a Expr, group: Option<&'a Expr>, span: Span) -> Ty {
         let kind = self.invoke_as.remove(&span).unwrap_or(InvokeKind::Handle);
         self.called_routine = None;
+        self.called_params = None;
         let ret = self.infer(call);
+        // A generic routine is checked here, where the types it is used with are known.
+        if let Some((params, true)) = self.called_params.take() {
+            for param in &params {
+                self.task_fit(param, call.span);
+            }
+            if !self.fits_task(&ret, false, &mut HashSet::new()) {
+                self.err(format!("the result of a routine goes to another task, and a `{ret}` cannot be sent to one"), call.span);
+            }
+        }
         match self.called_routine.take() {
             Some(true) => {}
             Some(false) => self.err("only a routine can be started as a task: write `routine` in front of the function", call.span),
@@ -1669,7 +1800,16 @@ impl<'a> Checker<'a> {
         let first = segments[0].name.as_str();
         if segments.len() == 1 {
             if let Some(local) = self.local(first) {
-                return local.ty.clone();
+                let ty = local.ty.clone();
+                // A module-level variable that is not `mut` is one value for all tasks.
+                let global = !self.scopes.iter().any(|scope| scope.contains_key(first));
+                if self.in_routine && global && !local.mutable && !self.fits_task(&ty, true, &mut HashSet::new()) {
+                    self.err(
+                        format!("the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it"),
+                        span,
+                    );
+                }
+                return ty;
             }
             // The name of a function, without a call, is that function as a value.
             let Some(info) = self.fns.get(first).cloned() else { return Ty::Unknown };
@@ -1753,7 +1893,6 @@ impl<'a> Checker<'a> {
 
     /// Checks the arguments of a call against a signature and returns the result type.
     fn call(&mut self, sig: &Sig, mut map: HashMap<String, Ty>, args: &'a [Expr], what: &str, span: Span) -> Ty {
-        self.called_routine = Some(sig.routine && !sig.is_extern);
         for name in &sig.tparams {
             map.entry(name.clone()).or_insert(Ty::Unknown);
         }
@@ -1809,6 +1948,10 @@ impl<'a> Checker<'a> {
                 span,
             });
         }
+        // For an `invoke`: what was called. Set last, after the arguments, which may
+        // be calls themselves.
+        self.called_routine = Some(sig.routine && !sig.is_extern);
+        self.called_params = Some((sig.params.iter().map(|param| subst(param, &map)).collect(), !sig.tparams.is_empty()));
         subst(&sig.ret, &map)
     }
 
@@ -2371,6 +2514,8 @@ impl<'a> Checker<'a> {
                 bounds.iter().any(|b| b == interface || self.requires(b, interface, &mut HashSet::new()))
             }),
             _ if interface == "Deepcopy" => self.deep_copyable(&ty),
+            _ if interface == "Send" => self.fits_task(&ty, false, &mut HashSet::new()),
+            _ if interface == "Share" => self.fits_task(&ty, true, &mut HashSet::new()),
             _ => key_of(&ty).is_some_and(|key| self.impls.contains(&(key, interface.to_string()))),
         }
     }
@@ -2817,7 +2962,12 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
-        self.call(&sig, map, args, &format!("`{name}`"), span)
+        let ret = self.call(&sig, map, args, &format!("`{name}`"), span);
+        // For an `invoke`: the receiver is handed to the task like an argument.
+        if let (Some(mode), Some((params, _))) = (sig.self_mode, &mut self.called_params) {
+            params.insert(0, with_mode(mode, strip(&recv_ty).clone()));
+        }
+        ret
     }
 
     // ----- switch -----

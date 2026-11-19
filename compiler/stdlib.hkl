@@ -17,6 +17,7 @@ public str std_text(ref str name) {
         "map" => embed "../std/map.hkl",
         "math" => embed "../std/math.hkl",
         "time" => embed "../std/time.hkl",
+        "sync" => embed "../std/sync.hkl",
         default => "",
     };
 }

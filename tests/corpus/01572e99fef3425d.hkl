@@ -1,0 +1,73 @@
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+
+Atomic hits = new Atomic(0);
+Lock<List<int>> seen = new Lock<List<int>>(new List<int>());
+
+routine void count(copy int n) {
+    for (int i in 0..n) {
+        (ref hits).add(1);
+    }
+    (ref seen).change(function void(borrow List<int> list) with (copy n) { (borrow list).push(copy n); });
+}
+
+routine void produce(move Sender<String> out, copy int n) {
+    for (int i in 0..n) {
+        (ref out).send(format "item {i}");
+    }
+}
+
+routine int total(ref Shared<List<int>> numbers) {
+    mut int sum = 0;
+    ref List<int> list = (ref numbers).get();
+    for (int i in 0..(ref list).len()) {
+        sum += list[i];
+    }
+    return sum;
+}
+
+
+int main() {
+
+    group tasks;
+    for (int i in 0..6) {
+        invoke count(500) in tasks;
+    }
+    wait tasks;
+    print_int((ref hits).get());
+    println("");
+    List<int> all = (ref seen).get();
+    print_int((ref all).len());
+    println("");
+
+    Channel<String> pipe = new Channel<String>(2);
+    Receiver<String> items = (ref pipe).receiver();
+    invoke produce((ref pipe).sender(), 5) in tasks;
+    invoke produce((ref pipe).sender(), 5) in tasks;
+    mut int got = 0;
+    for (int i in 0..10) {
+        switch by (ref items).next() {
+            some text => { got += (ref text).len(); }
+            none => {}
+        }
+    }
+    wait tasks;
+    print_int(copy got);
+    println("");
+
+    mut List<int> numbers = new List<int>();
+    (borrow numbers).push(4);
+    (borrow numbers).push(38);
+    Shared<List<int>> shared = new Shared<List<int>>(move numbers);
+    int a = invoke total(ref shared) in tasks;
+    int b = invoke total(ref shared) in tasks;
+    wait tasks;
+    print_int(a + b);
+    println("");
+    
+return 0;
+}
+
+import std::io; import std::list; import std::string;

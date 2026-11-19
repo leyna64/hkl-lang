@@ -34,6 +34,9 @@ pub fn resolve_modes(module: &Module) -> (Vec<Diag>, HashMap<Span, Mode>) {
         field_vars: Vec::new(),
         in_pattern: false,
         has_self: false,
+        in_routine: false,
+        mut_globals: HashSet::new(),
+        own_copies: HashSet::new(),
         outer_locals: Vec::new(),
         loops: 0,
         mode_blocks: Vec::new(),
@@ -105,6 +108,12 @@ struct Resolver<'a> {
     in_pattern: bool,
     /// Whether the current function has a `self` parameter.
     has_self: bool,
+    /// The function being looked at is a routine.
+    in_routine: bool,
+    /// The module-level variables that are `mut`.
+    mut_globals: HashSet<&'a str>,
+    /// The ones the routine being looked at was warned about already.
+    own_copies: HashSet<&'a str>,
     /// Inside a closure: the variables of the functions around it. They are out of
     /// reach unless captured.
     outer_locals: Vec<&'a str>,
@@ -221,7 +230,12 @@ impl<'a> Resolver<'a> {
                 ItemKind::Fn(f) => self.declare_value(&f.name, ValueDef::Fn(f), item.span),
                 ItemKind::Alias(d) => self.declare_type(&d.name, TypeDef::Alias(d), item.span),
                 ItemKind::Global(v) if v.constant => self.declare_value(&v.name, ValueDef::Const, item.span),
-                ItemKind::Global(v) => self.declare_value(&v.name, ValueDef::Global, item.span),
+                ItemKind::Global(v) => {
+                    if v.mutable {
+                        self.mut_globals.insert(&v.name);
+                    }
+                    self.declare_value(&v.name, ValueDef::Global, item.span)
+                }
                 ItemKind::Extern(block) => {
                     for f in &block.fns {
                         self.declare_value(&f.name, ValueDef::Fn(f), f.span);
@@ -457,6 +471,8 @@ impl<'a> Resolver<'a> {
 
         let mut scope = HashSet::new();
         self.has_self = false;
+        self.in_routine = f.routine.is_some();
+        self.own_copies.clear();
         for (i, param) in f.params.iter().enumerate() {
             if let Some(lifetime) = &param.lifetime {
                 self.lifetime(lifetime, param.span);
@@ -1169,6 +1185,17 @@ impl<'a> Resolver<'a> {
                     Some(f.params.as_slice())
                 }
                 Some(ValueDef::Global | ValueDef::Const) => {
+                    // Every task has its own copy of a `mut` module-level variable.
+                    if self.in_routine {
+                        if let Some(name) = self.mut_globals.get(first).copied() {
+                            if self.own_copies.insert(name) {
+                                self.diags.push(Diag::warning(
+                                    format!("`{name}` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks"),
+                                    span,
+                                ));
+                            }
+                        }
+                    }
                     None
                 }
                 None if self.outer_locals.contains(&first) => {

@@ -7035,6 +7035,7 @@ Val try_value(borrow Gen g, ref Module module, ref Expr inner, copy Span span) {
     switch by value.ty {
         Ty::Failable inner_ty => {
             String end = when_begin(borrow g, ref bad);
+            cancel_own_tasks(borrow g, ref module);
             drops_down_to(borrow g, ref module, 0);
             ret_ins(borrow g, ref format "{ret_ll} zeroinitializer");
             start(borrow g, ref end);
@@ -7056,6 +7057,7 @@ Val try_value(borrow Gen g, ref Module module, ref Expr inner, copy Span span) {
             String converted = expr2_convert_error(borrow g, ref module, move error_op, ref error_ty, ref wanted, copy span);
             String wanted_ll = ll(borrow g, ref module, ref wanted, copy span);
             String failed = def(borrow g, ref format "insertvalue {ret_ll} zeroinitializer, {wanted_ll} {converted}, {at}");
+            cancel_own_tasks(borrow g, ref module);
             drops_down_to(borrow g, ref module, 0);
             ret_ins(borrow g, ref format "{ret_ll} {failed}");
             start(borrow g, ref end);
@@ -7528,6 +7530,28 @@ void end_own_tasks(borrow Gen g, ref Module module) {
     call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref slot));
     store(borrow g, "i1", "false", ref made);
     start(borrow g, ref end);
+}
+
+// Where a function is left because something failed: its own tasks are asked to stop.
+void cancel_own_tasks(borrow Gen g, ref Module module) {
+    if (ref g.fn_group_slot).len() == 0 {
+        return;
+    }
+    String slot = new String(ref g.fn_group_slot);
+    String made = new String(ref g.fn_group_made);
+    Ty group_ty = task_group_ty();
+    TyMap nothing_bound = no_types();
+    switch by find_method(borrow g, ref module, ref group_ty, "stop", ref nothing_bound, new Span(0, 0)) {
+        some stop => {
+            String stop_c = new String(ref stop.c);
+            String pointer = p(ref g);
+            String still = load(borrow g, "i1", ref made);
+            String end = when_begin(borrow g, ref still);
+            call(borrow g, "void", ref format "@{stop_c}", ref one_arg(ref pointer, ref slot));
+            start(borrow g, ref end);
+        }
+        none => {}
+    }
 }
 
 // Before the variables of a scope are released: a group among them waits for

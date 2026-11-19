@@ -23,6 +23,7 @@ const STD: &[(&str, &str)] = &[
     ("map", include_str!("../std/map.hkl")),
     ("math", include_str!("../std/math.hkl")),
     ("time", include_str!("../std/time.hkl")),
+    ("sync", include_str!("../std/sync.hkl")),
 ];
 
 /// What belongs to the language itself: the interfaces behind `==` and `<`, the error

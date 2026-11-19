@@ -1,0 +1,397 @@
+// `std::sync`: what tasks share.
+//
+// Everything here is built on `Cell`, the one type whose value can be changed
+// through a `ref`, and on the locks of the system.
+
+import std::list;
+
+// ----- atomic numbers -----
+
+// A whole number that several tasks read and change at once. Every change happens
+// as a whole: no task sees it half done, and none is lost.
+public type Atomic {
+    Cell<int> value;
+}
+
+extend Atomic {
+    public Atomic new(copy int value) {
+        return Atomic { value = new Cell<int>(copy value); };
+    }
+
+    public int get(ref self) {
+        return atomic_load((ref self.value).place());
+    }
+
+    public void set(ref self, copy int value) {
+        atomic_store((ref self.value).place(), copy value);
+    }
+
+    // Adds `amount` and gives the new value.
+    public int add(ref self, copy int amount) {
+        return atomic_add((ref self.value).place(), copy amount) + amount;
+    }
+
+    // Puts a new value in and gives the one that was there.
+    public int swap(ref self, copy int value) {
+        return atomic_swap((ref self.value).place(), copy value);
+    }
+
+    // Puts `value` in if the number is `expected`, and says whether it did.
+    public bool replace(ref self, copy int expected, copy int value) {
+        return atomic_replace((ref self.value).place(), copy expected, copy value);
+    }
+}
+
+extend Atomic with Send {
+}
+
+extend Atomic with Share {
+}
+
+// ----- locks -----
+
+// A lock that owns the value it guards. The value is reached only while the lock is
+// held, so two tasks never change it at the same time.
+public type Lock<T> {
+    ptr<uint8> sys;
+    Cell<T> value;
+}
+
+extend<T> Lock<T> {
+    public Lock<T> new(move T value) {
+        return Lock<T> { sys = hkl_sys_new(); value = new Cell<T>(move value); };
+    }
+
+    // Holds the lock while `work` changes the value.
+    public void change(ref self, copy function<void(borrow T)> work) {
+        hkl_sys_lock(copy self.sys);
+        mut ptr<T> at = (ref self.value).place();
+        unsafe {
+            work(borrow at[0]);
+        }
+        hkl_sys_unlock(copy self.sys);
+    }
+
+    // Puts a new value in and gives the one that was there.
+    public T swap(ref self, move T value) {
+        hkl_sys_lock(copy self.sys);
+        T before = (ref self.value).swap(move value);
+        hkl_sys_unlock(copy self.sys);
+        return before;
+    }
+
+    public void set(ref self, move T value) {
+        (ref self).swap(move value);
+    }
+}
+
+extend<T: Deepcopy> Lock<T> {
+    // A copy of the value as it is now.
+    public T get(ref self) {
+        hkl_sys_lock(copy self.sys);
+        ptr<T> at = (ref self.value).place();
+        T copied = unsafe { deep at[0]; };
+        hkl_sys_unlock(copy self.sys);
+        return copied;
+    }
+}
+
+extend<T> Lock<T> with Drop {
+    void drop(borrow self) {
+        hkl_sys_free(copy self.sys);
+    }
+}
+
+extend<T: Send> Lock<T> with Send {
+}
+
+extend<T: Send> Lock<T> with Share {
+}
+
+// ----- channels -----
+
+// What the two ends of a channel share.
+type Pipe<T> {
+    ptr<uint8> sys;
+    ptr<T> places;
+    int room;
+    int first;
+    int count;
+    int senders;
+    int receivers;
+}
+
+// Makes a channel with room for `places` values and gives its two ends. A value that
+// is sent stays in the channel until it is received. A sender that finds the channel
+// full waits; a receiver that finds it empty waits.
+public type Channel<T> {
+    ptr<Pipe<T>> pipe;
+}
+
+// The end of a channel that values are sent into. The channel is closed when the
+// last sending end dies.
+public type Sender<T> {
+    ptr<Pipe<T>> pipe;
+}
+
+// The end of a channel that values come out of.
+public type Receiver<T> {
+    ptr<Pipe<T>> pipe;
+}
+
+// One end less. The channel goes when nothing refers to it any more.
+void pipe_release<T>(copy ptr<Pipe<T>> pipe, copy bool sender, copy bool receiver) {
+    mut bool last = false;
+    unsafe {
+        hkl_sys_lock(copy pipe[0].sys);
+        if sender {
+            pipe[0].senders -= 1;
+        }
+        if receiver {
+            pipe[0].receivers -= 1;
+        }
+        last = pipe[0].senders == 0 && pipe[0].receivers == 0;
+        // Whoever waits finds out that the other side is gone.
+        hkl_sys_wake(copy pipe[0].sys);
+        hkl_sys_unlock(copy pipe[0].sys);
+    }
+    if !last {
+        return;
+    }
+    unsafe {
+        // What was sent and never received goes with the channel.
+        while pipe[0].count > 0 {
+            T left = move pipe[0].places[pipe[0].first];
+            pipe[0].first = (pipe[0].first + 1) % pipe[0].room;
+            pipe[0].count -= 1;
+        }
+        hkl_mem_free(pipe[0].places as ptr<uint8>);
+        hkl_sys_free(copy pipe[0].sys);
+    }
+    hkl_mem_free(pipe as ptr<uint8>);
+}
+
+extend<T> Channel<T> {
+    public Channel<T> new(copy int places) {
+        int room = if places > 0 { places; } else { 1; };
+        ptr<Pipe<T>> pipe = hkl_mem_alloc(size_of::<Pipe<T>>()) as ptr<Pipe<T>>;
+        unsafe {
+            pipe[0].sys = hkl_sys_new();
+            pipe[0].places = hkl_mem_alloc(room * size_of::<T>()) as ptr<T>;
+            pipe[0].room = copy room;
+            pipe[0].first = 0;
+            pipe[0].count = 0;
+            // The channel itself counts as one of each until both ends were handed out.
+            pipe[0].senders = 1;
+            pipe[0].receivers = 1;
+        }
+        return Channel<T> { pipe = copy pipe; };
+    }
+
+    // A sending end.
+    public Sender<T> sender(ref self) {
+        unsafe {
+            hkl_sys_lock(copy self.pipe[0].sys);
+            self.pipe[0].senders += 1;
+            hkl_sys_unlock(copy self.pipe[0].sys);
+        }
+        return new Sender<T>(copy self.pipe);
+    }
+
+    // A receiving end.
+    public Receiver<T> receiver(ref self) {
+        unsafe {
+            hkl_sys_lock(copy self.pipe[0].sys);
+            self.pipe[0].receivers += 1;
+            hkl_sys_unlock(copy self.pipe[0].sys);
+        }
+        return new Receiver<T>(copy self.pipe);
+    }
+}
+
+extend<T> Channel<T> with Drop {
+    void drop(borrow self) {
+        pipe_release::<T>(copy self.pipe, true, true);
+    }
+}
+
+extend<T> Sender<T> {
+    // Puts a value into the channel, and waits while it is full. Fails with
+    // `Error::Closed` if nobody is left to receive it, and with `Error::Cancelled` if
+    // the task is asked to stop while it waits; the value is released then.
+    public void! send(ref self, move T value) {
+        ptr<Pipe<T>> pipe = copy self.pipe;
+        unsafe {
+            hkl_sys_lock(copy pipe[0].sys);
+            while pipe[0].count == pipe[0].room && pipe[0].receivers > 0 {
+                if hkl_cancelled() {
+                    hkl_sys_unlock(copy pipe[0].sys);
+                    return Error::Cancelled;
+                }
+                hkl_sys_wait_for(copy pipe[0].sys, 20);
+            }
+            if pipe[0].receivers == 0 {
+                hkl_sys_unlock(copy pipe[0].sys);
+                return Error::Closed;
+            }
+            int at = (pipe[0].first + pipe[0].count) % pipe[0].room;
+            pipe[0].places[at] = move value;
+            pipe[0].count += 1;
+            hkl_sys_wake(copy pipe[0].sys);
+            hkl_sys_unlock(copy pipe[0].sys);
+        }
+        return;
+    }
+
+    // Another sending end of the same channel.
+    public Sender<T> another(ref self) {
+        unsafe {
+            hkl_sys_lock(copy self.pipe[0].sys);
+            self.pipe[0].senders += 1;
+            hkl_sys_unlock(copy self.pipe[0].sys);
+        }
+        return Sender<T> { pipe = copy self.pipe; };
+    }
+}
+
+extend<T> Sender<T> with Drop {
+    void drop(borrow self) {
+        pipe_release::<T>(copy self.pipe, true, false);
+    }
+}
+
+extend<T> Receiver<T> {
+    // Takes the next value out of the channel, and waits while it is empty. Fails
+    // with `Error::Closed` when the channel is empty and no sending end is left, and
+    // with `Error::Cancelled` if the task is asked to stop while it waits.
+    public T! receive(ref self) {
+        ptr<Pipe<T>> pipe = copy self.pipe;
+        unsafe {
+            hkl_sys_lock(copy pipe[0].sys);
+            while pipe[0].count == 0 && pipe[0].senders > 0 {
+                if hkl_cancelled() {
+                    hkl_sys_unlock(copy pipe[0].sys);
+                    return Error::Cancelled;
+                }
+                hkl_sys_wait_for(copy pipe[0].sys, 20);
+            }
+            if pipe[0].count == 0 {
+                hkl_sys_unlock(copy pipe[0].sys);
+                return Error::Closed;
+            }
+            T value = move pipe[0].places[pipe[0].first];
+            pipe[0].first = (pipe[0].first + 1) % pipe[0].room;
+            pipe[0].count -= 1;
+            hkl_sys_wake(copy pipe[0].sys);
+            hkl_sys_unlock(copy pipe[0].sys);
+            return value;
+        }
+    }
+
+    // The same for a `for` loop, which takes values until there are no more: gives
+    // `none` when the channel is closed or the task is asked to stop.
+    public T? next(ref self) {
+        ptr<Pipe<T>> pipe = copy self.pipe;
+        unsafe {
+            hkl_sys_lock(copy pipe[0].sys);
+            while pipe[0].count == 0 && pipe[0].senders > 0 {
+                if hkl_cancelled() {
+                    hkl_sys_unlock(copy pipe[0].sys);
+                    return none;
+                }
+                hkl_sys_wait_for(copy pipe[0].sys, 20);
+            }
+            if pipe[0].count == 0 {
+                hkl_sys_unlock(copy pipe[0].sys);
+                return none;
+            }
+            T value = move pipe[0].places[pipe[0].first];
+            pipe[0].first = (pipe[0].first + 1) % pipe[0].room;
+            pipe[0].count -= 1;
+            hkl_sys_wake(copy pipe[0].sys);
+            hkl_sys_unlock(copy pipe[0].sys);
+            return value;
+        }
+    }
+}
+
+extend<T> Receiver<T> with Drop {
+    void drop(borrow self) {
+        pipe_release::<T>(copy self.pipe, false, true);
+    }
+}
+
+extend<T: Send> Sender<T> with Send {
+}
+
+extend<T: Send> Sender<T> with Share {
+}
+
+extend<T: Send> Receiver<T> with Send {
+}
+
+extend<T: Send> Receiver<T> with Share {
+}
+
+// ----- a pointer that counts its owners -----
+
+type Counted<T> {
+    Cell<int> owners;
+    T value;
+}
+
+// A value on the heap with several owners, also in different tasks. It is released
+// when the last owner dies. The owners can read it; to change it, put a `Lock` or an
+// `Atomic` inside.
+public type Shared<T> {
+    ptr<Counted<T>> block;
+}
+
+extend<T> Shared<T> {
+    public Shared<T> new(move T value) {
+        ptr<Counted<T>> block = hkl_mem_alloc(size_of::<Counted<T>>()) as ptr<Counted<T>>;
+        unsafe {
+            atomic_store((ref block[0].owners).place(), 1);
+            block[0].value = move value;
+        }
+        return Shared<T> { block = copy block; };
+    }
+
+    // One more owner of the same value.
+    public Shared<T> share(ref self) {
+        unsafe {
+            atomic_add((ref self.block[0].owners).place(), 1);
+        }
+        return Shared<T> { block = copy self.block; };
+    }
+
+    // The value.
+    public ref T get(ref self) {
+        unsafe {
+            return self.block[0].value;
+        }
+    }
+
+    // How many owners there are right now.
+    public int owners(ref self) {
+        return unsafe { atomic_load((ref self.block[0].owners).place()); };
+    }
+}
+
+extend<T> Shared<T> with Drop {
+    void drop(borrow self) {
+        unsafe {
+            if atomic_add((ref self.block[0].owners).place(), -1) != 1 {
+                return;
+            }
+            T last = move self.block[0].value;
+        }
+        hkl_mem_free(self.block as ptr<uint8>);
+    }
+}
+
+extend<T: Send + Share> Shared<T> with Send {
+}
+
+extend<T: Send + Share> Shared<T> with Share {
+}

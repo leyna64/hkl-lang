@@ -1492,6 +1492,20 @@ Expr!Diag parse_unary(borrow Parser p) {
         Expr inner = parse_unary(borrow p)?;
         return new Expr(ExprKind::Wait(heap move inner), since(ref p, copy start));
     }
+    if eat_kw(borrow p, Kw::Cancel) {
+        // `cancel tasks` asks the tasks of a group to stop: `(ref tasks).stop()`.
+        Expr tasks = parse_unary(borrow p)?;
+        bool passed = switch by tasks.kind {
+            ExprKind::Passed => true,
+            default => false,
+        };
+        mut Expr recv = move tasks;
+        if !passed {
+            Span at = copy recv.span;
+            recv = new Expr(ExprKind::Passed(Mode::Ref, heap move recv), copy at);
+        }
+        return new Expr(ExprKind::MethodCall(heap move recv, new String("stop"), new List<Expr>()), since(ref p, copy start));
+    }
     return parse_postfix(borrow p);
 }
 
