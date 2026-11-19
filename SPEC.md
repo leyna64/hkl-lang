@@ -144,6 +144,20 @@ println(ref format "{name} has {(ref items).len()} items");
   buffer is full, when the program ends, before anything goes to the error output and
   before input is read. Output and error output therefore keep their order.
 
+## Files in the program
+
+```
+const str help = embed "help.txt";
+print(embed "banner.txt");
+```
+
+- `embed "name"` is the content of a file as a text, read when the program is
+  compiled. The program then carries the content with it and needs the file no more.
+- The name is looked for beside the file that `embed` is written in. It is written
+  out as a text; it cannot be worked out.
+- The content is a `str` like any text literal. A file that cannot be read is an
+  error where the `embed` is.
+
 ## Operators on your own types
 
 ```
@@ -1275,8 +1289,8 @@ The built-in declarations and the standard library are described under "Modules 
    (`hklc expanded file.hkl`), and the type checker (`hklc typed file.hkl`). Next: the
    borrow checker, then code generation. `tests/corpus` holds every program the
    tests of the Rust compiler check; both compilers must agree on all of them.
-   The compiler written in hkl reads the standard library from the directory that
-   `HKL_STD` names, or from `std`. It does not change a tree in place: a stage that
+   The compiler written in hkl carries the standard library in itself, with
+   `embed`; if `HKL_STD` names a directory, it reads the library from there instead. It does not change a tree in place: a stage that
    changes names writes the tree anew.
 6. Planned: concurrency, in the order given under "Concurrency".
 

@@ -142,15 +142,20 @@ int! main(copy str[] args) {
     }
     String source = read_file(ref args[2])?;
     mut String out = new String("");
+    String dir = dir_of(ref args[2]);
     if args[1] == "tree" {
-        Parsed parsed = parse(ref source);
-        tree(ref parsed.module, ref parsed.diags, borrow out);
+        mut List<Item> items = new List<Item>();
+        mut List<Diag> diags = new List<Diag>();
+        parse_in(ref source, 0, ref dir, true, borrow items, borrow diags);
+        Module module = module_of(move items);
+        tree(ref module, ref diags, borrow out);
         print(ref out);
         return 0;
     }
-    switch by lex(ref source) {
-        ok tokens => {
-            dump(ref tokens, ref source, "", borrow out);
+    mut List<Token> found = new List<Token>();
+    switch by lex_in(ref source, 0, ref dir, true, borrow found) {
+        ok => {
+            dump(ref found, ref source, "", borrow out);
         }
         error problem => {
             (borrow out).push_str("error ");

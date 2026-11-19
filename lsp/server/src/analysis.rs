@@ -335,7 +335,8 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
     let main_name = path.map_or("this file".into(), |p| p.display().to_string());
     let mut program = Program { files: vec![Loaded { name: main_name.clone(), start: 0, text: src.to_string(), via: None }] };
 
-    let parsed = match parser::parse_at(src, 0) {
+    // `embed` looks for its files beside the file it is in.
+    let parsed = match parser::parse_in(src, 0, path.and_then(Path::parent)) {
         Ok(parsed) => parsed,
         Err(diag) => {
             out.problems.push(program.problem(&diag));
@@ -412,7 +413,7 @@ pub fn analyze(src: &str, path: Option<&Path>, open: &OpenFiles) -> Analysis {
                 },
             };
             let start = program.next_start();
-            let parsed = parser::parse_at(&text, start as usize);
+            let parsed = parser::parse_in(&text, start as usize, file_path.as_deref().and_then(Path::parent));
             if pending.key != driver::BUILTIN_KEY {
                 let via = pending_via.map_or((0, 0), |span| (span.start as usize, span.end as usize));
                 out.imports.push(Imported { path: file_path, name: pending.name.clone(), text: text.clone(), via, direct });

@@ -9,6 +9,7 @@ import std::text;
 import ast;
 import link;
 import parser;
+import stdlib;
 import token;
 
 // The modules of the standard library: the name of each after `std::`.
@@ -81,8 +82,11 @@ type Pending {
     String key;
     // The name shown in messages.
     String name;
-    // The file it is read from.
+    // The file it is read from; for a module that is part of the compiler, its name
+    // in the standard library.
     String path;
+    // Whether its text is part of the compiler.
+    bool embedded;
     // The package the module belongs to, as an index into the list of packages, or
     // -1 for the standard library.
     int package;
@@ -281,13 +285,27 @@ bool read_into(ref str path, borrow String text) {
     return false;
 }
 
-// Where the standard library is read from: the directory `HKL_STD` names, or `std`.
-String std_dir() {
+// A module of the standard library that still has to be read. The standard library
+// is part of the compiler; if `HKL_STD` names a directory, it is read from there
+// instead.
+Pending std_pending(ref str key, ref str module_name) {
     switch by env_var("HKL_STD") {
-        some dir => { return slashes(ref dir); }
+        some dir => {
+            String path = join_path(ref slashes(ref dir), ref format "{module_name}.hkl");
+            return new Pending(new String(ref key), format "std/{module_name}.hkl", move path, false, -1);
+        }
         none => {}
     }
-    return new String("std");
+    return new Pending(new String(ref key), format "std/{module_name}.hkl", new String(ref module_name), true, -1);
+}
+
+// The directory a file is in, as `embed` in the file sees it.
+public String dir_of(ref str file) {
+    String path = slashes(ref file);
+    if last_slash(ref path) >= 0 {
+        return parent(ref path);
+    }
+    return new String("");
 }
 
 // Finds the module that `import a::b::c;` names, for a file of `package`, and puts
@@ -317,8 +335,7 @@ String find_module(ref List<String> segments, copy int package, borrow List<Pack
         for (int i in 0..std_count) {
             if (ref wanted).len() > 0 && (ref wanted).equals(std_name(copy i)) {
                 (borrow key).push_str(ref format "std:{wanted}");
-                String path = join_path(ref std_dir(), ref format "{wanted}.hkl");
-                (borrow queue).push(new Pending(new String(ref key), format "std/{wanted}.hkl", move path, -1));
+                (borrow queue).push(std_pending(ref key, ref wanted));
                 return new String("");
             }
         }
@@ -380,7 +397,7 @@ String find_module(ref List<String> segments, copy int package, borrow List<Pack
     }
     // The same file reached over two ways is one module.
     (borrow key).push_str(ref plain_path(ref path));
-    (borrow queue).push(new Pending(new String(ref key), move shown, move path, copy owner));
+    (borrow queue).push(new Pending(new String(ref key), move shown, move path, false, copy owner));
     return new String("");
 }
 
@@ -428,8 +445,8 @@ public Loaded load(ref str main_file) {
     mut List<List<Wanted>> wanted = new List<List<Wanted>>();
 
     mut List<Pending> queue = new List<Pending>();
-    (borrow queue).push(new Pending(new String("main"), new String(ref main_file), new String(ref main_path), 0));
-    (borrow queue).push(new Pending(new String("builtin"), new String("std/builtin.hkl"), join_path(ref std_dir(), "builtin.hkl"), -1));
+    (borrow queue).push(new Pending(new String("main"), new String(ref main_file), new String(ref main_path), false, 0));
+    (borrow queue).push(std_pending("builtin", "builtin"));
     mut int next_start = 0;
 
     while (ref queue).len() > 0 {
@@ -438,7 +455,9 @@ public Loaded load(ref str main_file) {
             continue;
         }
         mut String text = new String("");
-        if !read_into(ref pending.path, borrow text) {
+        if pending.embedded {
+            (borrow text).push_str(std_text(ref pending.path));
+        } else if !read_into(ref pending.path, borrow text) {
             String path = new String(ref pending.path);
             (borrow errors).push(problem(ref format "cannot read `{path}`", new Span(0, 0)));
             continue;
@@ -447,7 +466,9 @@ public Loaded load(ref str main_file) {
         // One position is left free between files.
         next_start = start + (ref text).len() + 1;
         mut List<Item> items = new List<Item>();
-        parse_into(ref text, copy start, borrow items, borrow errors);
+        // `embed` looks for its files beside the file it is in. The standard library
+        // has no such place.
+        parse_in(ref text, copy start, ref dir_of(ref pending.path), pending.package >= 0, borrow items, borrow errors);
         (borrow sources).push(new SourceFile(new String(ref pending.name), copy start, move text));
         (borrow indices).insert(new String(ref pending.key), (ref files).len());
         (borrow names).push(new String(ref pending.name));

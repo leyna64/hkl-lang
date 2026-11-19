@@ -1959,3 +1959,20 @@ int main() {
     assert_eq!(text, "42
 ");
 }
+
+#[test]
+fn embed_puts_the_content_of_a_file_in_the_program() {
+    // Tests run in the directory of the package, so that is where the file is looked for.
+    let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    let decls = format!("{SHOW} const str cargo_text = embed \"Cargo.toml\";");
+    let Some(text) = output("embed", &decls, "show((ref cargo_text).len()); show((ref embed \"Cargo.toml\").len()); print(cargo_text);") else { return };
+    assert_eq!(text, format!("{0}\n{0}\n{cargo}", cargo.len()));
+
+    let fails = |source: &str, text: &str| {
+        let diags = driver::check(&with_std(source)).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    fails("str a = embed \"no/such/file.txt\"; int main() { return 0; }", "cannot read the file `no/such/file.txt`");
+    fails("str a = embed 5; int main() { return 0; }", "`embed` is followed by the name of a file");
+    fails("int embed = 5; int main() { return 0; }", "`embed`");
+}

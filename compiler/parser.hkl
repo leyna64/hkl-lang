@@ -47,8 +47,14 @@ public Parsed parse_all_at(ref str src, copy int base) {
 // Parses one file: what could be read of it is added to `items`, and every syntax
 // error in it to `diags`.
 public void parse_into(ref str src, copy int base, borrow List<Item> items, borrow List<Diag> diags) {
+    parse_in(ref src, copy base, "", false, borrow items, borrow diags);
+}
+
+// Like `parse_into`, for a file in the directory `dir`, if `has_dir`: that is where
+// `embed "name"` looks for its file.
+public void parse_in(ref str src, copy int base, ref str dir, copy bool has_dir, borrow List<Item> items, borrow List<Diag> diags) {
     mut List<Token> toks = new List<Token>();
-    switch by lex_into(ref src, copy base, borrow toks) {
+    switch by lex_in(ref src, copy base, ref dir, copy has_dir, borrow toks) {
         ok => {}
         error wrong => {
             (borrow diags).push(problem(ref wrong.message, new Span(copy wrong.start, copy wrong.end)));

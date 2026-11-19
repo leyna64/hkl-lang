@@ -6,7 +6,6 @@
 
 use crate::ast::*;
 use crate::diag::Diag;
-use crate::lexer::lex_at;
 use crate::token::{FormatPiece, Kw, Span, Tok, Token};
 
 type PResult<T> = Result<T, Diag>;
@@ -17,7 +16,13 @@ pub fn parse(src: &str) -> PResult<Module> {
 
 /// Parses one file of a program. `base` is the position at which this file starts.
 pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
-    let (module, mut diags) = parse_all_at(src, base);
+    parse_in(src, base, None)
+}
+
+/// Like `parse_at`, for a file in the directory `dir`, which is where `embed "name"`
+/// looks for its file.
+pub fn parse_in(src: &str, base: usize, dir: Option<&std::path::Path>) -> PResult<Module> {
+    let (module, mut diags) = parse_all_in(src, base, dir);
     if diags.is_empty() { Ok(module) } else { Err(diags.remove(0)) }
 }
 
@@ -25,8 +30,14 @@ pub fn parse_at(src: &str, base: usize) -> PResult<Module> {
 /// error the parser skips to the end of the statement or declaration and goes on. The
 /// module holds what could be read; it is only complete if there are no errors.
 pub fn parse_all_at(src: &str, base: usize) -> (Module, Vec<Diag>) {
+    parse_all_in(src, base, None)
+}
+
+/// Like `parse_all_at`, for a file in the directory `dir`, which is where
+/// `embed "name"` looks for its file.
+pub fn parse_all_in(src: &str, base: usize, dir: Option<&std::path::Path>) -> (Module, Vec<Diag>) {
     let module = |items| Module { items, file_starts: vec![base as u32], file_imports: Vec::new(), file_names: Vec::new(), builtin_file: None, written: Vec::new() };
-    let toks = match lex_at(src, base) {
+    let toks = match crate::lexer::lex_in(src, base, dir) {
         Ok(toks) => toks,
         Err(diag) => return (module(Vec::new()), vec![diag]),
     };

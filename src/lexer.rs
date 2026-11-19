@@ -1,5 +1,7 @@
 //! Turns source text into tokens.
 
+use std::path::Path;
+
 use crate::diag::Diag;
 use crate::token::{FormatPiece, Kw, PrimTy, Span, Tok, Token};
 
@@ -10,7 +12,13 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
 /// Like `lex`, with every position shifted by `base`. A program made of several files
 /// numbers its positions through all of them, so each file starts where the last ended.
 pub fn lex_at(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
-    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base, after_dot: false, after_format: false };
+    lex_in(src, base, None)
+}
+
+/// Like `lex_at`, for a file in the directory `dir`: `embed "name"` reads the file
+/// with that name from there.
+pub fn lex_in(src: &str, base: usize, dir: Option<&Path>) -> Result<Vec<Token>, Diag> {
+    let mut lexer = Lexer { src, bytes: src.as_bytes(), pos: 0, base, after_dot: false, after_format: false, dir };
     let mut tokens = Vec::new();
     loop {
         let token = lexer.next_token()?;
@@ -32,6 +40,8 @@ struct Lexer<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    /// The directory of the file being read, if it is one on disk.
+    dir: Option<&'a Path>,
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -106,9 +116,27 @@ impl Lexer<'_> {
         } else {
             self.punct()?
         };
+        // `embed "name"` is the content of that file, as a text.
+        let tok = if tok == Tok::Kw(Kw::Embed) { self.embed(start)? } else { tok };
         self.after_dot = tok == Tok::Dot;
         self.after_format = tok == Tok::Kw(Kw::Format);
         Ok(Token { tok, span: Span::new(self.base + start, self.base + self.pos) })
+    }
+
+    /// What follows `embed`: the name of a file, whose content the whole becomes.
+    fn embed(&mut self, start: usize) -> Result<Tok, Diag> {
+        self.skip_trivia()?;
+        if self.peek() != b'"' {
+            return self.err("`embed` is followed by the name of a file, as a text: `embed \"notes.txt\"`", start);
+        }
+        let Tok::Str(name) = self.string()? else { unreachable!() };
+        let Some(dir) = self.dir else {
+            return self.err("`embed` only works in a file that is read from disk", start);
+        };
+        match std::fs::read_to_string(dir.join(&name)) {
+            Ok(text) => Ok(Tok::Str(text)),
+            Err(_) => self.err(format!("cannot read the file `{name}` to put its content here"), start),
+        }
     }
 
     fn word(&mut self) -> Tok {
@@ -320,7 +348,7 @@ impl Lexer<'_> {
                     if !text.is_empty() {
                         pieces.push(FormatPiece::Text(std::mem::take(&mut text)));
                     }
-                    pieces.push(FormatPiece::Code(lex_at(code, self.base + code_start)?));
+                    pieces.push(FormatPiece::Code(lex_in(code, self.base + code_start, self.dir)?));
                 }
                 _ => text.push(self.literal_char(start)?),
             }

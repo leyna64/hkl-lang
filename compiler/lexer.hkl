@@ -1,5 +1,6 @@
 // Turns the text of a program into tokens.
 
+import std::fs;
 import std::list;
 import std::string;
 import token;
@@ -24,6 +25,10 @@ type Cursor {
     bool after_dot;
     // Whether the previous token was `format`: then a text is read with its `{...}` parts.
     bool after_format;
+    // The directory of the file being read, if it is one on disk: where `embed`
+    // looks for its files.
+    String dir;
+    bool has_dir;
 }
 
 bool is_digit(copy uint8 b) {
@@ -454,7 +459,8 @@ Tok!LexError format_string(ref str src, borrow Cursor c) {
                 (borrow pieces).push(FormatPiece::Text(move text));
                 text = new String("");
             }
-            List<Token> inside = lex_at(ref code, c.base + code_start)?;
+            mut List<Token> inside = new List<Token>();
+            lex_in(ref code, c.base + code_start, ref c.dir, copy c.has_dir, borrow inside)?;
             (borrow pieces).push(FormatPiece::Code(move inside));
             continue;
         }
@@ -586,6 +592,32 @@ Tok!LexError punct(ref str src, borrow Cursor c) {
     return Tok::Sign(copy found);
 }
 
+// What follows `embed`: the name of a file, whose content the whole becomes.
+Tok!LexError embedded_text(ref str src, borrow Cursor c, copy int start) {
+    skip_trivia(ref src, borrow c)?;
+    if peek(ref src, ref c) != '"' {
+        return fail(ref c, "`embed` is followed by the name of a file, as a text: `embed \"notes.txt\"`", copy start);
+    }
+    mut String name = new String("");
+    switch by string(ref src, borrow c)? {
+        Tok::Str value => { name = move value; }
+        default => {}
+    }
+    if !c.has_dir {
+        return fail(ref c, "`embed` only works in a file that is read from disk", copy start);
+    }
+    mut String path = new String(ref c.dir);
+    if (ref path).len() > 0 {
+        (borrow path).push_str("/");
+    }
+    (borrow path).push_str(ref name);
+    switch by read_file(ref path) {
+        ok text => { return Tok::Str(move text); }
+        error => {}
+    }
+    return fail(ref c, ref format "cannot read the file `{name}` to put its content here", copy start);
+}
+
 Token!LexError next_token(ref str src, borrow Cursor c) {
     skip_trivia(ref src, borrow c)?;
     int start = copy c.pos;
@@ -608,6 +640,14 @@ Token!LexError next_token(ref str src, borrow Cursor c) {
     } else {
         tok = punct(ref src, borrow c)?;
     }
+    // `embed "name"` is the content of that file, as a text.
+    bool embeds = switch by tok {
+        Tok::Keyword Kw::Embed => true,
+        default => false,
+    };
+    if embeds {
+        tok = embedded_text(ref src, borrow c, copy start)?;
+    }
     c.after_dot = switch by tok {
         Tok::Sign Punct::Dot => true,
         default => false,
@@ -629,7 +669,14 @@ public List<Token>!LexError lex_at(ref str src, copy int base) {
 
 // Adds the tokens of `src` to `tokens`, ending with `Eof`.
 public void!LexError lex_into(ref str src, copy int base, borrow List<Token> tokens) {
-    mut Cursor c = new Cursor(0, copy base, false, false);
+    lex_in(ref src, copy base, "", false, borrow tokens)?;
+    return;
+}
+
+// Like `lex_into`, for a file in the directory `dir`, if `has_dir`: `embed "name"`
+// reads the file with that name from there.
+public void!LexError lex_in(ref str src, copy int base, ref str dir, copy bool has_dir, borrow List<Token> tokens) {
+    mut Cursor c = new Cursor(0, copy base, false, false, new String(ref dir), copy has_dir);
     while true {
         Token token = next_token(ref src, borrow c)?;
         bool done = switch by token.tok {

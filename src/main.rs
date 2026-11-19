@@ -256,7 +256,7 @@ fn main() -> ExitCode {
         ("tokens", []) => {
             let Some((source, _)) = read(file) else { return ExitCode::from(2) };
             let mut out = String::new();
-            match lexer::lex(&source) {
+            match lexer::lex_in(&source, 0, Path::new(file).parent()) {
                 Ok(tokens) => dump_tokens(&tokens, &source, "", &mut out),
                 Err(diag) => out.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg)),
             }
@@ -389,7 +389,7 @@ fn main() -> ExitCode {
         }
         ("tree", []) => {
             let Some((source, _)) = read(file) else { return ExitCode::from(2) };
-            let (module, diags) = parser::parse_all_at(&source, 0);
+            let (module, diags) = parser::parse_all_in(&source, 0, Path::new(file).parent());
             print!("{}", hklc::dump::tree(&module, &diags));
             true
         }

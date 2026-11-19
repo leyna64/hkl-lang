@@ -61,6 +61,7 @@ word_enum! {
         Mut => "mut",
         Const => "const",
         Format => "format",
+        Embed => "embed",
         Mode => "mode",
         New => "new",
         Return => "return",

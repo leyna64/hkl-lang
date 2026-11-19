@@ -31,7 +31,7 @@ fn hklc2() -> Option<&'static PathBuf> {
 /// What a compiler prints for a command on a file.
 fn said(compiler: &Path, command: &str, file: &Path) -> String {
     let output = Command::new(compiler).arg(command).arg(file).env("HKL_LEAK_CHECK", "1")
-        .env("HKL_STD", Path::new(env!("CARGO_MANIFEST_DIR")).join("std"))
+        .env_remove("HKL_STD")
         .output()
         .unwrap();
     assert!(
@@ -913,5 +913,63 @@ int main() { return 0; }
         // The first file must really get as far as the type checker.
         let said = said(Path::new(env!("CARGO_BIN_EXE_hklc")), "typed", &dir.join(files[0].0));
         assert!(said.lines().any(|line| line.starts_with("type ")), "{name} does not get to the type checker:\n{said}");
+    }
+}
+
+#[test]
+fn the_standard_library_can_come_from_a_directory() {
+    // The standard library is part of the compiler. `HKL_STD` names a directory to
+    // read it from instead.
+    let Some(hklc2) = hklc2() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let file = root.join("examples/hello.hkl");
+    let inside = said(hklc2, "typed", &file);
+    let run = |dir: &Path| {
+        let output = Command::new(hklc2).arg("typed").arg(&file).env("HKL_STD", dir).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    };
+    assert_eq!(run(&root.join("std")), inside);
+
+    // Another library: here, one in which `println` is gone.
+    let other = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("selfhost").join("other_std");
+    std::fs::create_dir_all(&other).unwrap();
+    for entry in std::fs::read_dir(root.join("std")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap().replace("public void println(", "public void print_line(");
+        std::fs::write(other.join(path.file_name().unwrap()), text).unwrap();
+    }
+    let changed = run(&other);
+    assert!(changed.contains("cannot find `println`"), "{changed}");
+    // And none at all.
+    let missing = run(&other.join("nowhere"));
+    assert!(missing.contains("cannot read"), "{missing}");
+}
+
+#[test]
+fn both_compilers_embed_files() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "embedding",
+            &[
+                ("main.hkl", "import std::io; import std::string; import parts::more;\nconst str note = embed \"note.txt\";\nint main() { print(note); print(embed\n  \"data/other.txt\"); println(ref format \"{(ref embed \"note.txt\").len()} {more::size()}\"); return 0; }"),
+                ("note.txt", "hello\nthere \"x\" \\ {y}\n"),
+                ("data/other.txt", "\u{e9}t\u{e9} \u{1F600}\n"),
+                ("parts/more.hkl", "public int size() { return (ref embed \"inner.txt\").len(); }"),
+                ("parts/inner.txt", "inside parts"),
+            ],
+        ),
+        ("embed_missing", &[("main.hkl", "str a = embed \"nowhere.txt\";")]),
+        ("embed_no_name", &[("main.hkl", "str a = embed 5;")]),
+        ("embed_end", &[("main.hkl", "str a = embed")]),
+        ("embed_open", &[("main.hkl", "str a = embed \"note")]),
+    ];
+    for (name, files) in cases {
+        let dir = program_files(name, files);
+        for (path, _) in files.iter().filter(|(path, _)| path.ends_with(".hkl")) {
+            for command in ["tokens", "tree", "linked"] {
+                agree(command, &dir.join(path));
+            }
+            agree_or_silent("typed", &dir.join(path));
+        }
     }
 }

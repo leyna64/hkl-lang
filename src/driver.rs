@@ -125,7 +125,7 @@ pub fn check_files(main: &Path) -> (SourceMap, Result<Checked, Vec<Diag>>) {
     let name = main.display().to_string();
     let dir = main.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     match std::fs::read_to_string(main) {
-        Ok(text) => load(name, text, package_root(dir)),
+        Ok(text) => load(name, text, package_root(dir), dir.to_path_buf()),
         Err(e) => {
             let diag = Diag::new(format!("cannot read `{name}`: {e}"), Span::default());
             (SourceMap::default(), Err(vec![diag]))
@@ -145,7 +145,7 @@ pub fn check_text(name: &str, text: &str) -> (SourceMap, Result<Checked, Vec<Dia
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(Path::new(&dir).join(format!("{:016x}.hkl", hasher.finish())), text);
     }
-    load(name.to_string(), text.to_string(), PathBuf::from("."))
+    load(name.to_string(), text.to_string(), PathBuf::from("."), PathBuf::from("."))
 }
 
 /// The directory of the package a file belongs to: the nearest one, going up from the
@@ -226,8 +226,8 @@ struct Pending {
     package: Option<usize>,
 }
 
-fn load(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Result<Checked, Vec<Diag>>) {
-    let (map, module) = load_module(main_name, main_text, root);
+fn load(main_name: String, main_text: String, root: PathBuf, main_dir: PathBuf) -> (SourceMap, Result<Checked, Vec<Diag>>) {
+    let (map, module) = load_module(main_name, main_text, root, main_dir);
     (map, module.and_then(check_module))
 }
 
@@ -237,7 +237,7 @@ pub fn link_files(main: &Path) -> (SourceMap, Result<Module, Vec<Diag>>) {
     let name = main.display().to_string();
     let dir = main.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     match std::fs::read_to_string(main) {
-        Ok(text) => load_module(name, text, package_root(dir)),
+        Ok(text) => load_module(name, text, package_root(dir), dir.to_path_buf()),
         Err(e) => {
             let diag = Diag::new(format!("cannot read `{name}`: {e}"), Span::default());
             (SourceMap::default(), Err(vec![diag]))
@@ -246,7 +246,8 @@ pub fn link_files(main: &Path) -> (SourceMap, Result<Module, Vec<Diag>>) {
 }
 
 /// Reads the main file's modules, parses them all and links them into one module.
-fn load_module(main_name: String, main_text: String, root: PathBuf) -> (SourceMap, Result<Module, Vec<Diag>>) {
+/// `main_dir` is the directory of the main file: `embed` in it looks for its files there.
+fn load_module(main_name: String, main_text: String, root: PathBuf, main_dir: PathBuf) -> (SourceMap, Result<Module, Vec<Diag>>) {
     let mut map = SourceMap::default();
     let mut errors = Vec::new();
     let mut packages = vec![Package::open(root.clone())];
@@ -270,6 +271,13 @@ fn load_module(main_name: String, main_text: String, root: PathBuf) -> (SourceMa
         if indices.contains_key(&pending.key) {
             continue;
         }
+        // Where `embed` in this file looks for its files. The standard library is not
+        // read from disk, so it has no such place.
+        let dir: Option<PathBuf> = match &pending.source {
+            Source::Disk(path) => path.parent().map(Path::to_path_buf),
+            Source::Text(_) if pending.package.is_some() => Some(main_dir.clone()),
+            Source::Text(_) => None,
+        };
         let text = match pending.source {
             Source::Text(text) => text,
             Source::Disk(path) => match std::fs::read_to_string(&path) {
@@ -281,7 +289,7 @@ fn load_module(main_name: String, main_text: String, root: PathBuf) -> (SourceMa
             },
         };
         let start = map.next_start();
-        let (parsed, syntax_errors) = parser::parse_all_at(&text, start as usize);
+        let (parsed, syntax_errors) = parser::parse_all_in(&text, start as usize, dir.as_deref());
         errors.extend(syntax_errors);
         map.files.push(SourceFile { name: pending.name.clone(), start, text });
         indices.insert(pending.key, files.len());

@@ -1,0 +1,22 @@
+// The standard library, as part of the compiler: a program needs nothing installed
+// beside it.
+
+// The source of a module of the standard library, by its name after `std::`;
+// `builtin` is what belongs to the language itself. An empty text for a name that
+// is neither.
+public str std_text(ref str name) {
+    return switch by name {
+        "builtin" => embed "../std/builtin.hkl",
+        "io" => embed "../std/io.hkl",
+        "list" => embed "../std/list.hkl",
+        "string" => embed "../std/string.hkl",
+        "text" => embed "../std/text.hkl",
+        "fs" => embed "../std/fs.hkl",
+        "env" => embed "../std/env.hkl",
+        "process" => embed "../std/process.hkl",
+        "map" => embed "../std/map.hkl",
+        "math" => embed "../std/math.hkl",
+        "time" => embed "../std/time.hkl",
+        default => "",
+    };
+}

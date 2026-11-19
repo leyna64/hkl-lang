@@ -11,7 +11,7 @@ public type Span {
 
 // Reserved words that are not type names.
 public enum Kw {
-    Type, Enum, Interface, Extend, With, Auto, Mut, Const, Format, Mode, New, Return,
+    Type, Enum, Interface, Extend, With, Auto, Mut, Const, Format, Embed, Mode, New, Return,
     Switch, By, Default, If, Else, While, For, In, Break, Continue, Copy, Deep, Ref,
     Borrow, Move, Dynamic, Function, Failable, Errorable, Heap, Stack, Ptr, Import,
     Public, Unsafe, Extern, As, True, False, NoneValue, SelfValue,
@@ -74,6 +74,7 @@ public Kw? kw_from_word(ref str word) {
         "mut" => { return Kw::Mut; }
         "const" => { return Kw::Const; }
         "format" => { return Kw::Format; }
+        "embed" => { return Kw::Embed; }
         "mode" => { return Kw::Mode; }
         "new" => { return Kw::New; }
         "return" => { return Kw::Return; }
@@ -151,6 +152,7 @@ public str kw_word(copy Kw kw) {
         Kw::Mut => "mut",
         Kw::Const => "const",
         Kw::Format => "format",
+        Kw::Embed => "embed",
         Kw::Mode => "mode",
         Kw::New => "new",
         Kw::Return => "return",
