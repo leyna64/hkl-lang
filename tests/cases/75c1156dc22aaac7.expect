@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/75c1156dc22aaac7.hkl:1:121: error: not every case is handled: missing `none`; add it or a `default` arm
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f() { return switch by half(1) { some v => v, }; }
+   |                                                                                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

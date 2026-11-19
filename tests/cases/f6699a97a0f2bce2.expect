@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f6699a97a0f2bce2.hkl:1:20: error: `n` is already a parameter or a live value of this routine
+   |
+ 1 | routine<int n = 0, int n = 1> void f() { } int main() { return 0; }
+   |                    ^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/27ef62c6dbbe0c4d.hkl:13:42: error: cannot borrow `a`: it is not declared `mut`
+    |
+ 13 |  void f() { Account a = new Account(1); (borrow a).deposit(1); }
+    |                                          ^^^^^^^^
+

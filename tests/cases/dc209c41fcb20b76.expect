@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/dc209c41fcb20b76.hkl:1:90: error: cannot read the file `Cargo.toml` to put its content here
+   |
+ 1 | void show(copy int value) { print_int(copy value); println(""); } const str cargo_text = embed "Cargo.toml";
+   |                                                                                          ^^^^^^^^^^^^^^^^^^
+

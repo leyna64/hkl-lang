@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/4394d4e171553d4d.hkl:1:27: error: the fields of a value are walked with `for field in self { ... }`; any other loop is written `for (Type name in values) { ... }`
+   |
+ 1 | int main() { for field in other { } return 0; }
+   |                           ^^^^^
+

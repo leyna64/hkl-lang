@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/0021c5611650246d.hkl:1:52: error: a function needs a body here
+   |
+ 1 | interface I { int f(ref self); auto int f(ref self); } int main() { return 0; }
+   |                                                    ^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/bd82686748e124ee.hkl:1:23: error: a `str` cannot be compared with a `whole number`
+   |
+ 1 | int main() { bool b = "a" < 1; return 0; }
+   |                       ^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/e148f50b36121a38.hkl:15:90: error: `self` cannot be borrowed for changing: `first` still refers to it
+    |
+ 15 |         } extend Team { void broken(borrow self) { ref Res first = ref self.members[0]; (borrow self.members).push(new Res(1)); look(ref first); } }
+    |                                                                                          ^^^^^^^^^^^^^^^^^^^
+

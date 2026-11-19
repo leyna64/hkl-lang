@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/e4dd4cc061e62b84.hkl:12:66: error: `a` is used twice in one call, and one of the uses changes it
+    |
+ 12 |  void f(copy bool flag) { mut Res a = new Res(1); both(borrow a, ref a); }
+    |                                                                  ^^^^^
+

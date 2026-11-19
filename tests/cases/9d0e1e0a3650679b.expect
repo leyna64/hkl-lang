@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/9d0e1e0a3650679b.hkl:1:62: error: say how the closure captures this variable: `copy`, `ref` or `borrow`
+   |
+ 1 | int f(copy int n) { function<int()> g = function int() with (n) { return n; }; return g(); }
+   |                                                              ^
+
+tests/cases/9d0e1e0a3650679b.hkl:1:78: error: expected an expression, found `;`
+   |
+ 1 | int f(copy int n) { function<int()> g = function int() with (n) { return n; }; return g(); }
+   |                                                                              ^
+
+2 errors

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/c85e629037552f02.hkl:13:22: error: expected `bool`, found `int`
+    |
+ 13 |  void f() { bool b = add(1, 2); }
+    |                      ^^^^^^^^^
+

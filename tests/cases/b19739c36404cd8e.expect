@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b19739c36404cd8e.hkl:8:48: error: `Sorted` needs `T` to implement `Ranked`, but `bool` does not
+   |
+ 8 |  type Sorted<T: Ranked> { T smallest; } void f(ref Sorted<bool> s) { }
+   |                                                ^^^^^^^^^^^^^^^^^^
+

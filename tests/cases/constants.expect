@@ -1,0 +1,168 @@
+check: 1
+--- messages
+tests/cases/constants/main.hkl:4:24: error: -129 does not fit in a `int8`
+   |
+ 4 | const int8 too_small = -129;
+   |                        ^^^^
+
+tests/cases/constants/main.hkl:6:23: error: 256 does not fit in a `uint8`
+   |
+ 6 | const uint8 too_big = 256;
+   |                       ^^^
+
+tests/cases/constants/main.hkl:8:21: error: 18446744073709551616 does not fit in a `uint64`
+   |
+ 8 | const uint64 more = 0xFFFFFFFFFFFFFFFF + 1;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:9:19: error: 36893488147419103230 does not fit in a `int`
+   |
+ 9 | const int twice = 0xFFFFFFFFFFFFFFFF * 2;
+   |                   ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:10:18: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 10 | const int huge = 0xFFFFFFFFFFFFFFFF * 0xFFFFFFFFFFFFFFFF * 0xFFFFFFFFFFFFFFFF;
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:12:19: error: -9223372036854775809 does not fit in a `int`
+    |
+ 12 | const int below = -9223372036854775807 - 2;
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:14:25: error: 1267650600228229401496703205376 does not fit in a `int`
+    |
+ 14 | const int shifted_far = 1 << 100;
+    |                         ^^^^^^^^
+
+tests/cases/constants/main.hkl:15:25: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 15 | const int shifted_out = 1 << 200;
+    |                         ^^^^^^^^
+
+tests/cases/constants/main.hkl:17:27: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 17 | const int shifted_wrong = 1 << -1;
+    |                           ^^^^^^^
+
+tests/cases/constants/main.hkl:21:21: error: this divides by zero
+    |
+ 21 | const int by_zero = 1 / 0;
+    |                     ^^^^^
+
+tests/cases/constants/main.hkl:22:23: error: this divides by zero
+    |
+ 22 | const int rest_zero = 1 % (a - 4);
+    |                       ^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:30:26: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 30 | const bool not_ordered = "a" < "b";
+    |                          ^^^^^^^^^
+
+tests/cases/constants/main.hkl:33:25: error: 1114112 is not a character
+    |
+ 33 | const char wrong_char = 0x110000 as char;
+    |                         ^^^^^^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:35:27: error: `é` does not fit in a `uint8`
+    |
+ 35 | const uint8 wide_letter = 'é';
+    |                           ^^^
+
+tests/cases/constants/main.hkl:38:24: error: this value is not a `str`
+    |
+ 38 | const str wrong_text = 5;
+    |                        ^
+
+tests/cases/constants/main.hkl:39:26: error: this value is not a `int`
+    |
+ 39 | const int wrong_number = "five";
+    |                          ^^^^^^
+
+tests/cases/constants/main.hkl:40:25: error: this value is not a `bool`
+    |
+ 40 | const bool wrong_bool = 1;
+    |                         ^
+
+tests/cases/constants/main.hkl:44:23: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 44 | const int cast_text = "a" as int;
+    |                       ^^^^^^^^^^
+
+tests/cases/constants/main.hkl:45:26: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 45 | const int negated_text = -"a";
+    |                          ^^^^
+
+tests/cases/constants/main.hkl:47:20: error: the constant `first` needs its own value to be worked out
+    |
+ 47 | const int second = first + 1;
+    |                    ^^^^^
+
+tests/cases/constants/main.hkl:48:19: error: the constant `alone` needs its own value to be worked out
+    |
+ 48 | const int alone = alone;
+    |                   ^^^^^
+
+tests/cases/constants/main.hkl:49:20: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 49 | const int called = f();
+    |                    ^^^
+
+tests/cases/constants/main.hkl:50:24: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 50 | const int unknown_op = a && b;
+    |                        ^^^^^^
+
+tests/cases/constants/main.hkl:51:25: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 51 | const (int, int) pair = (1, 2);
+    |                         ^^^^^^
+
+tests/cases/constants/main.hkl:52:7: error: a constant is a number, a `bool`, a `char` or a `str`
+    |
+ 52 | const float16 tiny = 1.5;
+    |       ^^^^^^^
+
+tests/cases/constants/main.hkl:53:7: error: a constant is a number, a `bool`, a `char` or a `str`
+    |
+ 53 | const void nothing = 1;
+    |       ^^^^
+
+tests/cases/constants/main.hkl:60:5: error: the length of an array is a whole number that is not negative, but `letter` is not
+    |
+ 60 |     int[letter] zs = [0; 3];
+    |     ^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:61:5: error: the length of an array is a whole number that is not negative, but `small` is not
+    |
+ 61 |     int[small] ws = [0; 3];
+    |     ^^^^^^^^^^
+
+tests/cases/constants/main.hkl:64:21: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+    |
+ 64 |     int[3] us = [0; local];
+    |                     ^^^^^
+
+tests/cases/constants/main.hkl:65:21: error: the number of places of an array is a whole number that is not negative
+    |
+ 65 |     int[3] ts = [0; -1];
+    |                     ^^
+
+tests/cases/constants/main.hkl:66:21: error: the number of places of an array is a whole number that is not negative
+    |
+ 66 |     int[3] rs = [0; 0x100000000];
+    |                     ^^^^^^^^^^^
+
+tests/cases/constants/main.hkl:67:21: error: the number of places of an array is a whole number that is not negative
+    |
+ 67 |     int[3] qs = [0; 1.5];
+    |                     ^^^
+
+tests/cases/constants/main.hkl:69:5: error: `a` is a constant: it cannot be given another value
+    |
+ 69 |     a = 5;
+    |     ^
+
+33 errors

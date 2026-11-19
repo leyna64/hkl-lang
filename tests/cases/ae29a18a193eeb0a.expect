@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ae29a18a193eeb0a.hkl:1:161: error: expected a variant of `Shape`, like `Shape::Name`
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(ref Maybe<Shape> m) { return switch by m { Maybe::Just 5 => 1, default => 0, }; }
+   |                                                                                                                                                                 ^
+

@@ -1,0 +1,23 @@
+check: 1
+--- messages
+tests/cases/switch_names/main.hkl:31:15: error: a `Whole` has its own `drop`, which needs the whole value, so nothing can be taken out of it: switch over `ref` of it
+    |
+ 31 |     switch by move w { Whole::Text t => { look(ref t); } Whole::Nothing => {} }
+    |               ^^^^^^
+
+tests/cases/switch_names/main.hkl:36:40: error: `text` is a `ref`, so nothing can be changed through it: it would have to be a `borrow`
+    |
+ 36 |     switch by k { Kind::Name text => { text = make(); take(move text); } default => {} }
+    |                                        ^^^^
+
+tests/cases/switch_names/main.hkl:36:60: error: a `String` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+    |
+ 36 |     switch by k { Kind::Name text => { text = make(); take(move text); } default => {} }
+    |                                                            ^^^^^^^^^
+
+tests/cases/switch_names/main.hkl:37:49: error: a `String` owns a resource and cannot be copied: use `deep`, `move` or `ref`
+    |
+ 37 |     switch by ref k { Kind::Name text => { take(copy text); } default => {} }
+    |                                                 ^^^^^^^^^
+
+4 errors

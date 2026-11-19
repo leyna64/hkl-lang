@@ -1,0 +1,303 @@
+// The tests of the compiler.
+//
+//   build/hklc run tests/runner.hkl          (from the root of the repository)
+//   runner <hklc> [--accept] [part of a name]
+//
+// Every case in `tests/cases` is a program: a file `name.hkl`, or a directory `name`
+// with a `main.hkl`. Next to it, `name.expect` says what the compiler must do with it:
+//
+//   check: <exit code of `hklc check`>
+//   <what it prints>
+//   --- messages
+//   <what it says on the error output>
+//   --- run: <exit code of the program>          only for a program that is run
+//   <what the program prints>
+//   --- messages
+//   <what it says on the error output>
+//
+// A case whose program cannot be built says `--- build: <exit code>` and the messages
+// instead. With `--accept`, what the compiler does now is written to the `.expect`
+// files: look at the changes with `git diff` before committing them. A new case gets
+// its `.expect` that way; a program without a `main` is only checked.
+//
+// Several cases are done at the same time, each by a task.
+
+import std::env;
+import std::fs;
+import std::io;
+import std::list;
+import std::process;
+import std::string;
+import std::sync;
+import std::text;
+import std::time;
+
+const str cases_dir = "tests/cases";
+const int workers = 8;
+
+// What became of one case.
+type Outcome {
+    String name;
+    bool passed;
+    // With `--accept`: the expectation was written anew.
+    bool accepted;
+    String detail;
+}
+
+String temp_dir() {
+    if on_windows() {
+        switch by env_var("TEMP") {
+            some found => { return found; }
+            none => {}
+        }
+        return new String(".");
+    }
+    switch by env_var("TMPDIR") {
+        some found => {
+            if (ref found).len() > 0 {
+                return found;
+            }
+        }
+        none => {}
+    }
+    return new String("/tmp");
+}
+
+// Runs a line the way a shell would and gives the exit code.
+int shell(ref str line) {
+    if on_windows() {
+        // The shell of Windows takes the outermost quotes away.
+        return run(ref format "\"{line}\"");
+    }
+    int status = run(ref line);
+    if status >= 256 {
+        return (status / 256) % 256;
+    }
+    return status;
+}
+
+// The content of a file without carriage returns; empty if it is not there.
+String content(ref str path) {
+    mut String out = new String("");
+    switch by read_file(ref path) {
+        ok found => {
+            str all = (ref found).as_str();
+            for (int i in 0..(ref all).len()) {
+                uint8 b = (ref all).byte(copy i);
+                if b != 13 {
+                    (borrow out).push_byte(copy b);
+                }
+            }
+        }
+        error problem => {}
+    }
+    return out;
+}
+
+// Where a section of an expectation starts, or -1.
+int section(ref str expect, ref str head) {
+    if starts_with(ref expect, ref head) {
+        return 0;
+    }
+    String marker = format "\n{head}";
+    switch by find(ref expect, ref marker) {
+        some at => { return at + 1; }
+        none => {}
+    }
+    return -1;
+}
+
+// The first line in which two texts differ, for the report.
+String difference(ref str expected, ref str actual) {
+    List<str> wanted = split(ref expected, 10);
+    List<str> found = split(ref actual, 10);
+    mut int line = 0;
+    while line < (ref wanted).len() && line < (ref found).len() && wanted[line] == found[line] {
+        line += 1;
+    }
+    str first = if line < (ref wanted).len() { copy wanted[line]; } else { "<nothing>"; };
+    str second = if line < (ref found).len() { copy found[line]; } else { "<nothing>"; };
+    int shown = line + 1;
+    return format "line {shown}\n    expected: {first}\n    found:    {second}";
+}
+
+// Does one case and says what became of it.
+Outcome do_case(ref str hklc, ref str name, copy bool accept, copy int worker) {
+    mut String base = format "{cases_dir}/{name}";
+    mut String main_file = format "{cases_dir}/{name}/main.hkl";
+    if ends_with(ref name, ".hkl") {
+        main_file = format "{cases_dir}/{name}";
+        str whole = (ref main_file).as_str();
+        base = new String(ref whole[0..((ref whole).len() - 4)]);
+    }
+    String expect_file = format "{base}.expect";
+    String expected = content(ref expect_file);
+    bool known = file_exists(ref expect_file);
+
+    String dir = temp_dir();
+    str slash = if on_windows() { "\\"; } else { "/"; };
+    int stamp = now_ms();
+    String out_file = format "{dir}{slash}hkl-test-{stamp}-{worker}.out";
+    String err_file = format "{dir}{slash}hkl-test-{stamp}-{worker}.err";
+    String exe_file = format "{dir}{slash}hkl-test-{stamp}-{worker}.exe";
+
+    int checked = shell(ref format "\"{hklc}\" check \"{main_file}\" > \"{out_file}\" 2> \"{err_file}\"");
+    String check_out = content(ref out_file);
+    String check_err = content(ref err_file);
+    mut String actual = format "check: {checked}\n{check_out}--- messages\n{check_err}";
+
+    // A program that is run says so in its expectation. A new case is run if it has a `main`.
+    bool wants_run = section(ref expected, "--- run: ") >= 0 || section(ref expected, "--- build: ") >= 0;
+    bool is_new = !known && contains(ref content(ref main_file), " main(");
+    if checked == 0 && (wants_run || (accept && is_new)) {
+        int built = shell(ref format "\"{hklc}\" build \"{main_file}\" -o \"{exe_file}\" > \"{out_file}\" 2> \"{err_file}\"");
+        if built != 0 {
+            String build_err = content(ref err_file);
+            actual = format "{actual}--- build: {built}\n{build_err}";
+        } else {
+            // The program must also free everything it allocated.
+            mut String line = format "HKL_LEAK_CHECK=1 \"{exe_file}\" < /dev/null > \"{out_file}\" 2> \"{err_file}\"";
+            if on_windows() {
+                line = format "set HKL_LEAK_CHECK=1&& \"{exe_file}\" < NUL > \"{out_file}\" 2> \"{err_file}\"";
+            }
+            int code = shell(ref line);
+            String run_out = content(ref out_file);
+            String run_err = content(ref err_file);
+            actual = format "{actual}--- run: {code}\n{run_out}--- messages\n{run_err}";
+            remove_file(ref exe_file);
+        }
+    }
+    remove_file(ref out_file);
+    remove_file(ref err_file);
+
+    if actual == expected {
+        return new Outcome(new String(ref name), true, false, new String(""));
+    }
+    if accept {
+        switch by write_file(ref expect_file, ref actual) {
+            ok => {}
+            error problem => {
+                return new Outcome(new String(ref name), false, false, format "cannot write {expect_file}");
+            }
+        }
+        return new Outcome(new String(ref name), true, true, new String(""));
+    }
+    if !known {
+        return new Outcome(new String(ref name), false, false, new String("there is no .expect file: run with --accept to write it"));
+    }
+    return new Outcome(new String(ref name), false, false, difference(ref expected, ref actual));
+}
+
+// Takes cases until there are no more.
+routine void work(move Receiver<String> names, move Sender<Outcome> done, ref str hklc, copy bool accept, copy int worker) {
+    mut Receiver<String> mine = move names;
+    for (String name in borrow mine) {
+        switch by (ref done).send(do_case(ref hklc, ref name, copy accept, copy worker)) {
+            ok => {}
+            error problem => { return; }
+        }
+    }
+}
+
+// The names of the cases: every `.hkl` file and every directory with a `main.hkl`.
+List<String> case_names(ref str filter) {
+    String dir = temp_dir();
+    str slash = if on_windows() { "\\"; } else { "/"; };
+    int stamp = now_ms();
+    String listing = format "{dir}{slash}hkl-test-{stamp}-names.txt";
+    if on_windows() {
+        shell(ref format "dir /b \"tests\\cases\" > \"{listing}\"");
+    } else {
+        shell(ref format "ls \"{cases_dir}\" > \"{listing}\"");
+    }
+    String all = content(ref listing);
+    remove_file(ref listing);
+    mut List<String> names = new List<String>();
+    List<str> lines = split(ref all, 10);
+    for (int i in 0..(ref lines).len()) {
+        str name = trim(ref lines[i]);
+        if (ref name).len() == 0 || ends_with(ref name, ".expect") {
+            continue;
+        }
+        if !ends_with(ref name, ".hkl") && !file_exists(ref format "{cases_dir}/{name}/main.hkl") {
+            continue;
+        }
+        if (ref filter).len() > 0 && !contains(ref name, ref filter) {
+            continue;
+        }
+        (borrow names).push(new String(ref name));
+    }
+    (borrow names).sort();
+    return names;
+}
+
+int main(copy str[] args) {
+    mut bool accept = false;
+    mut String hklc = new String("");
+    mut String filter = new String("");
+    for (int i in 1..(ref args).len()) {
+        if args[i] == "--accept" {
+            accept = true;
+        } else if (ref hklc).len() == 0 {
+            hklc = new String(ref args[i]);
+        } else {
+            filter = new String(ref args[i]);
+        }
+    }
+    if (ref hklc).len() == 0 {
+        eprintln("usage: runner <hklc> [--accept] [part of a name]");
+        return 2;
+    }
+
+    List<String> names = case_names(ref filter);
+    int count = (ref names).len();
+    if count == 0 {
+        eprintln("no cases found: run this from the root of the repository");
+        return 2;
+    }
+
+    group tasks;
+    Channel<String> todo = new Channel<String>(copy count);
+    Channel<Outcome> finished = new Channel<Outcome>(copy count);
+    mut Receiver<Outcome> outcomes = (ref finished).receiver();
+    {
+        Sender<String> feed = (ref todo).sender();
+        for (int i in 0..count) {
+            switch by (ref feed).send(new String(ref names[i])) { ok => {} error problem => {} }
+        }
+    }
+    for (int i in 0..workers) {
+        invoke work((ref todo).receiver(), (ref finished).sender(), ref hklc, copy accept, copy i) in tasks;
+    }
+
+    mut int failed = 0;
+    mut int accepted = 0;
+    mut List<String> reports = new List<String>();
+    for (Outcome outcome in borrow outcomes) {
+        if outcome.accepted {
+            accepted += 1;
+        }
+        if !outcome.passed {
+            failed += 1;
+            ref String name = ref outcome.name;
+            ref String detail = ref outcome.detail;
+            (borrow reports).push(format "FAILED {name}: {detail}");
+        }
+    }
+    wait tasks;
+
+    (borrow reports).sort();
+    for (int i in 0..(ref reports).len()) {
+        println(ref reports[i]);
+    }
+    int passed = count - failed;
+    if accept {
+        println(ref format "{count} cases, {accepted} expectations written");
+    } else {
+        println(ref format "{passed} of {count} cases passed");
+    }
+    if failed > 0 {
+        return 1;
+    }
+    return 0;
+}

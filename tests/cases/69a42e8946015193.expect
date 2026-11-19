@@ -1,0 +1,8 @@
+check: 0
+tests/cases/69a42e8946015193.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+3 is three
+2 is two
+5
+--- messages

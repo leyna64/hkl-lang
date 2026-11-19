@@ -1,0 +1,5 @@
+check: 0
+tests/cases/constant_out_of_sight/main.hkl: ok, 2 declarations
+--- messages
+--- run: 28
+--- messages

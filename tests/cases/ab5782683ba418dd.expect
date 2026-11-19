@@ -1,0 +1,8 @@
+check: 0
+tests/cases/ab5782683ba418dd.hkl: ok, 6 declarations
+--- messages
+--- run: 0
+8000
+1
+-1
+--- messages

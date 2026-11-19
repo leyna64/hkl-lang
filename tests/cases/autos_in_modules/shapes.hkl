@@ -1,0 +1,4 @@
+public type Thing { public int size; }
+public interface Measure { int measure(ref self); auto int measure(ref self) { mut int total = 0; for field in self { total += (ref field.value).measure(); } return total + (ref type_name).len(); } }
+extend int with Measure { int measure(ref self) { return 1; } }
+extend Thing with Measure auto;

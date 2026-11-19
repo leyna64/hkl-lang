@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f9d527654365986f.hkl:8:52: error: `Sorted` needs `T` to implement `Ranked`, but `Vec2` does not
+   |
+ 8 |  type Sorted<T: Ranked> { T smallest; } void f() { Sorted<Vec2>? s = none; }
+   |                                                    ^^^^^^^^^^^^^
+

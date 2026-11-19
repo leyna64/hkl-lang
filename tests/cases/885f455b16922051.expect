@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/885f455b16922051.hkl:1:41: error: `f` must end with `return`: it has to hand back a `int`
+   |
+ 1 | int f(copy bool b) { if b { return 1; } }
+   |                                         ^
+

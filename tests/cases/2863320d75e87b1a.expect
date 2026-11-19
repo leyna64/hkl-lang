@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2863320d75e87b1a.hkl:1:169: error: `Maybe::Just` is already handled above
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(ref Maybe<Shape> m) { return switch by m { Maybe::Just x => 1, Maybe::Just Shape::Empty => 2, Maybe::Nothing => 0, }; }
+   |                                                                                                                                                                         ^^^^^^^^^^^^^^^^^^^^^^^^
+

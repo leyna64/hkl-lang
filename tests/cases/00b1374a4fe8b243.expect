@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/00b1374a4fe8b243.hkl:13:42: error: `Vec2` has no method named `length`
+    |
+ 13 |  void f() { Vec2 v = new Vec2(1.0, 2.0); (ref v).length(); }
+    |                                          ^^^^^^^^^^^^^^^^
+

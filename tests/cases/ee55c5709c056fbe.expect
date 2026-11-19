@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ee55c5709c056fbe.hkl:1:30: error: the number of places of an array is a whole number that is not negative
+   |
+ 1 | int main() { int[2] xs = [0; -2]; return 0; }
+   |                              ^^
+

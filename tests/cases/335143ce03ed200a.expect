@@ -1,0 +1,9 @@
+check: 0
+tests/cases/335143ce03ed200a.hkl: ok, 1 declarations
+--- messages
+--- build: 1
+tests/cases/335143ce03ed200a.hkl:1:1: error: not supported by the code generator yet: this `main`: it takes no parameters, or the arguments of the program as `copy str[] args`
+   |
+ 1 | int main(copy int n) { return n; }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

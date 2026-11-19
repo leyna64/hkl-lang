@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/46257b2fc75a5326.hkl:12:62: error: `d` was moved away and cannot be used any more
+    |
+ 12 |  void f(copy bool flag) { int d = 3; int e = move d; int f = d + 1; }
+    |                                                              ^
+

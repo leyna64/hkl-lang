@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f6fb7475f5a536b8.hkl:1:24: error: `Node` contains itself, so it would be endlessly large: put this part behind `heap<...>`
+   |
+ 1 | type Node { int value; Node next; }
+   |                        ^^^^^^^^^^
+

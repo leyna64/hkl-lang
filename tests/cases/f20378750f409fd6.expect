@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f20378750f409fd6.hkl:1:148: error: `dup` copies its `T`, but a `String` owns a resource and cannot be copied
+   |
+ 1 | T dup<T>(ref T value) { return copy value; } T twice<T>(ref T value) { return dup(ref value); }  void f() { String s = new String("a"); String t = dup(ref s); }
+   |                                                                                                                                                    ^^^^^^^^^^
+

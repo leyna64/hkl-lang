@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3d8067e66f4b3e19.hkl:1:214: error: a `for` loop needs a range, an array, a list, or something with a `next` method, found `Plain`
+   |
+ 1 | type Row { int[3] cells; } extend Row { ref int at(ref self, copy int index) { return self.cells[index]; } int len(ref self) { return 3; } } type Plain { int n; }  void f() { Plain p = new Plain(1); for (int x in ref p) { } }
+   |                                                                                                                                                                                                                      ^^^^^
+

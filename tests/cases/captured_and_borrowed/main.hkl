@@ -1,0 +1,38 @@
+import std::list;
+import std::string;
+enum Kind { String Name, (int, List<String>) Call, None }
+void take(move String s) { }
+String make() { return new String("x"); }
+int main() {
+    mut int total = 0;
+    function<int()> read = function int() with (ref total) { return total; };
+    borrow int change = borrow total;
+    int a = read();
+    change = 5;
+    mut Kind k = Kind::Name(make());
+    switch by borrow k {
+        Kind::Name text => { ref Kind other = ref k; text = make(); }
+        default => {}
+    }
+    switch by k {
+        Kind::Name text => { k = Kind::None; }
+        default => {}
+    }
+    switch by move k {
+        Kind::Name text => { take(move text); take(move text); }
+        Kind::Call (n, args) => { List<String> mine = move args; }
+        Kind::None => {}
+    }
+    switch by k { default => {} }
+    for (int i in 0..3) {
+        switch by make_kind() { Kind::Name text => { take(move text); } default => {} }
+    }
+    return a;
+}
+Kind make_kind() { return Kind::None; }
+ref String first(ref Kind k, ref String other) {
+    Kind local = Kind::Name(make());
+    switch by local { Kind::Name text => { return text; } default => {} }
+    switch by k { Kind::Name text => { return text; } default => {} }
+    return other;
+}

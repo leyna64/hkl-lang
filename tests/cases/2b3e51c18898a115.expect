@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2b3e51c18898a115.hkl:12:104: error: this returns a reference to `a`, which is gone when the function returns
+    |
+ 12 |  type Holder { ref Res inside; } Holder f() { Res a = new Res(1); Holder h = new Holder(ref a); return h; }
+    |                                                                                                        ^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/105858a9a85fc2e8.hkl:13:34: error: `as` cannot convert a `str` to a `int`
+    |
+ 13 |  void f() { str s = "1"; int i = s as int; }
+    |                                  ^^^^^^^^
+

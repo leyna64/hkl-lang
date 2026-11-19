@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d3185e6efab62c77.hkl:9:57: error: a `Other` does not implement `Shape`
+   |
+ 9 |         type Other { int x; } int f() { heap<Shape> s = heap new Other(1); return 0; }
+   |                                                         ^^^^^^^^^^^^^^^^^
+

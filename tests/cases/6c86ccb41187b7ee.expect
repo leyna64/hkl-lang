@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6c86ccb41187b7ee.hkl:12:67: error: only a whole variable can be moved, not a part of `p`: use `deep`, `ref`, or move `p` itself
+    |
+ 12 |  type Pair { Res first; Res second; } Res f(move Pair p) { return p.first; }
+    |                                                                   ^^^^^^^
+

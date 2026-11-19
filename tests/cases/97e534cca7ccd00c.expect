@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/97e534cca7ccd00c.hkl:1:123: error: `s` is only a view of a value that something else owns, so it cannot be moved: use `deep` or `ref`
+   |
+ 1 | void take(move String s) { } void f(move String s) { heap<function<void()>> g = heap function void() with (move s) { take(move s); }; g(); }
+   |                                                                                                                           ^^^^^^
+

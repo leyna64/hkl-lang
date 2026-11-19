@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/fe623b311711f1ab.hkl:1:48: error: this closure must end with `return`: it has to hand back a `int`
+   |
+ 1 | int f() { function<int()> g = function int() { }; return g(); }
+   |                                                ^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b60289a1bfa7a089.hkl:1:43: error: this returns a reference to `xs`, which is gone when the function returns
+   |
+ 1 | int[] f() { int[3] xs = [1, 2, 3]; return xs[0..2]; }
+   |                                           ^^^^^^^^
+

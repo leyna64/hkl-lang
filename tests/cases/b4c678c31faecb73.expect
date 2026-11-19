@@ -1,0 +1,13 @@
+check: 0
+tests/cases/b4c678c31faecb73.hkl: ok, 12 declarations
+--- messages
+--- run: 0
+40
+30
+20
+10
+hello cat
+woof
+hello cat
+woof
+--- messages

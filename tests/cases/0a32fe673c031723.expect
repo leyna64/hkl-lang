@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/0a32fe673c031723.hkl:1:104: error: `total` cannot be changed here: `g` still refers to it
+   |
+ 1 | int f() { mut int total = 0; function<void()> g = function void() with (borrow total) { total += 1; }; total = 5; g(); return total; }
+   |                                                                                                        ^^^^^
+

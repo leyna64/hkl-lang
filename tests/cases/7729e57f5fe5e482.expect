@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/7729e57f5fe5e482.hkl:13:24: error: expected `String`, found `str`: make an owned string with `new String(...)`
+    |
+ 13 |  void f() { String s = "text"; }
+    |                        ^^^^^^
+

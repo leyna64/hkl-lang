@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1b8c3dc395644293.hkl:4:123: error: two tasks would write `names`: the result of each task needs a place of its own
+   |
+ 4 | int main() { group g; mut String[2] names = [new String(""), new String("")]; for (int i in 0..2) { for (int j in 0..4) { names[i] = invoke name(copy j) in g; } } wait g; return 0; }
+   |                                                                                                                           ^^^^^^^^
+

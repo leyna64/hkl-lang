@@ -1,0 +1,6 @@
+public type Thing { int x; }
+public type Other { int y; }
+public int f() { return 1; }
+public int g() { return 2; }
+public int h() { return 3; }
+int private_one() { return 4; }

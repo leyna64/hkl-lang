@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1ea3b028285187c8.hkl:8:51: error: `max` needs `T` to implement `Ranked`, but `Vec2` does not
+   |
+ 8 |  void f() { Vec2 a = new Vec2(1.0, 2.0); Vec2 m = max(copy a, copy a); }
+   |                                                   ^^^^^^^^^^^^^^^^^^^
+

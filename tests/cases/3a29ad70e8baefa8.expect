@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3a29ad70e8baefa8.hkl:13:24: error: cannot change `x`: it is not declared `mut`
+    |
+ 13 |  void f() { int x = 1; x = 2; }
+    |                        ^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d75022a9101db8ae.hkl:1:52: error: expected a text after `format`, as in `format "total: {total}"`, found `5`
+   |
+ 1 | import std::string; int main() { String s = format 5; return 0; }
+   |                                                    ^
+

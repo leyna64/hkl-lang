@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/170e7e0b6f3e224c.hkl:15:104: error: `q` cannot be used here: `x` has borrowed it for changing and is still in use
+    |
+ 15 |         } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); borrow Res x = borrow q.a; look(ref q.a); change(borrow x); }
+    |                                                                                                        ^^^^^^^
+

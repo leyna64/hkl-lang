@@ -1,0 +1,7 @@
+check: 0
+tests/cases/5a378fd4ea4f1387.hkl: ok, 2 declarations
+--- messages
+--- run: 1
+before
+--- messages
+hkl: main returned the error NotFound

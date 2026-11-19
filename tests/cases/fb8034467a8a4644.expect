@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/fb8034467a8a4644.hkl:17:17: error: `wait` takes a group, the handle of a task or an `invoke`, not a `int`
+    |
+ 17 | int n = 1; wait n;
+    |                 ^
+

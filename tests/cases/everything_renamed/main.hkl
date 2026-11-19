@@ -1,0 +1,8 @@
+import a;
+interface Shape<T: Shape<T>> { T make(ref self); auto T make(ref self) { for field in self { Shape s; } return self; } }
+enum Kind { Shape<Kind> One, (Kind, heap<Kind>?) Two }
+type Alias = function<Kind(ref Shape<int>, borrow Kind[])>;
+extend<T: Shape<T>> Kind with Shape<T> { T make(ref self) { Kind k = Kind::One(make::<Kind>(1)); dynamic<Kind, Kind::One> d; return switch by k { Kind::One Kind::Two (x, some y) => x, a::Kind::Leaf => y, default => function Kind(copy Kind k) with (ref k) { return format "{Kind::make(k)}"; }, }; } }
+Kind make<T: Shape<T>>(copy int x) { Kind[2] ks = [Kind::Two(x, none); 2]; return Kind { x = a::make(1) as Kind; }; }
+const int limit = 3;
+mut Kind global = make(limit);

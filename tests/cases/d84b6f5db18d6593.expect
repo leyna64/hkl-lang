@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d84b6f5db18d6593.hkl:13:40: error: expected `int32`, found `int`: convert it with `as`
+    |
+ 13 |  void f() { int big = 1; int32 small = copy big; }
+    |                                        ^^^^^^^^
+

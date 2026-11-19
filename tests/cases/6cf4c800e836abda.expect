@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6cf4c800e836abda.hkl:12:57: error: this returns a reference to a temporary value, which is gone when the function returns
+    |
+ 12 |  Res make() { return new Res(1); } ref Res f() { return make(); }
+    |                                                         ^^^^^^
+

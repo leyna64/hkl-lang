@@ -1,0 +1,5 @@
+import a;
+extern "C" { int puts(copy ptr<uint8> text); int other(copy int x) as "abs"; }
+int assert(copy int x) { return x; }
+type Error { int code; }
+int main() { Error e = new Error(assert(1)); a::puts(a::text()); panic("x"); return e.code; }

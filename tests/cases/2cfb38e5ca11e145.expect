@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2cfb38e5ca11e145.hkl:1:26: error: expected `int[3]`, found `whole number[4]`
+   |
+ 1 | int main() { int[3] xs = [0; 4]; return 0; }
+   |                          ^^^^^^
+

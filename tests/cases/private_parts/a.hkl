@@ -1,0 +1,3 @@
+public type T { int x; }
+public type U { public int y; }
+extend T { T make() { return T { x = 1; }; } int hidden(ref self) { return self.x; } public int shown(ref self) { return (ref self).hidden(); } public T open() { return T::make(); } }

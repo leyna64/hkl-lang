@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/7acae678418925ad.hkl:1:202: error: `m` cannot be used here: `n` has borrowed it for changing and is still in use
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void look(ref E e) { } void f(move E e) { mut E m = move e; switch by borrow m { E::Name n => { look(ref m); n = make(); } E::None => {} } }
+   |                                                                                                                                                                                                          ^^^^^
+

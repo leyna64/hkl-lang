@@ -1,0 +1,39 @@
+import std::list;
+import std::string;
+enum Kind { String Name, (int, List<String>) Call, heap<Kind>? Maybe, None }
+enum Whole { String Text, Nothing }
+extend Whole with Drop { void drop(borrow self) { } }
+String make() { return new String("x"); }
+Kind!String build() { return Kind::None; }
+void take(move String s) { }
+void look(ref String s) { }
+ref String first(ref Kind k, ref String other) {
+    switch by k { Kind::Name text => { return text; } Kind::Call (n, args) => { return args[0]; } default => {} }
+    return other;
+}
+void change(borrow Kind k) {
+    switch by borrow k {
+        Kind::Name text => { text = make(); (borrow text).push_str("!"); }
+        Kind::Call (n, args) => { n = n + 1; (borrow args).push(make()); }
+        Kind::Maybe some inner => { change(borrow inner); }
+        default => {}
+    }
+}
+void own(move Kind k, move Whole w) {
+    switch by move k {
+        Kind::Name text => { take(move text); }
+        Kind::Call (n, args) => { List<String> mine = move args; }
+        Kind::Maybe some inner => { own(Kind::None, Whole::Nothing); }
+        Kind::Maybe none => {}
+        Kind::None => {}
+    }
+    switch by build() { ok made => { own(move made, Whole::Nothing); } error why => { take(move why); } }
+    switch by move w { Whole::Text t => { look(ref t); } Whole::Nothing => {} }
+    switch by Whole::Text(make()) { Whole::Text t => { look(ref t); } Whole::Nothing => {} }
+    String kept = switch by build() { ok made => make(), error why => why, };
+}
+void wrong(move Kind k) {
+    switch by k { Kind::Name text => { text = make(); take(move text); } default => {} }
+    switch by ref k { Kind::Name text => { take(copy text); } default => {} }
+}
+int main() { return 0; }

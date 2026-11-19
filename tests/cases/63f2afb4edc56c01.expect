@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/63f2afb4edc56c01.hkl:8:27: error: `equal` does not match the interface `Alike`: it must be declared `bool equal(ref self, ref Vec2)`
+   |
+ 8 |  extend Vec2 with Alike { bool equal(borrow self, ref Vec2 other) { return true; } }
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

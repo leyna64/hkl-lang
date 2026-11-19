@@ -1,0 +1,3 @@
+import a::{f, T};
+import b as bee;
+int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }

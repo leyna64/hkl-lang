@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/64c084dd338a2bfa.hkl:13:22: error: expected `Vec2`, found `Shape`
+    |
+ 13 |  void f() { Vec2 v = Shape::Empty; }
+    |                      ^^^^^^^^^^^^
+

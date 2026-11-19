@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ddf662524a98a7b7.hkl:1:37: error: `Pair` takes 1 generic argument, but 0 were given
+   |
+ 1 | type Pair<T> = (T, T); int main() { Pair x = (1, 2); return 0; }
+   |                                     ^^^^
+

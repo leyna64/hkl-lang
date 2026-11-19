@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/caafdf75504e0a0c.hkl:1:53: error: expected `bool`, found `int8`
+   |
+ 1 | const int8 a = 3; int main() { int8 b = a; bool c = a; return 0; }
+   |                                                     ^
+

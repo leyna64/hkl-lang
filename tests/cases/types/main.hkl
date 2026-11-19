@@ -1,0 +1,13 @@
+type A { int x; }
+type G<T, a> { T x; }
+enum E { One, int Two }
+interface I { int m(ref self); }
+const int n = 3;
+int size = 4;
+type Al<T> = (T, T);
+type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+type C<T> { T<int> a; T::X b; Self c; }
+type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+interface J: A + I + Missing + E::One { Self me(ref self); }
+void f<T: A + I, U: T, V: E::One>(copy T t) { }

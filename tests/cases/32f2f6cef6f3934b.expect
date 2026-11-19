@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/32f2f6cef6f3934b.hkl:12:71: error: `a` was moved away and cannot be used any more
+    |
+ 12 |  void f(copy bool flag) { Res a = new Res(1); Res b = move a; int n = copy a.id; }
+    |                                                                       ^^^^^^^^^
+

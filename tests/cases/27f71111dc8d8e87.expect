@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/27f71111dc8d8e87.hkl:1:65: error: `n` belongs to the function around this closure: capture it, as in `with (copy n)` or `with (ref n)`
+   |
+ 1 | int f(copy int n) { function<int()> g = function int() { return n; }; return g(); }
+   |                                                                 ^
+

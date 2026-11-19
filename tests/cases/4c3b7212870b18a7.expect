@@ -1,0 +1,7 @@
+check: 0
+tests/cases/4c3b7212870b18a7.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+start
+--- messages
+hkl: a whole number left the range of its type

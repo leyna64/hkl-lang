@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b5fd22849fb67cc9.hkl:1:97: error: `xs` cannot be borrowed for changing: `first` still refers to it
+   |
+ 1 | void f() { mut List<int> xs = new List<int>(); (borrow xs).push(1); ref int first = ref xs[0]; (borrow xs).push(2); print_int(copy first); }
+   |                                                                                                 ^^^^^^^^^
+

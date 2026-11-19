@@ -1,0 +1,6 @@
+check: 0
+tests/cases/1f2b3a92f4f92856.hkl: ok, 5 declarations
+--- messages
+--- run: 0
+true true false false true true
+--- messages

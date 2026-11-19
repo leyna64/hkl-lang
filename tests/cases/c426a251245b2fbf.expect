@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/c426a251245b2fbf.hkl:13:37: error: a `int` cannot be indexed
+    |
+ 13 |  void f() { int n = 3; int x = copy n[0]; }
+    |                                     ^^^^
+

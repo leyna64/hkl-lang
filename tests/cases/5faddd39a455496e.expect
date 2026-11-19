@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5faddd39a455496e.hkl:13:22: error: expected `bool`, found `whole number`
+    |
+ 13 |  void f() { bool b = 1; }
+    |                      ^
+

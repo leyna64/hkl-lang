@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/190ad86f15e6c439.hkl:1:94: error: `xs` cannot be borrowed for changing: `x` still refers to it
+   |
+ 1 | void f() { mut List<int> xs = new List<int>(); (borrow xs).push(1); for (int x in ref xs) { (borrow xs).push(copy x); } }
+   |                                                                                              ^^^^^^^^^
+

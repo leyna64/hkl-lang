@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/8b9ffab26ba4fd4f.hkl:12:81: error: `a` cannot be used here: `b` has borrowed it for changing and is still in use
+    |
+ 12 |  void f(copy bool flag) { mut Res a = new Res(1); borrow Res b = borrow a; look(ref a); change(borrow b); }
+    |                                                                                 ^^^^^
+

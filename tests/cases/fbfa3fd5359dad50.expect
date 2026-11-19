@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/fbfa3fd5359dad50.hkl:1:47: error: expected `int`, found `bool`
+   |
+ 1 |  int f<T: Ordered>(ref T a, ref T b) { return (ref a).less(ref b); }
+   |                                               ^^^^^^^^^^^^^^^^^^^
+

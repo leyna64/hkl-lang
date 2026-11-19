@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/22a0e68cec4d8a6b.hkl:1:79: error: a field has a `name` and a `value`, but no `size`
+   |
+ 1 | interface I { int f(ref self); auto int f(ref self) { for a in self { int n = a.size; } return 0; } } type T { int x; } extend T with I auto; int main() { return 0; }
+   |                                                                               ^^^^^^
+

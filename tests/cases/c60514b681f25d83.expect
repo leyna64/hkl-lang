@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/c60514b681f25d83.hkl:1:41: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+   |
+ 1 | int main() { int n = 3; int[3] xs = [0; n]; return 0; }
+   |                                         ^
+

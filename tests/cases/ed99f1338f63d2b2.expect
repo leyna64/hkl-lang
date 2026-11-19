@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ed99f1338f63d2b2.hkl:1:39: error: the length of an array is a whole number that is not negative, but `negative` is not
+   |
+ 1 | const int negative = -2; int main() { int[negative] xs; return 0; }
+   |                                       ^^^^^^^^^^^^^
+

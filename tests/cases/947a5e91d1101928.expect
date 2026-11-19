@@ -1,0 +1,15 @@
+check: 0
+tests/cases/947a5e91d1101928.hkl: ok, 3 declarations
+--- messages
+--- build: 1
+tests/cases/947a5e91d1101928.hkl:1:82: error: not supported by the code generator yet: a call where the generic argument `T` does not follow from the arguments: write it out, as in `name::<int>(...)`
+   |
+ 1 | enum Maybe<T> { T Just, Nothing } void take<T>(ref Maybe<T> m) { } void main() { take(Maybe::Nothing); }
+   |                                                                                  ^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/947a5e91d1101928.hkl:1:87: error: not supported by the code generator yet: the type `Maybe<_>`, whose generic arguments are not all known: write them out
+   |
+ 1 | enum Maybe<T> { T Just, Nothing } void take<T>(ref Maybe<T> m) { } void main() { take(Maybe::Nothing); }
+   |                                                                                       ^^^^^^^^^^^^^^
+
+2 errors

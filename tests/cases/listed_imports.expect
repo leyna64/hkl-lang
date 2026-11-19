@@ -1,0 +1,23 @@
+check: 1
+--- messages
+tests/cases/listed_imports/main.hkl:1:1: error: the imported module has no public `private_one`
+   |
+ 1 | import a::{f, Thing, private_one, missing}; import a::{g};
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/listed_imports/main.hkl:1:1: error: the imported module has no public `missing`
+   |
+ 1 | import a::{f, Thing, private_one, missing}; import a::{g};
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/listed_imports/main.hkl:2:32: error: `Other` is not among the names this file imports from `a`
+   |
+ 2 | int main() { Thing t; Other o; a::Other p; return f() + g() + h() + a::h(); }
+   |                                ^^^^^^^^
+
+tests/cases/listed_imports/main.hkl:2:69: error: `h` is not among the names this file imports from `a`
+   |
+ 2 | int main() { Thing t; Other o; a::Other p; return f() + g() + h() + a::h(); }
+   |                                                                     ^^^^
+
+4 errors

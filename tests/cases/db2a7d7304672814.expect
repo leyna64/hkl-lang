@@ -1,0 +1,7 @@
+check: 0
+tests/cases/db2a7d7304672814.hkl: ok, 1 declarations
+--- messages
+--- run: 102
+done
+--- messages
+hkl: 1 allocation(s) were never freed

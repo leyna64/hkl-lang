@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/cb60e2e195934c19.hkl:17:32: error: a task is put into a `group`, and this is a `int`
+    |
+ 17 | int n = 1; invoke nothing() in n;
+    |                                ^
+

@@ -1,0 +1,3 @@
+public type Rect { int h; }
+public Rect make() { return new Rect(1); }
+public int area() { return 3; }

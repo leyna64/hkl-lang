@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/308f6c16fe38337b.hkl:1:268: error: expected `int`, found `bool`
+   |
+ 1 | int double(copy int n) { return n * 2; } bool flag(copy int n) { return true; } int apply(copy function<int(copy int)> f) { return f(1); } T same<T>(copy T v) { return v; } extern "C" { int raw(copy int n); } int main() { function<int(copy int)> f = double; return f(true); }
+   |                                                                                                                                                                                                                                                                            ^^^^
+

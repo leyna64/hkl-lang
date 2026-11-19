@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/407386f025e8a251.hkl:13:36: error: a `Buffer` owns a resource and cannot be copied: use `deep`, `move` or `ref`
+    |
+ 13 |  void f(ref Buffer b) { Buffer c = copy b; }
+    |                                    ^^^^^^
+

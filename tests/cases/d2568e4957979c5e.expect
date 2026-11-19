@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d2568e4957979c5e.hkl:1:186: error: expected `bool`, found `Vec2`
+   |
+ 1 | type Vec2 { int x; int y; } extend Vec2 with Add { Vec2 add(ref self, ref Vec2 other) { return new Vec2(self.x + other.x, self.y + other.y); } } bool f(ref Vec2 a, ref Vec2 b) { return a + b; }
+   |                                                                                                                                                                                          ^^^^^
+

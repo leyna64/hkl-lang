@@ -1,0 +1,3 @@
+public enum Thing { int Kind, None }
+public Thing make() { return Thing::None; }
+public int size(ref Thing t) { return switch by t { Thing::Kind n => n, Thing::None => 0, }; }

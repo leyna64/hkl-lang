@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/0cee31dfc09f9de8.hkl:1:31: error: `a` is a constant: a variable cannot have its name
+   |
+ 1 | const int a = 1; int main() { int a = 2; return a; }
+   |                               ^^^^^^^^^^
+

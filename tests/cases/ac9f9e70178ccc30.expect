@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ac9f9e70178ccc30.hkl:13:33: error: `!` needs a `bool`, found `int`
+    |
+ 13 |  void f() { int i = 1; bool b = !i; }
+    |                                 ^^
+

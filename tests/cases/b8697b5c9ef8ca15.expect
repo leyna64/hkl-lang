@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b8697b5c9ef8ca15.hkl:1:82: error: `names` would keep a reference to `s`, but `s` does not live as long
+   |
+ 1 | void f() { mut List<str> names = new List<str>(); { String s = new String("a"); (borrow names).push((ref s).as_str()); } }
+   |                                                                                  ^^^^^^^^^^^^
+

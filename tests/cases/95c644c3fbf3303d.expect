@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/95c644c3fbf3303d.hkl:1:48: error: `Deepcopy` cannot be generated for `Box`: its field `value` is a `T`, which cannot be deep-copied; write `deepcopy` by hand
+   |
+ 1 | type Box<T> { T value; } extend<T> Box<T> with Deepcopy auto;
+   |                                                ^^^^^^^^
+

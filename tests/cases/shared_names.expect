@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/shared_names/main.hkl:4:14: error: `Thing` is declared by more than one imported module: say which one, as in `module::Thing`
+   |
+ 4 | int main() { Thing t = a::make(); b::Thing u = b::make(); Local l = new Local(make()); a::Thing::Kind k = a::Thing::Kind(1); println("x"); return 0; }
+   |              ^^^^^
+

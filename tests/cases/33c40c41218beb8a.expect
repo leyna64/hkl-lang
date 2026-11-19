@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/33c40c41218beb8a.hkl:1:70: error: `auto` needs every method of `Named` to have a body in the interface
+   |
+ 1 | interface Named { str name(ref self); } type Cat { } extend Cat with Named auto;
+   |                                                                      ^^^^^
+

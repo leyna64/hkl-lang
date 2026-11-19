@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ee7d433120064543.hkl:1:196: error: `e` was moved away and cannot be used any more
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void f(move E e) { switch by move e { E::Name n => { take(move n); } E::None => {} } switch by e { default => {} } }
+   |                                                                                                                                                                                                    ^
+

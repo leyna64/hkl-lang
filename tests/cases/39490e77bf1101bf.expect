@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/39490e77bf1101bf.hkl:1:19: error: expected `void`, found `whole number`
+   |
+ 1 | void f() { return 1; }
+   |                   ^
+

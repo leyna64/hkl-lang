@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/e08d8987dfe0fa8d.hkl:1:61: error: `Deepcopy` cannot be generated for `P`: its field `inner` is a `Inner`, which cannot be deep-copied; write `deepcopy` by hand
+   |
+ 1 | type Inner { int n; } type P { Inner inner; } extend P with Deepcopy auto;
+   |                                                             ^^^^^^^^
+

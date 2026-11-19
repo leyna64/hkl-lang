@@ -1,0 +1,7 @@
+check: 0
+tests/cases/4da72a05423a7011.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+before
+--- messages
+hkl: this key is not in the map

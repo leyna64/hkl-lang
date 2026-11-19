@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6c41e878fecfc3bb.hkl:12:70: error: `a` is used twice in one call, and one of the uses changes it
+    |
+ 12 |  void f(copy bool flag) { mut Res a = new Res(1); swap_ids(borrow a, borrow a); }
+    |                                                                      ^^^^^^^^
+

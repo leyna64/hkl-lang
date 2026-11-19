@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/0c4dbd8896e06716.hkl:1:213: error: a `Plain` cannot be indexed
+   |
+ 1 | type Row { int[3] cells; } extend Row { ref int at(ref self, copy int index) { return self.cells[index]; } int len(ref self) { return 3; } } type Plain { int n; }  void f() { Plain p = new Plain(1); int x = copy p[0]; }
+   |                                                                                                                                                                                                                     ^^^^
+

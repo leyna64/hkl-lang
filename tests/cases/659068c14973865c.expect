@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/659068c14973865c.hkl:1:174: error: `total` is passed to `g`, which has captured it already, and one of the two changes it
+   |
+ 1 | void change(borrow int x) { x += 1; } int f() { mut int total = 0; function<void(borrow int)> g = function void(borrow int x) with (borrow total) { total += 1; x += 1; }; g(borrow total); return total; }
+   |                                                                                                                                                                              ^^^^^^^^^^^^
+

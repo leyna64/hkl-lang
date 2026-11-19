@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/460f1a531cbec512.hkl:12:91: error: `a` cannot be borrowed for changing: `b` still refers to it
+    |
+ 12 |  void f(copy bool flag) { mut Res a = new Res(1); borrow Res b = borrow a; borrow Res c = borrow a; change(borrow b); change(borrow c); }
+    |                                                                                           ^^^^^^^^
+

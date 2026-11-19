@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/33c473375e06b9d7.hkl:9:107: error: a `Other` does not implement `Shape`
+   |
+ 9 |         type Other { int x; } int g(ref Shape s) { return 0; } int f() { Other o = new Other(1); return g(ref o); }
+   |                                                                                                           ^^^^^
+

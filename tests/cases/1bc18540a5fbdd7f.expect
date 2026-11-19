@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1bc18540a5fbdd7f.hkl:1:69: error: `I` can only be written out for a `type` or an `enum`
+   |
+ 1 | interface I { int f(ref self); auto int f(ref self) { return 0; } } extend int with I auto; int main() { return 0; }
+   |                                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+

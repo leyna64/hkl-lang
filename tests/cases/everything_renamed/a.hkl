@@ -1,0 +1,3 @@
+public enum Kind { Leaf }
+public interface Shape { }
+public int make(copy int x) { return x; }

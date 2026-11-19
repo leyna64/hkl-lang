@@ -1,0 +1,3 @@
+public type Thing { int y; }
+public Thing make() { return new Thing(2); }
+public int size() { return 2; }

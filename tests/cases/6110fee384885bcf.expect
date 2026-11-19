@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6110fee384885bcf.hkl:1:142: error: a `int!` is matched with `ok` and `error`
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f() { return switch by risky(1) { some v => v, default => 0, }; }
+   |                                                                                                                                              ^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/253ccdf77ccedc3b.hkl:1:38: error: expected `float`, found `char`
+   |
+ 1 | int main() { char c = 'a'; float f = 'a'; return 0; }
+   |                                      ^^^
+

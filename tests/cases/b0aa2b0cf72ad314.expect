@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b0aa2b0cf72ad314.hkl:17:74: error: `total` cannot be borrowed for changing: a task of `g` may still be using it. It is free again after `wait g;`
+    |
+ 17 | group g; mut int total = 0; invoke add(borrow total, 1) in g; invoke add(borrow total, 1) in g;
+    |                                                                          ^^^^^^^^^^^^
+

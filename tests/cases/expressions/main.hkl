@@ -1,0 +1,46 @@
+import std::list;
+import std::string;
+import std::io;
+type P { int x; int y; }
+enum Sh { int Circle, (int, int) Rect, Empty }
+extend P {
+    P new(copy int x) { return P { x = copy x; y = 0; }; }
+    int get(ref self) { return self.x; }
+    P make() { return Self { x = 1; x = 2; z = 3; }; }
+    P other() { int v = 1; return P { x = v; y = copy v; }; }
+}
+type Q { int a; }
+int add(copy int a, ref int b) { return a + b; }
+void take(move String s) { }
+mut int counter = 0;
+const int limit = 3;
+extern "C" { int printf(copy ptr<uint8> text, ...); }
+int main() {
+    int a = 1; int a = 2; int limit = 4; int _ = 1; int _ = 2;
+    int b = a; int c = copy a; int d = counter; int e = limit; int g = d + a;
+    add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    nothing(); println("x"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    printf(str_start("x")); printf(str_start("x"), a, 2); printf(); add; String s2 = new String("x"); take(s2); take(copy s2); take(deep s2);
+    break; while true { continue; } for (int i in a) {} for (int i in ref a) { break; } for (int a in 0..3) { int a = 1; }
+    mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    mode ref (b) { mode copy (a) { add(a, b); add(b, a); a.x; b[0]; } }
+    a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    add(heap a, heap move a); [a, b]; (a, b); a as int; a?; -a; a..b; a[b]; [a; limit];
+    switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    for field in self {} type_name; variant_name;
+    String t = format "{a} {nothing} {add(a, a)}";
+    add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    add(heap function int() with (move a) { return a; }, 1);
+    add(function void() with (copy a) { self; break; }, 2);
+    return 0;
+}
+interface Auto {
+    int w(ref self);
+    auto int w(ref self) {
+        for f in self { for g in self { } (ref f.value).w(); take(f.value); take(f.name); take(move f.value); f.other; }
+        return type_name;
+    }
+}
+extend P with Auto auto;

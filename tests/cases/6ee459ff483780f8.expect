@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6ee459ff483780f8.hkl:12:133: error: a `Res` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+    |
+ 12 |  type Pair { Res first; Res second; } enum Holder { Res Full, Empty } void f(ref Holder h) { switch by h { Holder::Full r => { take(move r); } Holder::Empty => { } } }
+    |                                                                                                                                     ^^^^^^
+

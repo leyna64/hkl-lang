@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/744664930c98e414.hkl:1:76: error: `sort` needs `T` to implement `Ordered`, but `Plain` does not
+   |
+ 1 | type Plain { int n; } int main() { mut List<Plain> xs = new List<Plain>(); (borrow xs).sort(); return 0; }
+   |                                                                            ^^^^^^^^^^^^^^^^^^
+

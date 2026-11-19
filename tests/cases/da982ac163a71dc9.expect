@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/da982ac163a71dc9.hkl:15:112: error: `q` cannot be used here: `x` has borrowed it for changing and is still in use
+    |
+ 15 |         } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); borrow Res x = borrow q.a; Pair moved = move q; change(borrow x); }
+    |                                                                                                                ^^^^^^
+
+tests/cases/da982ac163a71dc9.hkl:15:112: error: `q` cannot be moved: `x` still refers to it
+    |
+ 15 |         } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); borrow Res x = borrow q.a; Pair moved = move q; change(borrow x); }
+    |                                                                                                                ^^^^^^
+
+2 errors

@@ -1,0 +1,17 @@
+import std::string;
+import std::io;
+const int limit = 3;
+const str name = "hkl";
+type P { int x; String label; }
+extend P with Show auto;
+String describe(ref P p, copy int n) {
+    String inner = format "{n}";
+    println(ref format "{p} has {p.x + limit} of {limit} in {name}: {inner} {format "[{n}{n}]"} {{braces}}");
+    return format "";
+}
+String modes(ref P p, copy int n) {
+    mut String out = new String("");
+    out = format "{ref p}{copy n}{ref p.label}{(ref p.label).len()}{copy limit}";
+    return format "{out}{if n > 0 { 1; } else { 2; }}{[n; limit][0]}";
+}
+int main() { return 0; }

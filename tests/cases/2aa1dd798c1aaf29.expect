@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2aa1dd798c1aaf29.hkl:12:27: error: a `Res` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+    |
+ 12 |  void f(ref Res a) { take(move a); }
+    |                           ^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/199b7a401192d33d.hkl:1:63: error: `xs` cannot be changed here: `x` still refers to it
+   |
+ 1 | void f() { mut int[3] xs = [1, 2, 3]; for (int x in ref xs) { xs[0] = copy x; } }
+   |                                                               ^^^^^
+

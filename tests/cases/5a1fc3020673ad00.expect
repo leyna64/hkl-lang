@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5a1fc3020673ad00.hkl:1:55: error: expected `int`, found `bool`
+   |
+ 1 | int f() { function<int()> g = function int() { return true; }; return g(); }
+   |                                                       ^^^^
+

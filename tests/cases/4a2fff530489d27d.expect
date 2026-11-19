@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/4a2fff530489d27d.hkl:17:31: error: this routine gives nothing back, so there is no result to wait for: start it with `invoke ...;`
+    |
+ 17 | group g; Task<int> t = invoke nothing() in g;
+    |                               ^^^^^^^^^
+

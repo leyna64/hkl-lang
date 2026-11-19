@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/90a12c89cd0ad031.hkl:1:159: error: expected `int`, found `bool`
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(ref Maybe<int> m) { return switch by m { Maybe::Just true => 1, default => 0, }; }
+   |                                                                                                                                                               ^^^^
+

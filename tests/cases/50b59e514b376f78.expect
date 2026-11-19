@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/50b59e514b376f78.hkl:1:36: error: the constant `a` needs its own value to be worked out
+   |
+ 1 | const int a = b + 1; const int b = a; int main() { return a; }
+   |                                    ^
+

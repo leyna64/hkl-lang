@@ -1,0 +1,28 @@
+check: 0
+tests/cases/881a30055618a2c1.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+1
+0
+0
+1
+0
+4
+-1
+1
+0
+[padded]
+[]
+4
+<a>
+<bb>
+<>
+<ccc>
+a | bb |  | ccc
+leftright
+view
+1
+0
+1
+1
+--- messages

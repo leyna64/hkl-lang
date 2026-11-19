@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/76adebd2cb48f8e4.hkl:9:42: error: `Shape` is an interface: a value of it is written `heap<Shape>`, `ref Shape` or `borrow Shape`; or use a generic parameter, like `<T: Shape>`
+   |
+ 9 |         type Other { int x; } int f(copy Shape s) { return 0; }
+   |                                          ^^^^^
+

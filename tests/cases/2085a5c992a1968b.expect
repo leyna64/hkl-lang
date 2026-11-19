@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2085a5c992a1968b.hkl:1:70: error: only a whole variable can be moved, not a part of `self`: use `deep`, `ref`, or move `self` itself
+   |
+ 1 | type Box<T> { T value; } extend<T> Box<T> { T get(ref self) { return self.value; } }
+   |                                                                      ^^^^^^^^^^
+

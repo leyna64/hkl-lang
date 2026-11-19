@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/278b3feae64607c5.hkl:3:29: error: cannot find `missing`
+   |
+ 3 |     String s = format "abc {missing}";
+   |                             ^^^^^^^
+

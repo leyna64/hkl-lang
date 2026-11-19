@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/046825cd6da1714c.hkl:1:11: error: a `String` owns a resource and cannot be passed by `copy`: use `ref`, `move` or `deep`
+   |
+ 1 | void keep(copy String value) { }
+   |           ^^^^^^^^^^^^^^^^^
+

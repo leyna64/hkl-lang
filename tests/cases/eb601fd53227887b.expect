@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/eb601fd53227887b.hkl:12:61: error: `x` is used here, but it may not have a value yet
+    |
+ 12 |  void f(copy bool flag) { int x; if flag { x = 1; } int y = copy x; }
+    |                                                             ^^^^^^
+

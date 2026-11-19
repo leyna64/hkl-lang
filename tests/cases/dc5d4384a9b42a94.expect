@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/dc5d4384a9b42a94.hkl:1:122: error: expected `bool`, found `void`
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  bool f() { return switch by half(1) { some v => v, none => false, }; }
+   |                                                                                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

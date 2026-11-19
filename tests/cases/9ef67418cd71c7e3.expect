@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9ef67418cd71c7e3.hkl:12:123: error: `found` was moved away and cannot be used any more
+    |
+ 12 |  Res? maybe() { return new Res(1); } int? number() { return 1; } Res? f() { Res? found = maybe(); Res a = found?; Res b = found?; return none; }
+    |                                                                                                                           ^^^^^^
+

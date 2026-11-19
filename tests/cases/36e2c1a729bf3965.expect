@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/36e2c1a729bf3965.hkl:1:165: error: `get` copies its `T`, but a `String` owns a resource and cannot be copied
+   |
+ 1 | type Box<T> { T value; } extend<T> Box<T> { copy T get(ref self) { return self.value; } } int main() { Box<String> b = new Box<String>(new String("x")); String s = (ref b).get(); return 0; }
+   |                                                                                                                                                                     ^^^^^^^^^^^^^
+

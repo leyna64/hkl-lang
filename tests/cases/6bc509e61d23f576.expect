@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6bc509e61d23f576.hkl:1:174: error: `+` needs the same type on both sides, found `Vec2` and `whole number`
+   |
+ 1 | type Vec2 { int x; int y; } extend Vec2 with Add { Vec2 add(ref self, ref Vec2 other) { return new Vec2(self.x + other.x, self.y + other.y); } } Vec2 f(ref Vec2 a) { return a + 1; }
+   |                                                                                                                                                                              ^^^^^
+

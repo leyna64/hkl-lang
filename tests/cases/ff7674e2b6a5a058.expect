@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ff7674e2b6a5a058.hkl:1:64: error: `s` is used twice in one call, and one of the uses changes it
+   |
+ 1 | void f() { mut String s = new String("a"); (borrow s).push_str((ref s).as_str()); }
+   |                                                                ^^^^^^^^^^^^^^^^
+

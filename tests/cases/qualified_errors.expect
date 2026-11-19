@@ -1,0 +1,43 @@
+check: 1
+--- messages
+tests/cases/qualified_errors/main.hkl:1:50: error: the imported module has no public `nothing`
+   |
+ 1 | import a; import geometry::shapes::{area, Rect}; import b::{nothing, hidden, shown};
+   |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:1:50: error: the imported module has no public `hidden`
+   |
+ 1 | import a; import geometry::shapes::{area, Rect}; import b::{nothing, hidden, shown};
+   |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:2:14: error: the module `a` has no public `hidden`
+   |
+ 2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
+   |              ^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:2:27: error: the module `a` has no public `nothing`
+   |
+ 2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
+   |                           ^^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:2:41: error: the module `a` has no public `Secret`
+   |
+ 2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
+   |                                         ^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:2:54: error: `perimeter` is not among the names this file imports from `shapes`
+   |
+ 2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
+   |                                                      ^^^^^^^^^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:2:111: error: `Circle` is not among the names this file imports from `shapes`
+   |
+ 2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
+   |                                                                                                               ^^^^^^^^^^^^^^
+
+tests/cases/qualified_errors/main.hkl:2:152: error: `shown` is declared by more than one imported module: say which one, as in `module::shown`
+   |
+ 2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
+   |                                                                                                                                                        ^^^^^
+
+8 errors

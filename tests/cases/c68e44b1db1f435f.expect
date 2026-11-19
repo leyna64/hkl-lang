@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/c68e44b1db1f435f.hkl:1:24: error: `é` is not a single byte: in a text it takes 2 bytes, so it does not fit a `uint8`
+   |
+ 1 | int main() { uint8 b = 'é'; return 0; }
+   |                        ^^^
+

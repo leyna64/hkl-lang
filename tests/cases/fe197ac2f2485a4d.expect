@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/fe197ac2f2485a4d.hkl:1:129: error: `e` is a `ref`, so it cannot be borrowed for changing
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void f(ref E e) { switch by borrow e { E::Name n => { n = make(); } E::None => {} } }
+   |                                                                                                                                 ^^^^^^^^
+

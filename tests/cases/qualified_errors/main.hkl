@@ -1,0 +1,2 @@
+import a; import geometry::shapes::{area, Rect}; import b::{nothing, hidden, shown};
+int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }

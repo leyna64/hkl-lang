@@ -1,0 +1,9 @@
+check: 0
+tests/cases/e2b2ae0d9bac223f.hkl: ok, 4 declarations
+--- messages
+--- build: 1
+tests/cases/e2b2ae0d9bac223f.hkl:3:37: error: not supported by the code generator yet: taking a part out of a `Guard` that is not stored in a variable: `Guard` has its own `drop`, which needs the whole value
+   |
+ 3 |         int main() { String label = guard().label; return 0; }
+   |                                     ^^^^^^^^^^^^^
+

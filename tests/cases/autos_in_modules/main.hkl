@@ -1,0 +1,6 @@
+import shapes;
+import std::string;
+type Thing { int a; shapes::Thing b; }
+extend Thing with shapes::Measure auto;
+extend Thing with Show auto;
+int main() { return 0; }

@@ -1,0 +1,2 @@
+import a;
+int main() { T t = T::open(); T u = T::make(); T v = new T(1); U w = new U(2); int n = t.x + w.y; return (ref t).hidden() + (ref t).shown(); }

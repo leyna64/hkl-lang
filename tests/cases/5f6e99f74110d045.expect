@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5f6e99f74110d045.hkl:13:36: error: `+` cannot combine a `bool` and a `whole number`
+    |
+ 13 |  void f() { bool b = true; int x = b + 1; }
+    |                                    ^^^^^
+

@@ -1,0 +1,213 @@
+check: 1
+--- messages
+tests/cases/types/main.hkl:8:10: error: cannot find the type `Missing`
+   |
+ 8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+   |          ^^^^^^^
+
+tests/cases/types/main.hkl:8:21: error: cannot find module `lower`: modules are not implemented yet
+   |
+ 8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+   |                     ^^^^^^^^^^^^
+
+tests/cases/types/main.hkl:8:37: error: cannot find the type `T`
+   |
+ 8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+   |                                     ^
+
+tests/cases/types/main.hkl:8:42: error: cannot find the type `List`: add `import std::list;`
+   |
+ 8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+   |                                          ^^^^^^^^^
+
+tests/cases/types/main.hkl:8:55: error: cannot find the type `String`: add `import std::string;`
+   |
+ 8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+   |                                                       ^^^^^^
+
+tests/cases/types/main.hkl:8:65: error: cannot find the type `Map`: add `import std::map;`
+   |
+ 8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
+   |                                                                 ^^^^^^^^^^^^^
+
+tests/cases/types/main.hkl:9:13: error: the generic parameter `T` cannot be followed by `::` or `<`
+   |
+ 9 | type C<T> { T<int> a; T::X b; Self c; }
+   |             ^^^^^^
+
+tests/cases/types/main.hkl:9:23: error: the generic parameter `T` cannot be followed by `::` or `<`
+   |
+ 9 | type C<T> { T<int> a; T::X b; Self c; }
+   |                       ^^^^
+
+tests/cases/types/main.hkl:9:31: error: `Self` is only available inside `extend` or `interface`
+   |
+ 9 | type C<T> { T<int> a; T::X b; Self c; }
+   |                               ^^^^
+
+tests/cases/types/main.hkl:10:10: error: `A` takes 0 generic arguments, but 1 were given
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |          ^^^^^^
+
+tests/cases/types/main.hkl:10:20: error: `G` takes 1 generic argument, but 0 were given
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                    ^
+
+tests/cases/types/main.hkl:10:43: error: the lifetime `a` is not declared: add it to the generic parameters, like `<a>`
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                           ^
+
+tests/cases/types/main.hkl:10:50: error: `G` takes 1 generic argument, but 3 were given
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                                  ^^^^^^^^^^^^^^^^
+
+tests/cases/types/main.hkl:10:71: error: the enum `E` has no variant `Nope`
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                                                       ^^^^^^^
+
+tests/cases/types/main.hkl:10:82: error: `E::One::Two` is not a type
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                                                                  ^^^^^^^^^^^
+
+tests/cases/types/main.hkl:10:97: error: `I` is an interface: a value of it is written `heap<I>`, `ref I` or `borrow I`; or use a generic parameter, like `<T: I>`
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                                                                                 ^
+
+tests/cases/types/main.hkl:10:136: error: the length of an array is a whole number or a constant, and `size` is not a constant
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                                                                                                                        ^^^^^^^^^
+
+tests/cases/types/main.hkl:10:152: error: the length of an array is a whole number or a constant, and `nope` is not a constant
+    |
+ 10 | type D { A<int> a; G g; G<int> g1; G<int, a> g2; G<int, int, int> g3; E::Nope v; E::One::Two w; I i; heap<I> hi; ref I ri; int[n] arr; int[size] arr2; int[nope] arr3; }
+    |                                                                                                                                                        ^^^^^^^^^
+
+tests/cases/types/main.hkl:11:18: error: `dynamic` only takes enums and enum variants
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                  ^
+
+tests/cases/types/main.hkl:11:32: error: `dynamic` only takes enums and enum variants
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                ^
+
+tests/cases/types/main.hkl:11:35: error: `dynamic` only takes enums and enum variants
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                   ^^^
+
+tests/cases/types/main.hkl:11:40: error: cannot find the type `Missing`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                        ^^^^^^^
+
+tests/cases/types/main.hkl:11:79: error: `I` is an interface: a value of it is written `heap<I>`, `ref I` or `borrow I`; or use a generic parameter, like `<T: I>`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                               ^
+
+tests/cases/types/main.hkl:11:96: error: the lifetime `q` is not declared: add it to the generic parameters, like `<q>`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                ^^^^^^^^^^
+
+tests/cases/types/main.hkl:11:139: error: `Error::A::B` is not a type
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                           ^^^^^^^^^^^
+
+tests/cases/types/main.hkl:11:156: error: `Drop` is an interface: a value of it is written `heap<Drop>`, `ref Drop` or `borrow Drop`; or use a generic parameter, like `<T: Drop>`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                            ^^^^
+
+tests/cases/types/main.hkl:11:165: error: `From` takes 1 generic argument, but 2 were given
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                     ^^^^^^^^^^^^^^
+
+tests/cases/types/main.hkl:11:165: error: `From` is an interface: a value of it is written `heap<From>`, `ref From` or `borrow From`; or use a generic parameter, like `<T: From>`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                     ^^^^^^^^^^^^^^
+
+tests/cases/types/main.hkl:11:184: error: `From` takes 1 generic argument, but 0 were given
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                        ^^^^
+
+tests/cases/types/main.hkl:11:184: error: `From` is an interface: a value of it is written `heap<From>`, `ref From` or `borrow From`; or use a generic parameter, like `<T: From>`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                        ^^^^
+
+tests/cases/types/main.hkl:11:206: error: `Al` takes 1 generic argument, but 0 were given
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                                              ^^
+
+tests/cases/types/main.hkl:11:214: error: `Al` takes 1 generic argument, but 0 were given
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                                                      ^^^^^
+
+tests/cases/types/main.hkl:11:225: error: `Al` takes 1 generic argument, but 0 were given
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                                                                 ^^^^^^^^
+
+tests/cases/types/main.hkl:11:225: error: `Al::X::Y` is not a type
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                                                                 ^^^^^^^^
+
+tests/cases/types/main.hkl:11:239: error: `A::B` is not a type
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                                                                               ^^^^
+
+tests/cases/types/main.hkl:11:250: error: cannot find the type `Missing`
+    |
+ 11 | type F { dynamic<A, E, E::One, I, int, Missing> d; function<ref I(ref I, copy I, borrow A)> f; ref<q> int r; Error e; Error::NotFound en; Error::A::B eab; Drop dr; From<int, int> fr; From fr2; Al<int> al; Al al2; Al::X al3; Al::X::Y al4; A::B ab; G<Missing> gm; }
+    |                                                                                                                                                                                                                                                          ^^^^^^^
+
+tests/cases/types/main.hkl:12:14: error: `A` is not an interface
+    |
+ 12 | interface J: A + I + Missing + E::One { Self me(ref self); }
+    |              ^
+
+tests/cases/types/main.hkl:12:22: error: cannot find the type `Missing`
+    |
+ 12 | interface J: A + I + Missing + E::One { Self me(ref self); }
+    |                      ^^^^^^^
+
+tests/cases/types/main.hkl:12:32: error: `E::One` is not an interface
+    |
+ 12 | interface J: A + I + Missing + E::One { Self me(ref self); }
+    |                                ^^^^^^
+
+tests/cases/types/main.hkl:13:11: error: `A` is not an interface
+    |
+ 13 | void f<T: A + I, U: T, V: E::One>(copy T t) { }
+    |           ^
+
+tests/cases/types/main.hkl:13:21: error: `T` is not an interface
+    |
+ 13 | void f<T: A + I, U: T, V: E::One>(copy T t) { }
+    |                     ^
+
+tests/cases/types/main.hkl:13:27: error: `E::One` is not an interface
+    |
+ 13 | void f<T: A + I, U: T, V: E::One>(copy T t) { }
+    |                           ^^^^^^
+
+42 errors

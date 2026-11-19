@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/8452d34e61c4fea0.hkl:1:39: error: `T` has no method `bigger`: only methods of its interfaces can be called on a generic parameter
+   |
+ 1 |  bool f<T: Ordered>(ref T a) { return (ref a).bigger(ref a); }
+   |                                       ^^^^^^^^^^^^^^^^^^^^^
+

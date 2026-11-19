@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/03ac03c020ac94cd.hkl:12:139: error: `y` cannot be moved: `p` still refers to it
+    |
+ 12 |  ref Res pick(ref Res a, ref Res b) { return a; } void f() { Res x = new Res(1); Res y = new Res(2); ref Res p = pick(ref x, ref y); take(move y); look(ref p); }
+    |                                                                                                                                           ^^^^^^
+

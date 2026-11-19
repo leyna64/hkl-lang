@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d4566625bce015a4.hkl:1:187: error: expected `bool`, found `int`
+   |
+ 1 | type Pair<A, B> { A first; B second; } T same<T>(copy T value) { return value; } enum Maybe<T> { T Just, Nothing }  void f() { Pair<int, bool> p = new Pair<int, bool>(1, true); bool b = copy p.first; }
+   |                                                                                                                                                                                           ^^^^^^^^^^^^
+

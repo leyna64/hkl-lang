@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/645e20275fa1b1fa.hkl:17:80: error: `t` was moved away and cannot be used any more
+    |
+ 17 | group g; Task<int> t = invoke checksum("x") in g; int a = wait t; int b = wait t;
+    |                                                                                ^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3d9a3eaf618ce973.hkl:1:251: error: `raw` is `extern`, so it cannot be used as a value: wrap it in a function
+   |
+ 1 | int double(copy int n) { return n * 2; } bool flag(copy int n) { return true; } int apply(copy function<int(copy int)> f) { return f(1); } T same<T>(copy T v) { return v; } extern "C" { int raw(copy int n); } int main() { function<int(copy int)> f = raw; return 0; }
+   |                                                                                                                                                                                                                                                           ^^^
+

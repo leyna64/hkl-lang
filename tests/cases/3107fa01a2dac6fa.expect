@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3107fa01a2dac6fa.hkl:17:47: error: two tasks would write `x`: the result of each task needs a place of its own
+    |
+ 17 | group g; mut int x = 0; for (int i in 0..3) { x = invoke checksum("x") in g; }
+    |                                               ^
+

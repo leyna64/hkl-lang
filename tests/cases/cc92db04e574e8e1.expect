@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/cc92db04e574e8e1.hkl:13:30: error: a range needs whole numbers, found `bool`
+    |
+ 13 |  void f() { for (int i in 0..true) { } }
+    |                              ^^^^
+

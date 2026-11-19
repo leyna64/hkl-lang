@@ -1,0 +1,43 @@
+check: 1
+--- messages
+tests/cases/ca27dd9e183933b2.hkl:10:24: error: a routine cannot take a `Raw`: it cannot be sent to another task
+    |
+ 10 | routine void takes_raw(copy Raw raw) { }
+    |                        ^^^^^^^^^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:11:23: error: a routine cannot take a `function<void()>`: it cannot be sent to another task
+    |
+ 11 | routine void takes_fn(copy function<void()> work) { }
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:12:26: error: a routine cannot take a `Cell<int>` by `ref`: it cannot be shared between tasks
+    |
+ 12 | routine void shares_cell(ref Cell<int> c) { }
+    |                          ^^^^^^^^^^^^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:13:9: error: the result of a routine goes to another task, and a `ptr<int>` cannot be sent to one
+    |
+ 13 | routine ptr<int> gives_raw() { return 0 as ptr<int>; }
+    |         ^^^^^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:17:5: warning: `counter` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks
+    |
+ 17 |     counter += 1;
+    |     ^^^^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:19:10: error: the module-level variable `cell` is a `Cell<int>`, which cannot be shared between tasks, so a routine cannot use it
+    |
+ 19 |     (ref cell).set(1);
+    |          ^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:25:28: error: a routine cannot take a `Raw`: it cannot be sent to another task
+    |
+ 25 |     Raw back = wait invoke pass::<Raw>(move raw);
+    |                            ^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/ca27dd9e183933b2.hkl:25:28: error: the result of a routine goes to another task, and a `Raw` cannot be sent to one
+    |
+ 25 |     Raw back = wait invoke pass::<Raw>(move raw);
+    |                            ^^^^^^^^^^^^^^^^^^^^^
+
+7 errors

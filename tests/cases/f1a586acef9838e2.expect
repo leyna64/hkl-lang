@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f1a586acef9838e2.hkl:13:59: error: `Vec2` has no field named `z`
+    |
+ 13 |  void f() { Vec2 v = new Vec2(1.0, 2.0); float32 z = copy v.z; }
+    |                                                           ^^^
+

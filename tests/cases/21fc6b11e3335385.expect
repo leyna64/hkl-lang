@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/21fc6b11e3335385.hkl:1:248: error: a `bool` has no method named `weight`, in what `auto` writes for the field `on` of `Tag`
+   |
+ 1 | interface Weight { int weight(ref self); auto int weight(ref self) { mut int total = 0; for part in self { total += (ref part.value).weight(); } return total; } } extend int with Weight { int weight(ref self) { return 1; } } type Tag { bool on; } extend Tag with Weight auto; int main() { return 0; }
+   |                                                                                                                                                                                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/99c252554cb040d2.hkl:13:48: error: expected a variant of `Shape`, like `Shape::Name`
+    |
+ 13 |  float32 f(ref Shape s) { return switch by s { 1 => 1.0, default => 0.0, }; }
+    |                                                ^
+

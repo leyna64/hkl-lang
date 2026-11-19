@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9807dad1264a4d4a.hkl:4:33: error: `a` is a group, and a group is never moved or handed back: pass it with `ref`
+   |
+ 4 | int main() { group a; group b = move a; return 0; }
+   |                                 ^^^^^^
+

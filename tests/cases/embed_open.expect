@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/embed_open/main.hkl:1:15: error: this string is never closed
+   |
+ 1 | str a = embed "note
+   |               ^
+

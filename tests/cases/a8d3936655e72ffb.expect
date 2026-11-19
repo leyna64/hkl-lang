@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/a8d3936655e72ffb.hkl:1:70: error: `n` is captured twice
+   |
+ 1 | int f(copy int n) { function<int()> g = function int() with (copy n, ref n) { return n; }; return g(); }
+   |                                                                      ^^^^^
+

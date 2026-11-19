@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2a289005f0c48f23.hkl:13:122: error: the value can never be `Shape::Rect` here
+    |
+ 13 |  float32 f(ref dynamic<Shape::Circle, Shape::Empty> s) { return switch by s { Shape::Circle r => r, Shape::Empty => 0.0, Shape::Rect size => size.x, }; }
+    |                                                                                                                          ^^^^^^^^^^^^^^^^
+

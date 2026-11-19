@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5f39cbb01f328267.hkl:1:141: error: a `int?` is matched with `some` and `none`
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f() { return switch by half(1) { ok v => v, default => 0, }; }
+   |                                                                                                                                             ^^^^
+

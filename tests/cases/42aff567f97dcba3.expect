@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/42aff567f97dcba3.hkl:1:43: error: `Deepcopy` cannot be generated for `P`: its field `data` is a `ptr<uint8>`, which cannot be deep-copied; write `deepcopy` by hand
+   |
+ 1 | type P { ptr<uint8> data; } extend P with Deepcopy auto;
+   |                                           ^^^^^^^^
+

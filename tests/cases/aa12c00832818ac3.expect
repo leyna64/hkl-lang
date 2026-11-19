@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/aa12c00832818ac3.hkl:4:81: error: this returns a reference to `step`, which is gone when the function returns
+   |
+ 4 | Updates<int> leak() { group g; live<int> step; invoke<step> work() in g; return (ref step).update(); }
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/dd4dc1e1671b07f8.hkl:1:207: error: the module-level variable `kept` cannot be moved: use `deep` or `ref`
+   |
+ 1 | void show(copy int value) { print_int(copy value); println(""); } type Res { int id; } extend Res with Drop { void drop(borrow self) { } } Res kept = new Res(1); void take(move Res r) { } int main() { take(move kept); return 0; }
+   |                                                                                                                                                                                                               ^^^^^^^^^
+

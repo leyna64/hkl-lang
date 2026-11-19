@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1116466656639f77.hkl:15:113: error: `q` cannot be borrowed for changing: `x` still refers to it
+    |
+ 15 |         } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); ref Res x = ref q.a; borrow Pair whole = borrow q; look(ref x); change(borrow whole.b); }
+    |                                                                                                                 ^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/87bb63e86d7b03ad.hkl:1:154: error: a `String` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void f(move E e) { switch by e { E::Name n => { take(move n); } E::None => {} } }
+   |                                                                                                                                                          ^^^^^^
+

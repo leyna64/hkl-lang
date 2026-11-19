@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/a714a693dc1f1783.hkl:1:50: error: `?` hands an empty value to the caller, so this function must return a `T?`, not `int`
+   |
+ 1 | int? inner() { return 1; } int outer() { int x = inner()?; return x; }
+   |                                                  ^^^^^^^^
+

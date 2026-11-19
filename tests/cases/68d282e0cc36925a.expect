@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/68d282e0cc36925a.hkl:1:144: error: expected `Maybe<bool>`, found `Maybe<whole number>`
+   |
+ 1 | type Pair<A, B> { A first; B second; } T same<T>(copy T value) { return value; } enum Maybe<T> { T Just, Nothing }  void f() { Maybe<bool> m = Maybe::Just(1); }
+   |                                                                                                                                                ^^^^^^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/4ed142871e7231be.hkl:13:25: error: expected `int[2]`, found `whole number[3]`
+    |
+ 13 |  void f() { int[2] xs = [1, 2, 3]; }
+    |                         ^^^^^^^^^
+

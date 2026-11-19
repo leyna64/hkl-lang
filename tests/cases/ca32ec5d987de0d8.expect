@@ -1,0 +1,12 @@
+check: 0
+tests/cases/ca32ec5d987de0d8.hkl: ok, 7 declarations
+--- messages
+--- run: 0
+588
+532
+task 7
+task 8
+5
+42
+294
+--- messages

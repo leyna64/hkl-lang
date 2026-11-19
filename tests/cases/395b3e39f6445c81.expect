@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/395b3e39f6445c81.hkl:1:136: error: expected `bool`, found `void`
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } bool f(ref Maybe<Shape> m) { return switch by m { Maybe::Just Shape::Circle r => r, default => false, }; }
+   |                                                                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

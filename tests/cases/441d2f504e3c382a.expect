@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/441d2f504e3c382a.hkl:13:29: error: a `switch by` over a `int` cannot list every value: add a `default` arm
+    |
+ 13 |  int f(copy int n) { return switch by n { 1 => 10, 2 => 20, }; }
+    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

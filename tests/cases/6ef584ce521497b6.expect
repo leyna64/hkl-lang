@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6ef584ce521497b6.hkl:1:67: error: `a` was moved away and cannot be used any more
+   |
+ 1 | T twice<T>(move T a, ref List<T> seen) { T first = { a; }; return a; }
+   |                                                                   ^
+

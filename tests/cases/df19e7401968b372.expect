@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/df19e7401968b372.hkl:1:91: error: indexing a `ptr` needs an `unsafe` block
+   |
+ 1 | extern "C" { ptr<int> grab(); }  void f() { ptr<int> p = unsafe { grab(); }; int x = copy p[1]; }
+   |                                                                                           ^^^^
+

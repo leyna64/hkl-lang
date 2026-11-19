@@ -1,0 +1,4 @@
+import std::io; import std::string; import parts::more;
+const str note = embed "note.txt";
+int main() { print(note); print(embed
+  "data/other.txt"); println(ref format "{(ref embed "note.txt").len()} {more::size()}"); return 0; }

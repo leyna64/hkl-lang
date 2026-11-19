@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3dde9c25dea6b364.hkl:1:42: error: expected `int`, found `bool`
+   |
+ 1 | type Count = int; int main() { Count c = true; return 0; }
+   |                                          ^^^^
+

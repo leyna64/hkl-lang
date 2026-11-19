@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/50d567f34b21182e.hkl:1:233: error: `c` cannot be changed here: `n` still refers to it
+   |
+ 1 | type Countdown { int left; } extend Countdown { public int? next(borrow self) { if self.left == 0 { return none; } self.left -= 1; return self.left + 1; } } int main() { mut Countdown c = new Countdown(3); for (int n in borrow c) { c.left = 9; } return 0; }
+   |                                                                                                                                                                                                                                         ^^^^^^
+

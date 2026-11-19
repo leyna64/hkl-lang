@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b034936505e393c0.hkl:1:69: error: a `Plain` has no order: implement `Ordered` for it to use `<`
+   |
+ 1 | type Plain { int n; } int main() { Plain a = new Plain(1); bool b = a < a; return 0; }
+   |                                                                     ^^^^^
+

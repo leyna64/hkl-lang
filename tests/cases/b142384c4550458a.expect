@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b142384c4550458a.hkl:1:135: error: `ok` carries no value here, so there is nothing to match
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  void f() { switch by quiet() { ok v => { } error => { } } }
+   |                                                                                                                                       ^^^^
+

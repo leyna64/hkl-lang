@@ -1,0 +1,27 @@
+check: 0
+tests/cases/c49153aa4ae8d0a8.hkl: ok, 15 declarations
+--- messages
+--- run: 0
+42
+49
+20
+8
+16
+81
+100
+1
+0
+6
+5
+3
+2
+1
+0
+17
+fig
+pear
+banana
+3
+4
+6
+--- messages

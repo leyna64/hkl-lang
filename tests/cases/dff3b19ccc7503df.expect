@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/dff3b19ccc7503df.hkl:1:65: error: a `String` owns a resource and cannot be copied: use `deep`, `move` or `ref`
+   |
+ 1 | int f(move String s) { function<int()> g = function int() with (copy s) { return 1; }; return g(); }
+   |                                                                 ^^^^^^
+

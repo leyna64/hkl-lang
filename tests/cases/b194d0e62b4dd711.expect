@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b194d0e62b4dd711.hkl:1:14: error: a `T` cannot be passed by `deep`: it does not implement `Deepcopy`: add the bound `T: Deepcopy`
+   |
+ 1 | void keep<T>(deep T value) { }
+   |              ^^^^^^^^^^^^
+

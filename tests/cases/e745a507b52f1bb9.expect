@@ -1,0 +1,18 @@
+check: 0
+tests/cases/e745a507b52f1bb9.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+3
+1
+98
+hello, hkl!
+11
+1
+0
+hello, hkl! again
+hello, hkl!
+Ada36
+one
+two
+2
+--- messages

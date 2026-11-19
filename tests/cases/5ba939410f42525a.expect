@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5ba939410f42525a.hkl:13:29: error: every element must have the same type: expected `whole number`, found `bool`
+    |
+ 13 |  void f() { int[3] xs = [1, true, 3]; }
+    |                             ^^^^
+

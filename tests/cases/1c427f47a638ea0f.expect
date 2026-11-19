@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1c427f47a638ea0f.hkl:1:74: error: `s` cannot be borrowed for changing: `view` still refers to it
+   |
+ 1 | void f() { mut String s = new String("a"); str view = (ref s).as_str(); (borrow s).push_str("b"); println(ref view); }
+   |                                                                          ^^^^^^^^
+

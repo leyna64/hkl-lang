@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2ee8ed514cccb8b6.hkl:13:26: error: `a` is a `ref`, so nothing can be changed through it: it would have to be a `borrow`
+    |
+ 13 |  void f(ref Account a) { a.balance = 1; }
+    |                          ^^^^^^^^^
+

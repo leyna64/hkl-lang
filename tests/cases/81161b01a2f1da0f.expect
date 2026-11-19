@@ -1,0 +1,18 @@
+check: 0
+tests/cases/81161b01a2f1da0f.hkl: ok, 2 declarations
+--- messages
+--- run: 101
+5
+5
+5
+12
+1024
+2
+3
+3
+-3
+1
+1
+1
+--- messages
+hkl: arithmetic is broken

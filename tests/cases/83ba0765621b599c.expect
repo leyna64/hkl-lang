@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/83ba0765621b599c.hkl:1:241: error: a `int` is not a function, so it cannot be called
+   |
+ 1 | int double(copy int n) { return n * 2; } bool flag(copy int n) { return true; } int apply(copy function<int(copy int)> f) { return f(1); } T same<T>(copy T v) { return v; } extern "C" { int raw(copy int n); } int main() { int n = 3; return n(1); }
+   |                                                                                                                                                                                                                                                 ^^^^
+

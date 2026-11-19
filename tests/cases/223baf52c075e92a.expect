@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/223baf52c075e92a.hkl:1:55: error: this `{` is never closed: a `{` in a `format` text is written `{{`
+   |
+ 1 | import std::string; int main() { String s = format "a { b"; return 0; }
+   |                                                       ^
+

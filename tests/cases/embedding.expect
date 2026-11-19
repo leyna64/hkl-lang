@@ -1,0 +1,9 @@
+check: 0
+tests/cases/embedding/main.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+hello
+there "x" \ {y}
+été 😀
+22 12
+--- messages

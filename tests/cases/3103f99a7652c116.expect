@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3103f99a7652c116.hkl:13:34: error: expected `int`, found `uint8`: convert it with `as`
+    |
+ 13 |  void f() { uint8 u = 1; int i = copy u; }
+    |                                  ^^^^^^
+

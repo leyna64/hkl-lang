@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/71a4f57e63deb9d6.hkl:1:74: error: a `for` loop needs a range, an array, a list, or something with a `next` method, found `Plain`
+   |
+ 1 | type Plain { int x; } int main() { Plain p = new Plain(1); for (int n in ref p) { } return 0; }
+   |                                                                          ^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/e6e54a9088c17c37.hkl:1:90: error: `last` would keep a closure made inside this loop, but what the closure captures is replaced when the loop comes round again: use the closure inside the loop
+   |
+ 1 | int f() { mut function<int()> last = function int() { return 0; }; for (int i in 0..3) { last = function int() with (copy i) { return i; }; } return last(); }
+   |                                                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

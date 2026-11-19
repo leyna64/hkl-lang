@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5c0adfc3d9c5ae07.hkl:13:64: error: a `String` owns a resource and cannot be copied: use `deep`, `move` or `ref`
+    |
+ 13 |  void f() { String s = new String("a"); mode copy { String t = s; } }
+    |                                                                ^
+

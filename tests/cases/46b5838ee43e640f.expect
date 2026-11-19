@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/46b5838ee43e640f.hkl:1:52: error: cannot find `missing`
+   |
+ 1 | int f() { function<int()> g = function int() with (copy missing) { return 1; }; return g(); }
+   |                                                    ^^^^^^^^^^^^
+

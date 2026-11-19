@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9315b8285d6a6e22.hkl:1:119: error: `s` was moved away and cannot be used any more
+   |
+ 1 | int f(move String s) { heap<function<int()>> g = heap function int() with (move s) { return (ref s).len(); }; return (ref s).len(); }
+   |                                                                                                                       ^^^^^
+

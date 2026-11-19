@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/e8367c78d349db56.hkl:13:37: error: expected `float32`, found `bool`
+    |
+ 13 |  void f() { Shape s = Shape::Circle(true); }
+    |                                     ^^^^
+

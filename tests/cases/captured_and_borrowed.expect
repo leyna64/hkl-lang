@@ -1,0 +1,38 @@
+check: 1
+--- messages
+tests/cases/captured_and_borrowed/main.hkl:9:25: error: `total` cannot be borrowed for changing: `read` still refers to it
+   |
+ 9 |     borrow int change = borrow total;
+   |                         ^^^^^^^^^^^^
+
+tests/cases/captured_and_borrowed/main.hkl:10:13: error: calling `read` reads `total`, but `change` still refers to it
+    |
+ 10 |     int a = read();
+    |             ^^^^
+
+tests/cases/captured_and_borrowed/main.hkl:14:47: error: `k` cannot be used here: `text` has borrowed it for changing and is still in use
+    |
+ 14 |         Kind::Name text => { ref Kind other = ref k; text = make(); }
+    |                                               ^^^^^
+
+tests/cases/captured_and_borrowed/main.hkl:18:30: error: `k` cannot be changed here: `text` still refers to it
+    |
+ 18 |         Kind::Name text => { k = Kind::None; }
+    |                              ^
+
+tests/cases/captured_and_borrowed/main.hkl:22:52: error: `text` was moved away and cannot be used any more
+    |
+ 22 |         Kind::Name text => { take(move text); take(move text); }
+    |                                                    ^^^^^^^^^
+
+tests/cases/captured_and_borrowed/main.hkl:26:15: error: `k` was moved away and cannot be used any more
+    |
+ 26 |     switch by k { default => {} }
+    |               ^
+
+tests/cases/captured_and_borrowed/main.hkl:35:51: error: this returns a reference to `local`, which is gone when the function returns
+    |
+ 35 |     switch by local { Kind::Name text => { return text; } default => {} }
+    |                                                   ^^^^
+
+7 errors

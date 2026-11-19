@@ -1,0 +1,24 @@
+check: 0
+tests/cases/22ef5e446f272f3f.hkl: ok, 16 declarations
+--- messages
+--- run: 0
+hello from hkl
+factorial(10): 3628800
+sum of even numbers to 100: 2550
+circle area: 12
+rect area: 12
+other area: 6
+first even number: 8
+combined(4, 8): 5
+1 / 0 failed
+no even number in 7..8
+mode block result: 6
+inner scope has resource: 3
+dropped resource: 3
+consumed resource: 1
+dropped resource: 1
+boxed resource: 4
+leaving main
+dropped resource: 4
+dropped resource: 2
+--- messages

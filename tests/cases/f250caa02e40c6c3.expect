@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/f250caa02e40c6c3.hkl:1:13: error: the type alias `Loop` stands for itself
+   |
+ 1 | type Loop = Loop?; int main() { Loop x = none; return 0; }
+   |             ^^^^
+
+tests/cases/f250caa02e40c6c3.hkl:1:33: error: the type alias `Loop` stands for itself
+   |
+ 1 | type Loop = Loop?; int main() { Loop x = none; return 0; }
+   |                                 ^^^^
+
+2 errors

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b539f73eaa72a36e.hkl:1:18: error: expected `int`, found `bool`
+   |
+ 1 | int f() { return true; }
+   |                  ^^^^
+

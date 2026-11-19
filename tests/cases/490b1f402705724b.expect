@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/490b1f402705724b.hkl:12:28: error: a `Res` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+    |
+ 12 |  Res f(ref Res a) { return a; }
+    |                            ^
+

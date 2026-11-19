@@ -1,0 +1,2 @@
+import a; import b;
+int main() { Thing t = make(); int n = a::size() + b::size(); return size(); }

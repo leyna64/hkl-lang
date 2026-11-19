@@ -1,0 +1,9 @@
+import other;
+int twice(copy int limit) {
+    int size = limit * 2;
+    return size;
+}
+int main() {
+    int limit = 1;
+    return twice(3 + limit) + capped(50);
+}

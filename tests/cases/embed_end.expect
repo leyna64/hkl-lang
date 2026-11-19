@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/embed_end/main.hkl:1:9: error: `embed` is followed by the name of a file, as a text: `embed "notes.txt"`
+   |
+ 1 | str a = embed
+   |         ^^^^^
+

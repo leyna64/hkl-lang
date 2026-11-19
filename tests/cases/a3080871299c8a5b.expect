@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/a3080871299c8a5b.hkl:1:48: error: `for field in self` walks the fields of a type: it belongs in an `auto` method of an interface
+   |
+ 1 | type T { int a; } extend T { int f(ref self) { for field in self { } return 0; } } int main() { return 0; }
+   |                                                ^^^^^^^^^^^^^^^^^^^^^
+

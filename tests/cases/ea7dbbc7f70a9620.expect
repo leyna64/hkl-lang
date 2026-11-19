@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ea7dbbc7f70a9620.hkl:13:27: error: `a` is a `ref`, so it cannot be borrowed for changing
+    |
+ 13 |  void f(ref Account a) { (borrow a).deposit(1); }
+    |                           ^^^^^^^^
+

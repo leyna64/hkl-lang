@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ab8951911baaff76.hkl:1:65: error: this closure keeps what it captures in the function that makes it, so it cannot take `s` over: make the closure with `heap function ...`, or capture with `copy`, `ref` or `borrow`
+   |
+ 1 | int f(move String s) { function<int()> g = function int() with (move s) { return 1; }; return g(); }
+   |                                                                 ^^^^^^
+

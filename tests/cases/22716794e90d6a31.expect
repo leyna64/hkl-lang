@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/22716794e90d6a31.hkl:9:59: error: the interface `Shape` has no method `missing`
+   |
+ 9 |         type Other { int x; } int f(ref Shape a) { return (ref a).missing(); }
+   |                                                           ^^^^^^^^^^^^^^^^^
+

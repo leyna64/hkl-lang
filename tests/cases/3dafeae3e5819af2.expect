@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3dafeae3e5819af2.hkl:17:17: error: only a routine can be started as a task: write `routine` in front of the function
+    |
+ 17 | group g; invoke plain(1) in g;
+    |                 ^^^^^^^^
+

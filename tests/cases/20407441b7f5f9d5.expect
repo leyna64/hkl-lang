@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/20407441b7f5f9d5.hkl:1:171: error: expected `bool`, found `whole number`
+   |
+ 1 | type Pair<A, B> { A first; B second; } T same<T>(copy T value) { return value; } enum Maybe<T> { T Just, Nothing }  void f() { Pair<int, bool> p = new Pair<int, bool>(1, 2); }
+   |                                                                                                                                                                           ^
+

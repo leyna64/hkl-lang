@@ -1,0 +1,25 @@
+check: 0
+tests/cases/e4a2a2a931b9099c.hkl: ok, 12 declarations
+--- messages
+--- run: 0
+-1
+100
+Ada
+200
+36
+-3
+300
+-4
+4
+400
+-31
+-30
+500
+-40
+600
+50
+-50
+700
+-41
+-2
+--- messages

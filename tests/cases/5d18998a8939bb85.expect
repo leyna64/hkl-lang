@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5d18998a8939bb85.hkl:12:100: error: this value refers to a temporary value, which is gone at the end of its statement: store it in a variable first
+    |
+ 12 |  Res make() { return new Res(1); } String text() { return new String("a"); } void f() { str view = { (ref text()).as_str(); }; println(ref view); }
+    |                                                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+

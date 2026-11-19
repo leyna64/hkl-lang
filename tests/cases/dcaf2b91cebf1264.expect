@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/dcaf2b91cebf1264.hkl:12:109: error: `view` would keep a reference to a temporary value, which is gone at the end of the statement
+    |
+ 12 |  Res make() { return new Res(1); } String text() { return new String("a"); } void f() { mut str view = "x"; view = (ref text()).as_str(); println(ref view); }
+    |                                                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

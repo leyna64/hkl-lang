@@ -1,0 +1,473 @@
+check: 1
+--- messages
+tests/cases/expressions/main.hkl:9:23: error: every field must be set: missing `y`
+   |
+ 9 |     P make() { return Self { x = 1; x = 2; z = 3; }; }
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:9:37: error: the field `x` is set twice
+   |
+ 9 |     P make() { return Self { x = 1; x = 2; z = 3; }; }
+   |                                     ^^^^^^
+
+tests/cases/expressions/main.hkl:9:44: error: `P` has no field named `z`
+   |
+ 9 |     P make() { return Self { x = 1; x = 2; z = 3; }; }
+   |                                            ^^^^^^
+
+tests/cases/expressions/main.hkl:10:43: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 10 |     P other() { int v = 1; return P { x = v; y = copy v; }; }
+    |                                           ^
+
+tests/cases/expressions/main.hkl:19:16: error: `a` is already declared in this block
+    |
+ 19 |     int a = 1; int a = 2; int limit = 4; int _ = 1; int _ = 2;
+    |                ^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:19:27: error: `limit` is a constant: a variable cannot have its name
+    |
+ 19 |     int a = 1; int a = 2; int limit = 4; int _ = 1; int _ = 2;
+    |                           ^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:20:13: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 20 |     int b = a; int c = copy a; int d = counter; int e = limit; int g = d + a;
+    |             ^
+
+tests/cases/expressions/main.hkl:20:40: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 20 |     int b = a; int c = copy a; int d = counter; int e = limit; int g = d + a;
+    |                                        ^^^^^^^
+
+tests/cases/expressions/main.hkl:21:9: error: a variable must be passed with a mode: this parameter is declared `copy`
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |         ^
+
+tests/cases/expressions/main.hkl:21:12: error: a variable must be passed with a mode: this parameter is declared `ref`
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |            ^
+
+tests/cases/expressions/main.hkl:21:28: error: this parameter is declared `ref`, but the argument is passed with `copy`
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |                            ^^^^^^
+
+tests/cases/expressions/main.hkl:21:41: error: this parameter is declared `copy`, but the argument is passed with `ref`
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |                                         ^^^^^
+
+tests/cases/expressions/main.hkl:21:56: error: `add` takes 2 arguments, but 1 were given
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |                                                        ^^^
+
+tests/cases/expressions/main.hkl:21:64: error: `add` takes 2 arguments, but 3 were given
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |                                                                ^^^
+
+tests/cases/expressions/main.hkl:21:91: error: this parameter is declared `copy`, but the argument is passed with `move`
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |                                                                                           ^^^^^^
+
+tests/cases/expressions/main.hkl:21:99: error: this parameter is declared `ref`, but the argument is passed with `borrow`
+    |
+ 21 |     add(a, a); add(copy a, copy a); add(ref a, ref a); add(1); add(copy a, ref b, 3); add(move a, borrow b);
+    |                                                                                                   ^^^^^^^^
+
+tests/cases/expressions/main.hkl:22:5: error: cannot find `nothing`
+    |
+ 22 |     nothing(); println("x"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    |     ^^^^^^^
+
+tests/cases/expressions/main.hkl:22:30: error: `self` is not available here: the function has no `self` parameter
+    |
+ 22 |     nothing(); println("x"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    |                              ^^^^
+
+tests/cases/expressions/main.hkl:22:36: error: a variable must be passed with a mode: write `(ref x).method()` or `(borrow x).method()`
+    |
+ 22 |     nothing(); println("x"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    |                                    ^
+
+tests/cases/expressions/main.hkl:22:63: error: a variable must be passed with a mode: write `copy`, `deep`, `ref`, `borrow` or `move` in front of it
+    |
+ 22 |     nothing(); println("x"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    |                                                               ^
+
+tests/cases/expressions/main.hkl:22:75: error: a variable must be passed with a mode: write `(ref x).method()` or `(borrow x).method()`
+    |
+ 22 |     nothing(); println("x"); self; a.method(); (ref a).method(b, copy c); counter.go(); limit.go();
+    |                                                                           ^^^^^^^
+
+tests/cases/expressions/main.hkl:23:11: error: the constructor of `P` takes 1 argument, but 2 were given
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |           ^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:23:30: error: `Q` has 1 field and its constructor takes 1 argument, but 0 were given
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                              ^^^^^^^
+
+tests/cases/expressions/main.hkl:23:52: error: a variable must be passed with a mode: write `copy`, `deep`, `ref`, `borrow` or `move` in front of it
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                    ^
+
+tests/cases/expressions/main.hkl:23:63: error: an enum value is made from a variant, like `Sh::Variant(...)`, not with `new`
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                               ^^^^^^^^^
+
+tests/cases/expressions/main.hkl:23:80: error: `P` can only be built field by field inside `extend P`; use `new P(...)` here
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                ^^^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:23:107: error: only a `type` can be built field by field
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                           ^^
+
+tests/cases/expressions/main.hkl:23:121: error: `Q` can only be built field by field inside `extend Q`; use `new Q(...)` here
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                         ^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:23:121: error: every field must be set: missing `a`
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                         ^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:23:125: error: `Q` has no field named `b`
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                             ^^^^^^
+
+tests/cases/expressions/main.hkl:23:135: error: cannot find the type `Missing`
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                                       ^^^^^^^
+
+tests/cases/expressions/main.hkl:23:147: error: cannot find the type `Missing`
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                                                   ^^^^^^^
+
+tests/cases/expressions/main.hkl:23:175: error: the constructor of `List` takes 0 arguments, but 1 were given
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                                                                               ^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:23:189: error: a variable must be passed with a mode: write `copy`, `deep`, `ref`, `borrow` or `move` in front of it
+    |
+ 23 |     P p = new P(1, 2); Q q = new Q(); Q q2 = new Q(a); Sh s = new Sh(1); P z = P { x = 1; y = 2; }; Q w = Sh { }; Q v = Q { b = 1; }; Missing m = Missing { }; List<int> xs = new List<int>(a);
+    |                                                                                                                                                                                             ^
+
+tests/cases/expressions/main.hkl:24:5: error: `Sh::Circle` carries 1 value: write `Sh::Circle(...)`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |     ^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:17: error: `Sh::Circle` carries 1 value, but 2 were given
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                 ^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:35: error: `Sh::Empty` carries no value: write it without `(1 ...)`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                   ^^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:60: error: the enum `Sh` has no variant `Nope`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                            ^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:86: error: `Sh` has no function named `lower`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                      ^^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:99: error: `P::get` is a function: call it with `(...)`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                   ^^^^^^
+
+tests/cases/expressions/main.hkl:24:107: error: `P` has no function named `nope`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                           ^^^^^^^
+
+tests/cases/expressions/main.hkl:24:118: error: `P::get` takes 1 argument, but 2 were given
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                                      ^^^^^^
+
+tests/cases/expressions/main.hkl:24:136: error: `P` is a type, not a value
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                                                        ^
+
+tests/cases/expressions/main.hkl:24:139: error: expected `Type::name`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                                                           ^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:149: error: cannot find module `lower`: modules are not implemented yet
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                                                                     ^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:161: error: cannot find the type `Missing`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                                                                                 ^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:24:190: error: `Self` is only available inside `extend` or `interface`
+    |
+ 24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
+    |                                                                                                                                                                                              ^^^^^^^
+
+tests/cases/expressions/main.hkl:25:52: error: a variable must be passed with a mode: write `copy`, `deep`, `ref`, `borrow` or `move` in front of it
+    |
+ 25 |     printf(str_start("x")); printf(str_start("x"), a, 2); printf(); add; String s2 = new String("x"); take(s2); take(copy s2); take(deep s2);
+    |                                                    ^
+
+tests/cases/expressions/main.hkl:25:59: error: `printf` takes 1 argument, but 0 were given
+    |
+ 25 |     printf(str_start("x")); printf(str_start("x"), a, 2); printf(); add; String s2 = new String("x"); take(s2); take(copy s2); take(deep s2);
+    |                                                           ^^^^^^
+
+tests/cases/expressions/main.hkl:25:108: error: a variable must be passed with a mode: this parameter is declared `move`
+    |
+ 25 |     printf(str_start("x")); printf(str_start("x"), a, 2); printf(); add; String s2 = new String("x"); take(s2); take(copy s2); take(deep s2);
+    |                                                                                                            ^^
+
+tests/cases/expressions/main.hkl:26:5: error: `break` and `continue` are only allowed inside a loop
+    |
+ 26 |     break; while true { continue; } for (int i in a) {} for (int i in ref a) { break; } for (int a in 0..3) { int a = 1; }
+    |     ^^^^^
+
+tests/cases/expressions/main.hkl:26:51: error: the collection of a `for` loop needs a mode, like `for (T x in ref xs)`
+    |
+ 26 |     break; while true { continue; } for (int i in a) {} for (int i in ref a) { break; } for (int a in 0..3) { int a = 1; }
+    |                                                   ^
+
+tests/cases/expressions/main.hkl:27:5: error: cannot find the variable `nope`
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:27:5: error: cannot find the variable `self`
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:27:39: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                       ^
+
+tests/cases/expressions/main.hkl:27:46: error: this parameter is declared `copy`, but the enclosing `mode` block passes it with `borrow`
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                              ^
+
+tests/cases/expressions/main.hkl:27:49: error: this parameter is declared `ref`, but the enclosing `mode` block passes it with `borrow`
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                                 ^
+
+tests/cases/expressions/main.hkl:27:74: warning: this assigns to a copy, which is dropped right away: the variable itself does not change
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                                                          ^
+
+tests/cases/expressions/main.hkl:27:81: warning: this assigns to a copy, which is dropped right away: the variable itself does not change
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                                                                 ^^^^^^^
+
+tests/cases/expressions/main.hkl:27:101: error: this parameter is declared `ref`, but the enclosing `mode` block passes it with `copy`
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                                                                                     ^
+
+tests/cases/expressions/main.hkl:27:108: warning: this assigns to a copy, which is dropped right away: the variable itself does not change
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                                                                                            ^^^^^^
+
+tests/cases/expressions/main.hkl:27:122: warning: this assigns to a copy, which is dropped right away: the variable itself does not change
+    |
+ 27 |     mode borrow (a, nope, self) { a = b; add(a, a); c = 1; } mode copy { a = 1; counter = 2; add(a, a); } (copy a) = 3; (deep counter) = 4; (ref a) = 5;
+    |                                                                                                                          ^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:28:51: error: this parameter is declared `copy`, but the enclosing `mode` block passes it with `ref`
+    |
+ 28 |     mode ref (b) { mode copy (a) { add(a, b); add(b, a); a.x; b[0]; } }
+    |                                                   ^
+
+tests/cases/expressions/main.hkl:28:54: error: this parameter is declared `ref`, but the enclosing `mode` block passes it with `copy`
+    |
+ 28 |     mode ref (b) { mode copy (a) { add(a, b); add(b, a); a.x; b[0]; } }
+    |                                                      ^
+
+tests/cases/expressions/main.hkl:29:9: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 29 |     a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    |         ^
+
+tests/cases/expressions/main.hkl:29:30: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 29 |     a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    |                              ^
+
+tests/cases/expressions/main.hkl:29:39: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 29 |     a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    |                                       ^
+
+tests/cases/expressions/main.hkl:29:66: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 29 |     a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    |                                                                  ^
+
+tests/cases/expressions/main.hkl:29:80: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 29 |     a = b; a += b; counter = a; p.x = a; p.x = copy p.y; xs[0] = a; xs[1..2] = a;
+    |                                                                                ^
+
+tests/cases/expressions/main.hkl:30:14: error: a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it
+    |
+ 30 |     add(heap a, heap move a); [a, b]; (a, b); a as int; a?; -a; a..b; a[b]; [a; limit];
+    |              ^
+
+tests/cases/expressions/main.hkl:31:19: error: `Sh::Circle` carries 1 value, but 2 were named
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                   ^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:31:43: error: `Sh::Rect` carries 2 values, but 1 were named
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                                           ^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:31:60: error: the enum `Sh` has no variant `Nope`
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                                                            ^^^^^^^^
+
+tests/cases/expressions/main.hkl:31:75: error: a pattern must name an enum variant, like `Shape::Circle`
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                                                                           ^
+
+tests/cases/expressions/main.hkl:31:83: error: a pattern must name an enum variant, like `Shape::Circle`
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                                                                                   ^^
+
+tests/cases/expressions/main.hkl:31:113: error: `limit` is a constant: a variable cannot have its name
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                                                                                                                 ^^^^^
+
+tests/cases/expressions/main.hkl:31:157: error: `k` is already declared in this block
+    |
+ 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
+    |                                                                                                                                                             ^
+
+tests/cases/expressions/main.hkl:32:5: error: `for field in self` walks the fields of a type: it belongs in an `auto` method of an interface
+    |
+ 32 |     for field in self {} type_name; variant_name;
+    |     ^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:32:26: error: cannot find `type_name`
+    |
+ 32 |     for field in self {} type_name; variant_name;
+    |                          ^^^^^^^^^
+
+tests/cases/expressions/main.hkl:32:37: error: cannot find `variant_name`
+    |
+ 32 |     for field in self {} type_name; variant_name;
+    |                                     ^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:33:29: error: cannot find `nothing`
+    |
+ 33 |     String t = format "{a} {nothing} {add(a, a)}";
+    |                             ^^^^^^^
+
+tests/cases/expressions/main.hkl:33:43: error: a variable must be passed with a mode: this parameter is declared `copy`
+    |
+ 33 |     String t = format "{a} {nothing} {add(a, a)}";
+    |                                           ^
+
+tests/cases/expressions/main.hkl:33:46: error: a variable must be passed with a mode: this parameter is declared `ref`
+    |
+ 33 |     String t = format "{a} {nothing} {add(a, a)}";
+    |                                              ^
+
+tests/cases/expressions/main.hkl:34:37: error: `x` is already a parameter or a captured variable of this closure
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                     ^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:34:63: error: `a` is captured twice
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                                               ^^^^^^
+
+tests/cases/expressions/main.hkl:34:71: error: this closure keeps what it captures in the function that makes it, so it cannot take `b` over: make the closure with `heap function ...`, or capture with `copy`, `ref` or `borrow`
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                                                       ^^^^^^
+
+tests/cases/expressions/main.hkl:34:79: error: `counter` is not a local variable: the closure can use it without capturing it
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                                                               ^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:34:92: error: cannot find `nope`
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                                                                            ^^^^^^^^
+
+tests/cases/expressions/main.hkl:34:106: error: `self` is not available here: the function has no `self` parameter
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                                                                                          ^^^^
+
+tests/cases/expressions/main.hkl:34:129: error: `c` belongs to the function around this closure: capture it, as in `with (copy c)` or `with (ref c)`
+    |
+ 34 |     add(1, function int(copy int x, copy int x) with (copy a, copy a, move b, ref counter, ref nope, ref self) { return x + a + c + counter + limit; });
+    |                                                                                                                                 ^
+
+tests/cases/expressions/main.hkl:36:41: error: `self` is not available here: the function has no `self` parameter
+    |
+ 36 |     add(function void() with (copy a) { self; break; }, 2);
+    |                                         ^^^^
+
+tests/cases/expressions/main.hkl:36:47: error: `break` and `continue` are only allowed inside a loop
+    |
+ 36 |     add(function void() with (copy a) { self; break; }, 2);
+    |                                               ^^^^^
+
+tests/cases/expressions/main.hkl:42:25: error: a loop over the fields cannot be inside another one
+    |
+ 42 |         for f in self { for g in self { } (ref f.value).w(); take(f.value); take(f.name); take(move f.value); f.other; }
+    |                         ^^^^^^^^^^^^^^^^^
+
+tests/cases/expressions/main.hkl:42:67: error: a variable must be passed with a mode: this parameter is declared `move`
+    |
+ 42 |         for f in self { for g in self { } (ref f.value).w(); take(f.value); take(f.name); take(move f.value); f.other; }
+    |                                                                   ^^^^^^^
+
+90 errors

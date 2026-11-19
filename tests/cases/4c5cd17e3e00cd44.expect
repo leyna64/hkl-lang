@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/4c5cd17e3e00cd44.hkl:13:52: error: an index must be a whole number, found `bool`
+    |
+ 13 |  void f() { int[3] xs = [1, 2, 3]; int x = copy xs[true]; }
+    |                                                    ^^^^
+

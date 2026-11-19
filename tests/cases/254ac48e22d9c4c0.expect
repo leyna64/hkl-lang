@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/254ac48e22d9c4c0.hkl:13:54: error: `Shape` is an enum and has no fields: use `switch by` to look inside
+    |
+ 13 |  void f() { Shape s = Shape::Empty; float32 r = copy s.radius; }
+    |                                                      ^^^^^^^^
+

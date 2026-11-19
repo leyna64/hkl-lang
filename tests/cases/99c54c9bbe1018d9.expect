@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/99c54c9bbe1018d9.hkl:1:43: error: `From<Error>` can only be generated for an enum with exactly one variant that carries just a `Error`; write `from` by hand
+   |
+ 1 | enum E { Error A, Error B } extend E with From<Error> auto;
+   |                                           ^^^^^^^^^^^
+

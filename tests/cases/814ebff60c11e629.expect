@@ -1,0 +1,6 @@
+check: 0
+tests/cases/814ebff60c11e629.hkl: ok, 1 declarations
+--- messages
+--- run: 1
+--- messages
+hkl: main returned the error PermissionDenied

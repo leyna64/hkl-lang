@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ebcf5e5baa49e122.hkl:1:91: error: this returns a reference to `g`, which is gone when the function returns
+   |
+ 1 | function<int()> f() { heap<function<int()>> g = heap function int() { return 1; }; return *g; }
+   |                                                                                           ^^
+

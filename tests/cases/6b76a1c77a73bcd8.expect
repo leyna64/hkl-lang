@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6b76a1c77a73bcd8.hkl:13:51: error: a `Vec2` cannot be deep-copied: it does not implement `Deepcopy`
+    |
+ 13 |  void f() { Vec2 v = new Vec2(1.0, 2.0); Vec2 w = deep v; }
+    |                                                   ^^^^^^
+

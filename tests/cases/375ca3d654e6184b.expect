@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/375ca3d654e6184b.hkl:14:44: error: a task that is put into `g` may run on after this function, so it cannot take a reference to `local`: pass a value with `move`, `copy` or `deep`
+    |
+ 14 | void outside(ref group g) { int local = 3; invoke twice(ref local) in g; }
+    |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

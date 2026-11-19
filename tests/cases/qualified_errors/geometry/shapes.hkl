@@ -1,0 +1,4 @@
+public type Rect { int w; }
+public type Circle { int r; }
+public int area(copy int x) { return x; }
+public int perimeter(copy int x) { return x; }

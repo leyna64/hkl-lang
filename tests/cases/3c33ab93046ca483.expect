@@ -1,0 +1,17 @@
+check: 0
+tests/cases/3c33ab93046ca483.hkl: ok, 6 declarations
+--- messages
+--- run: 0
+6
+5
+42
+5
+1
+100
+24
+12
+9
+4
+8
+12
+--- messages

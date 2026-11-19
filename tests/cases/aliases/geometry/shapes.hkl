@@ -1,0 +1,4 @@
+import geometry::deep::more;
+public type Rect { public int w; }
+public Rect make(copy int w) { return new Rect(copy w); }
+public int area(ref Rect r) { return r.w + more::area(); }

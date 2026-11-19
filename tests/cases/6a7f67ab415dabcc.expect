@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6a7f67ab415dabcc.hkl:8:31: error: `max` needs `T` to implement `Ranked`, but `U` does not: add the bound `U: Ranked`
+   |
+ 8 |  U pick<U>(copy U a) { return max(copy a, copy a); }
+   |                               ^^^^^^^^^^^^^^^^^^^
+

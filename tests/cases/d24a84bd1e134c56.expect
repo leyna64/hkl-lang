@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d24a84bd1e134c56.hkl:3:54: error: expected `RoutineFn<function<int(int)>>`, found `function<int(int)>`
+   |
+ 3 | int main() { routine function<int(copy int)> wrong = plain_one; return 0; }
+   |                                                      ^^^^^^^^^
+

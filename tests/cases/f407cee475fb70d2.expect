@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f407cee475fb70d2.hkl:1:40: error: this returns a reference to what a closure captures, which is gone when the function returns
+   |
+ 1 | function<int()> f(copy int n) { return function int() with (copy n) { return n; }; }
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

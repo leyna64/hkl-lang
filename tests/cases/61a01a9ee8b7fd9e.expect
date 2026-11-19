@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/61a01a9ee8b7fd9e.hkl:13:70: error: `Shape::Circle` is already handled above
+    |
+ 13 |  float32 f(ref Shape s) { return switch by s { Shape::Circle r => r, Shape::Circle q => q, default => 0.0, }; }
+    |                                                                      ^^^^^^^^^^^^^^^
+

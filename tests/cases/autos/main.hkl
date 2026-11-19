@@ -1,0 +1,41 @@
+import std::string;
+interface Weight {
+    int weight(ref self);
+    str kind(ref self);
+    int twice(ref self) { return (ref self).weight() * 2; }
+    auto int weight(ref self) {
+        mut int total = 0;
+        for field in self {
+            total += (ref field.value).weight() + (ref field.name).len();
+            if total > 100 { str label = field.name; total = (ref label).len(); }
+        }
+        return total + (ref type_name).len();
+    }
+    auto str kind(ref self) {
+        for part in self { str other = part.other; }
+        return variant_name;
+    }
+}
+interface Half {
+    int one(ref self);
+    int two(ref self);
+    auto int one(ref self) { return 1; }
+}
+interface Plain { int p(ref self); }
+extend int with Weight { int weight(ref self) { return 1; } str kind(ref self) { return "int"; } }
+extend String with Weight { int weight(ref self) { return (ref self).len(); } str kind(ref self) { return "text"; } }
+type Player { String name; int hp; int level; }
+type Empty { }
+enum Shape { int Circle, (int, String) Rect, None }
+enum Wrapped<T> { T Just, Nil }
+extend Player with Weight auto;
+extend Empty with Weight auto;
+extend Shape with Weight auto;
+extend Wrapped<int> with Weight auto;
+extend Player with Show auto;
+extend Shape with Show auto;
+extend Player with Half auto;
+extend int with Half auto;
+extend Player with Plain auto;
+extend Player with Deepcopy auto;
+int main() { return 0; }

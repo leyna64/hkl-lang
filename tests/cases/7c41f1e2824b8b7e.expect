@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/7c41f1e2824b8b7e.hkl:15:93: error: `q` cannot be changed here: `x` still refers to it
+    |
+ 15 |         } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); ref Res x = ref q.a; q.a = new Res(5); look(ref x); }
+    |                                                                                             ^^^
+

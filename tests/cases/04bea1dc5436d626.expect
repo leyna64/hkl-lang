@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/04bea1dc5436d626.hkl:1:121: error: not every case is handled: missing `error`; add it or a `default` arm
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f() { return switch by risky(1) { ok v => v, }; }
+   |                                                                                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

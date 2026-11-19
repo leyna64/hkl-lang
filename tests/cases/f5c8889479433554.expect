@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f5c8889479433554.hkl:12:121: error: `h` would keep a reference to `a`, but `a` does not live as long
+    |
+ 12 |  type Holder { ref Res inside; } void f() { Res o = new Res(0); mut Holder h = new Holder(ref o); { Res a = new Res(1); h = new Holder(ref a); } look(ref h.inside); }
+    |                                                                                                                         ^^^^^^^^^^^^^^^^^^^^^
+

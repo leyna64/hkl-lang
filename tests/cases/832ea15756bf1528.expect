@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/832ea15756bf1528.hkl:1:55: error: a `}` in a `format` text is written `}}`
+   |
+ 1 | import std::string; int main() { String s = format "a } b"; return 0; }
+   |                                                       ^
+

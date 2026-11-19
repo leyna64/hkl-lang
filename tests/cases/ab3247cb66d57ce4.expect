@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ab3247cb66d57ce4.hkl:1:11: error: `f` must end with `return`: it has to hand back a `int`
+   |
+ 1 | int f() { }
+   |           ^
+

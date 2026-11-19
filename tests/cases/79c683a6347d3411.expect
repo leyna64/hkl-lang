@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/79c683a6347d3411.hkl:8:22: error: `max` needs `T` to implement `Ranked`, but `bool` does not
+   |
+ 8 |  void f() { bool m = max(true, false); }
+   |                      ^^^^^^^^^^^^^^^^
+

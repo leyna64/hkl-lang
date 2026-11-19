@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9e59fc2a4770cbf0.hkl:1:206: error: cannot change `row`: it is not declared `mut`
+   |
+ 1 | type Row { int[3] cells; } extend Row { ref int at(ref self, copy int index) { return self.cells[index]; } int len(ref self) { return 3; } } type Plain { int n; }  void f() { Row row = new Row([1, 2, 3]); row[0] = 5; }
+   |                                                                                                                                                                                                              ^^^^^^
+

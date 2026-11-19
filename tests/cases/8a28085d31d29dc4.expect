@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/8a28085d31d29dc4.hkl:1:113: error: reading or writing through a `ptr` needs an `unsafe` block
+   |
+ 1 | extern "C" { ptr<uint8> malloc(copy uint64 size); }  void f() { ptr<uint8> p = unsafe { malloc(8); }; uint8 b = *p; }
+   |                                                                                                                 ^^
+

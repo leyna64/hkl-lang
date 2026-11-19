@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/325400e27aa217ad.hkl:1:33: error: a `String` owns a resource, so it cannot be copied into every place of the array
+   |
+ 1 | int main() { String[2] names = [new String("a"); 2]; return 0; }
+   |                                 ^^^^^^^^^^^^^^^
+

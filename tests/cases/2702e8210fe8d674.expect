@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2702e8210fe8d674.hkl:1:71: error: a loop over the fields cannot be inside another one
+   |
+ 1 | interface I { int f(ref self); auto int f(ref self) { for a in self { for b in self { } } return 0; } } int main() { return 0; }
+   |                                                                       ^^^^^^^^^^^^^^^^^
+

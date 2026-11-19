@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1845a294d251c07c.hkl:1:26: error: the size of the stack is a whole number that is known when the program is compiled: a number or a constant
+   |
+ 1 | int n = 3; routine<none><n> void f() { } int main() { return 0; }
+   |                          ^
+

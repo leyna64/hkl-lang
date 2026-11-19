@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/0b1f96659ff88a67.hkl:3:81: error: `invoke` starts a routine that is named right there, as in `invoke work(1)`
+   |
+ 3 | int main() { group g; function<int(copy int)> plain = plain_one; int a = invoke plain(1) in g; return 0; }
+   |                                                                                 ^^^^^^^^
+

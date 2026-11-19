@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3ca132d232669784.hkl:1:47: error: this returns a reference to `n`, which is gone when the function returns
+   |
+ 1 | heap<function<int()>> f() { int n = 3; return heap function int() with (ref n) { return n; }; }
+   |                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

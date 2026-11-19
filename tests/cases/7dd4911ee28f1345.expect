@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/7dd4911ee28f1345.hkl:1:9: error: cannot read the file `no/such/file.txt` to put its content here
+   |
+ 1 | str a = embed "no/such/file.txt"; int main() { return 0; }
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+

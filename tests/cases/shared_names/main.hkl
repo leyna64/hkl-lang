@@ -1,0 +1,4 @@
+import a; import b; import std::io;
+type Local { int x; }
+int make() { return 1; }
+int main() { Thing t = a::make(); b::Thing u = b::make(); Local l = new Local(make()); a::Thing::Kind k = a::Thing::Kind(1); println("x"); return 0; }

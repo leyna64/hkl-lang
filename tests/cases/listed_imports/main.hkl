@@ -1,0 +1,2 @@
+import a::{f, Thing, private_one, missing}; import a::{g};
+int main() { Thing t; Other o; a::Other p; return f() + g() + h() + a::h(); }

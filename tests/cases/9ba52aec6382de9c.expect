@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9ba52aec6382de9c.hkl:1:159: error: a `int` is not an enum, so it has no variants to match
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(ref Maybe<int> m) { return switch by m { Maybe::Just Shape::Empty => 1, default => 0, }; }
+   |                                                                                                                                                               ^^^^^^^^^^^^
+

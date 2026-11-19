@@ -1,0 +1,128 @@
+check: 1
+--- messages
+tests/cases/declarations/main.hkl:1:17: error: `A` already has a field named `x`
+   |
+ 1 | type A { int x; int x; }
+   |                 ^^^^^^
+
+tests/cases/declarations/main.hkl:2:1: error: the type name `A` is already used
+   |
+ 2 | type A { int y; }
+   | ^^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:3:15: error: `E` already has a variant named `One`
+   |
+ 3 | enum E { One, One, int Two }
+   |               ^^^
+
+tests/cases/declarations/main.hkl:5:1: error: the name `f` is already used
+   |
+ 5 | int f() { return 2; }
+   | ^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:7:1: error: the name `g` is already used
+   |
+ 7 | const int g = 2;
+   | ^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:8:32: error: `I` already has a method named `m`
+   |
+ 8 | interface I { int m(ref self); int m(ref self); auto int nope(ref self) { return 1; } int n(ref self) { return 2; } }
+   |                                ^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:8:54: error: `I` has no method `nope` that this could be the `auto` version of
+   |
+ 8 | interface I { int m(ref self); int m(ref self); auto int nope(ref self) { return 1; } int n(ref self) { return 2; } }
+   |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:9:11: error: the generic parameter `T` is already declared
+   |
+ 9 | type G<T, T, a, a> { T x; }
+   |           ^
+
+tests/cases/declarations/main.hkl:9:17: error: the generic parameter `a` is already declared
+   |
+ 9 | type G<T, T, a, a> { T x; }
+   |                 ^
+
+tests/cases/declarations/main.hkl:10:42: error: `A` already has a function named `f`
+    |
+ 10 | extend A { int f(ref self) { return 1; } int f(ref self) { return 2; } }
+    |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:11:8: error: only a named type can be extended
+    |
+ 11 | extend (int, int) { }
+    |        ^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:12:11: error: a generic parameter cannot be extended; extend a concrete type
+    |
+ 12 | extend<T> T { int k(ref self) { return 1; } }
+    |           ^
+
+tests/cases/declarations/main.hkl:13:8: error: this does not implement all of `I`: missing `m`, `m`
+    |
+ 13 | extend A with I { int other(ref self) { return 1; } }
+    |        ^
+
+tests/cases/declarations/main.hkl:13:19: error: the interface `I` has no method `other`
+    |
+ 13 | extend A with I { int other(ref self) { return 1; } }
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:14:8: error: this does not implement all of `Drop`: missing `drop`
+    |
+ 14 | extend A with Drop { }
+    |        ^
+
+tests/cases/declarations/main.hkl:15:48: error: the interface `Drop` has no method `more`
+    |
+ 15 | extend A with Drop { void drop(borrow self) {} void more(borrow self) {} }
+    |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:16:15: error: `A` is not an interface
+    |
+ 16 | extend A with A { }
+    |               ^
+
+tests/cases/declarations/main.hkl:17:15: error: cannot find the type `Missing`
+    |
+ 17 | extend A with Missing { }
+    |               ^^^^^^^
+
+tests/cases/declarations/main.hkl:18:7: error: `self` is only available in functions inside `extend` or `interface`
+    |
+ 18 | int h(ref self) { return 1; }
+    |       ^^^^^^^^
+
+tests/cases/declarations/main.hkl:19:30: error: `self` must be the first parameter
+    |
+ 19 | extend A { int k(copy int a, ref self, copy int a) { return 1; } }
+    |                              ^^^^^^^^
+
+tests/cases/declarations/main.hkl:19:40: error: the parameter `a` is declared twice
+    |
+ 19 | extend A { int k(copy int a, ref self, copy int a) { return 1; } }
+    |                                        ^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:20:8: error: the lifetime `a` is not declared: add it to the generic parameters, like `<a>`
+    |
+ 20 | ref<a> int l(ref<b> int x) { return x; }
+    |        ^^^
+
+tests/cases/declarations/main.hkl:20:14: error: the lifetime `b` is not declared: add it to the generic parameters, like `<b>`
+    |
+ 20 | ref<a> int l(ref<b> int x) { return x; }
+    |              ^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:21:35: error: the lifetime `c` is not declared: add it to the generic parameters, like `<c>`
+    |
+ 21 | ref<a> int ll<a, b>(ref<b> int x, borrow<c> int y) { return x; }
+    |                                   ^^^^^^^^^^^^^^^
+
+tests/cases/declarations/main.hkl:22:62: error: a variable must be passed with a mode: write `copy`, `deep`, `ref`, `borrow` or `move` in front of it
+    |
+ 22 | extend E with From<int> { E from(move int n) { return E::Two(n); } }
+    |                                                              ^
+
+25 errors

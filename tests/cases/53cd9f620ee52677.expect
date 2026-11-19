@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/53cd9f620ee52677.hkl:1:154: error: `some` is already handled above
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f() { return switch by half(1) { some v => v, some w => w, none => 0, }; }
+   |                                                                                                                                                          ^^^^^^
+

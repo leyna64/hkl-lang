@@ -1,0 +1,48 @@
+check: 1
+--- messages
+tests/cases/everything_renamed/main.hkl:2:94: error: `Shape__m0` takes 1 generic argument, but 0 were given
+   |
+ 2 | interface Shape<T: Shape<T>> { T make(ref self); auto T make(ref self) { for field in self { Shape s; } return self; } }
+   |                                                                                              ^^^^^
+
+tests/cases/everything_renamed/main.hkl:2:94: error: `Shape__m0` is an interface: a value of it is written `heap<Shape__m0>`, `ref Shape__m0` or `borrow Shape__m0`; or use a generic parameter, like `<T: Shape__m0>`
+   |
+ 2 | interface Shape<T: Shape<T>> { T make(ref self); auto T make(ref self) { for field in self { Shape s; } return self; } }
+   |                                                                                              ^^^^^
+
+tests/cases/everything_renamed/main.hkl:3:13: error: `Shape__m0` is an interface: a value of it is written `heap<Shape__m0>`, `ref Shape__m0` or `borrow Shape__m0`; or use a generic parameter, like `<T: Shape__m0>`
+   |
+ 3 | enum Kind { Shape<Kind> One, (Kind, heap<Kind>?) Two }
+   |             ^^^^^^^^^^^
+
+tests/cases/everything_renamed/main.hkl:5:202: error: cannot find `y`
+   |
+ 5 | extend<T: Shape<T>> Kind with Shape<T> { T make(ref self) { Kind k = Kind::One(make::<Kind>(1)); dynamic<Kind, Kind::One> d; return switch by k { Kind::One Kind::Two (x, some y) => x, a::Kind::Leaf => y, default => function Kind(copy Kind k) with (ref k) { return format "{Kind::make(k)}"; }, }; } }
+   |                                                                                                                                                                                                          ^
+
+tests/cases/everything_renamed/main.hkl:5:230: error: `k` is already a parameter or a captured variable of this closure
+   |
+ 5 | extend<T: Shape<T>> Kind with Shape<T> { T make(ref self) { Kind k = Kind::One(make::<Kind>(1)); dynamic<Kind, Kind::One> d; return switch by k { Kind::One Kind::Two (x, some y) => x, a::Kind::Leaf => y, default => function Kind(copy Kind k) with (ref k) { return format "{Kind::make(k)}"; }, }; } }
+   |                                                                                                                                                                                                                                      ^^^^^^^^^^^
+
+tests/cases/everything_renamed/main.hkl:5:265: error: `format` makes a `String`: add `import std::string;`
+   |
+ 5 | extend<T: Shape<T>> Kind with Shape<T> { T make(ref self) { Kind k = Kind::One(make::<Kind>(1)); dynamic<Kind, Kind::One> d; return switch by k { Kind::One Kind::Two (x, some y) => x, a::Kind::Leaf => y, default => function Kind(copy Kind k) with (ref k) { return format "{Kind::make(k)}"; }, }; } }
+   |                                                                                                                                                                                                                                                                         ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/everything_renamed/main.hkl:5:285: error: a variable must be passed with a mode: this parameter is declared `ref`
+   |
+ 5 | extend<T: Shape<T>> Kind with Shape<T> { T make(ref self) { Kind k = Kind::One(make::<Kind>(1)); dynamic<Kind, Kind::One> d; return switch by k { Kind::One Kind::Two (x, some y) => x, a::Kind::Leaf => y, default => function Kind(copy Kind k) with (ref k) { return format "{Kind::make(k)}"; }, }; } }
+   |                                                                                                                                                                                                                                                                                             ^
+
+tests/cases/everything_renamed/main.hkl:6:62: error: a variable must be passed with a mode: write `copy`, `deep`, `ref`, `borrow` or `move` in front of it
+   |
+ 6 | Kind make<T: Shape<T>>(copy int x) { Kind[2] ks = [Kind::Two(x, none); 2]; return Kind { x = a::make(1) as Kind; }; }
+   |                                                              ^
+
+tests/cases/everything_renamed/main.hkl:6:83: error: only a `type` can be built field by field
+   |
+ 6 | Kind make<T: Shape<T>>(copy int x) { Kind[2] ks = [Kind::Two(x, none); 2]; return Kind { x = a::make(1) as Kind; }; }
+   |                                                                                   ^^^^
+
+9 errors

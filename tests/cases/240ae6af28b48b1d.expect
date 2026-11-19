@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/240ae6af28b48b1d.hkl:1:44: error: `deepcopy` does not match the interface `Deepcopy`: it must be declared `B deepcopy(ref self)`
+   |
+ 1 | type B { int n; } extend B with Deepcopy { B deepcopy(borrow self) { return B { n = 0; }; } }
+   |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

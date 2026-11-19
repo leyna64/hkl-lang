@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/73fdbf5b6e5b5796.hkl:1:10: error: `A` contains itself, so it would be endlessly large: put this part behind `heap<...>`
+   |
+ 1 | type A { B b; } type B { A? a; }
+   |          ^^^^
+
+tests/cases/73fdbf5b6e5b5796.hkl:1:26: error: `B` contains itself, so it would be endlessly large: put this part behind `heap<...>`
+   |
+ 1 | type A { B b; } type B { A? a; }
+   |                          ^^^^^
+
+2 errors

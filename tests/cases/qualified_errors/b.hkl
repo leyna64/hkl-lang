@@ -1,0 +1,2 @@
+int hidden() { return 1; }
+public int shown() { return 2; }

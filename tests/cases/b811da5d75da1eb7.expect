@@ -1,0 +1,27 @@
+check: 0
+tests/cases/b811da5d75da1eb7.hkl: ok, 5 declarations
+--- messages
+--- run: 0
+1
+0
+100
+49
+9801
+1
+0
+-1
+100
+800
+37
+2
+0
+ada=37
+bob=41
+3
+5
+-1
+3
+-2
+-3
+1000
+--- messages

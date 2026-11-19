@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/2b3f5506139ab9a2.hkl:1:43: error: `keep` copies its `T`, but a `String` owns a resource and cannot be copied
+   |
+ 1 | void keep<T>(copy T value) { } void f() { keep(new String("a")); }
+   |                                           ^^^^^^^^^^^^^^^^^^^^^
+

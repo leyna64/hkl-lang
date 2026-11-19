@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5f19f7f59a1deb65.hkl:1:56: error: expected `}`, found `2`
+   |
+ 1 | import std::string; int main() { String s = format "{1 2}"; return 0; }
+   |                                                        ^
+

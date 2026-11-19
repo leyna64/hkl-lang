@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/c663876f753d3809.hkl:1:25: error: `😀` does not fit a `uint16`
+   |
+ 1 | int main() { uint16 b = '😀'; return 0; }
+   |                         ^^^
+

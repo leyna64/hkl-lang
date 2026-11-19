@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f07ca43f415b99da.hkl:1:84: error: a `for` loop needs a range, an array, a list, or something with a `next` method, found `Map<int, int>`
+   |
+ 1 | import std::map; int main() { Map<int, int> m = new Map<int, int>(); for (int v in ref m) { } return 0; }
+   |                                                                                    ^^^^^
+

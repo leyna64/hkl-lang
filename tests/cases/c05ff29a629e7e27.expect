@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/c05ff29a629e7e27.hkl:1:7: error: a constant is a number, a `bool`, a `char` or a `str`
+   |
+ 1 | const String a = 1; int main() { return 0; }
+   |       ^^^^^^
+

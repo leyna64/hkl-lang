@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f83113ce608ff294.hkl:1:145: error: `some` matches a `T?` or `T!`, but the value is a `int`
+   |
+ 1 | int? half(copy int n) { return none; } int! risky(copy int n) { return n; } void! quiet() { return; }  int f(copy int n) { return switch by n { some v => v, default => 0, }; }
+   |                                                                                                                                                 ^^^^^^
+

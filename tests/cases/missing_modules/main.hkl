@@ -1,0 +1,2 @@
+import nowhere; import std::nothing; import std; import a::b::c; import helper;
+int main() { return 0; }

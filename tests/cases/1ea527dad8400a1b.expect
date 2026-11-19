@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1ea527dad8400a1b.hkl:17:17: error: this routine can fail, so its result must be taken: assign the `invoke` to a place, or `wait` for it
+    |
+ 17 | group g; invoke risky(1) in g;
+    |                 ^^^^^^^^
+

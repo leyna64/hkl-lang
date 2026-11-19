@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b5e3f25964c4b053.hkl:1:35: error: `T` has no `+` here: add the bound `T: Add`
+   |
+ 1 | T f<T>(ref T a, ref T b) { return a + b; }
+   |                                   ^^^^^
+

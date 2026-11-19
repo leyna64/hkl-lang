@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/4a0e21cb41e108fd.hkl:1:54: error: cannot find `missing`
+   |
+ 1 | import std::string; int main() { String s = format "{missing}"; return 0; }
+   |                                                      ^^^^^^^
+

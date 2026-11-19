@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/7ee59a32b26ee05e.hkl:8:9: error: `Ranked` requires `Alike`: add `extend Vec2 with Alike`
+   |
+ 8 |  extend Vec2 with Ranked { bool less(ref self, ref Vec2 other) { return self.x < other.x; } }
+   |         ^^^^
+

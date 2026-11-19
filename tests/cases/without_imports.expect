@@ -1,0 +1,48 @@
+check: 1
+--- messages
+tests/cases/without_imports/main.hkl:1:14: error: cannot find the type `List`: add `import std::list;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |              ^^^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:33: error: cannot find the type `List`: add `import std::list;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                 ^^^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:46: error: cannot find the type `String`: add `import std::string;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                              ^^^^^^
+
+tests/cases/without_imports/main.hkl:1:57: error: `format` makes a `String`: add `import std::string;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                                         ^^^^^^^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:72: error: cannot find the type `Map`: add `import std::map;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                                                        ^^^^^^^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:89: error: cannot find `println`: add `import std::io;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                                                                         ^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:103: error: cannot find `print_int`: add `import std::io;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                                                                                       ^^^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:117: error: cannot find `read_line`: add `import std::io;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                                                                                                     ^^^^^^^^^
+
+tests/cases/without_imports/main.hkl:1:130: error: cannot find `eprintln`: add `import std::io;`
+   |
+ 1 | int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }
+   |                                                                                                                                  ^^^^^^^^
+
+9 errors

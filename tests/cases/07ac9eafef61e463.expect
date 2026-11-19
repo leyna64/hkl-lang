@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/07ac9eafef61e463.hkl:13:50: error: `as` cannot convert a `Vec2` to a `int`
+    |
+ 13 |  void f() { Vec2 v = new Vec2(1.0, 2.0); int i = v as int; }
+    |                                                  ^^^^^^^^
+

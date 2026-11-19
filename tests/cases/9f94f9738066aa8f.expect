@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9f94f9738066aa8f.hkl:12:100: error: `each` is only a view of a value that something else owns, so it cannot be moved: use `deep` or `ref`
+    |
+ 12 |  type Pair { Res first; Res second; } void f(ref List<Res> all) { for (Res each in ref all) { take(move each); } }
+    |                                                                                                    ^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/783be5e629785309.hkl:12:129: error: `names` would keep a reference to a temporary value, which is gone at the end of the statement
+    |
+ 12 |  Res make() { return new Res(1); } String text() { return new String("a"); } void f() { mut List<str> names = new List<str>(); (borrow names).push(text().as_str()); }
+    |                                                                                                                                 ^^^^^^^^^^^^
+

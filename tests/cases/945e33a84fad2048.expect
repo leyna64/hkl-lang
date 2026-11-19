@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/945e33a84fad2048.hkl:13:34: error: expected `float32`, found `void`
+    |
+ 13 |  float32 f(ref Shape s) { return switch by s { Shape::Rect size => size, default => 0.0, }; }
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

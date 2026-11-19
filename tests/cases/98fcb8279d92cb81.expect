@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/98fcb8279d92cb81.hkl:1:135: error: not every case is handled: missing `Maybe::Just`; add it or a `default` arm; some arms only take part of a case
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(ref Maybe<Shape> m) { return switch by m { Maybe::Just Shape::Circle r => r, Maybe::Nothing => 0, }; }
+   |                                                                                                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

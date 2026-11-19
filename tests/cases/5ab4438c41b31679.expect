@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5ab4438c41b31679.hkl:12:70: error: `a` cannot be changed here: `r` still refers to it
+    |
+ 12 |  void f(copy bool flag) { mut Res a = new Res(1); ref Res r = ref a; a = new Res(2); look(ref r); }
+    |                                                                      ^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/267296df1757ab69.hkl:12:109: error: `a` may have been moved away before this point
+    |
+ 12 |  void f(copy bool flag) { Res a = new Res(1); for (int i in 0..3) { if flag { take(move a); break; } } look(ref a); }
+    |                                                                                                             ^^^^^
+

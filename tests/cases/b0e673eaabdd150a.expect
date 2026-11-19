@@ -1,0 +1,15 @@
+check: 0
+tests/cases/b0e673eaabdd150a.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+a = 3, a + 1 = 4, small = -7, big = 18446744073709551615
+ratio = 2.5, third = 0.5, flag true, char x, text lit
+name: hkl, len 3, first 4, point (1, 2)
+braces {} and {3}
+
+33
+kept 3
+hkl
+6
+-9223372036854775808 0
+--- messages

@@ -1,0 +1,2 @@
+import also::missing;
+public int f() { return 1; }

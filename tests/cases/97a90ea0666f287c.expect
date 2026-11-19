@@ -1,0 +1,18 @@
+check: 0
+tests/cases/97a90ea0666f287c.hkl: ok, 5 declarations
+--- messages
+tests/cases/97a90ea0666f287c.hkl:5:5: warning: `counter` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks
+   |
+ 5 |     counter += 1;
+   |     ^^^^^^^
+
+tests/cases/97a90ea0666f287c.hkl:6:13: warning: `name` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks
+   |
+ 6 |     (borrow name).push_str("!");
+   |             ^^^^
+
+--- run: 0
+12
+100
+start
+--- messages

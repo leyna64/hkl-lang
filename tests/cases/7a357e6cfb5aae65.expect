@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/7a357e6cfb5aae65.hkl:12:99: error: `a` cannot be changed here: `h` still refers to it
+    |
+ 12 |  type Holder { ref Res inside; } void f() { mut Res a = new Res(1); Holder h = new Holder(ref a); a.id = 2; look(ref h.inside); }
+    |                                                                                                   ^^^^
+

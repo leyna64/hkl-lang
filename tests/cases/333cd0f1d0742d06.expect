@@ -1,0 +1,7 @@
+check: 0
+tests/cases/333cd0f1d0742d06.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+start
+--- messages
+hkl: range out of bounds

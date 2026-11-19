@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6325c529f2f14ad0.hkl:1:15: error: this divides by zero
+   |
+ 1 | const int a = 1 / 0; int main() { return 0; }
+   |               ^^^^^
+

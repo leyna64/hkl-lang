@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/de9ed6b66acd3300.hkl:1:38: error: `T` has no order here: add the bound `T: Ordered` to use `<`
+   |
+ 1 | bool f<T>(ref T a, ref T b) { return a < b; } int main() { return 0; }
+   |                                      ^^^^^
+

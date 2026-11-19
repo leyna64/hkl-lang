@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ec24897c379e47a4.hkl:2:67: error: two tasks would show their live value in `p`: each task needs a `live` of its own
+   |
+ 2 | int main() { group g; live<float> p; invoke<p> one() in g; invoke<p> one() in g; return 0; }
+   |                                                                   ^
+

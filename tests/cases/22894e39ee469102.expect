@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/22894e39ee469102.hkl:12:83: error: `a` may have been moved away before this point
+    |
+ 12 |  bool gone(move Res r) { return true; } void f() { Res a = new Res(1); while gone(move a) { } }
+    |                                                                                   ^^^^^^
+

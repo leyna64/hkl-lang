@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/467551c0338f1f49.hkl:2:66: error: this routine has 1 live value, but 2 were named
+   |
+ 2 | int main() { group g; live<float> p; live<float> q; invoke<p, q> one() in g; return 0; }
+   |                                                                  ^^^^^
+

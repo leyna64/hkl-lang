@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d0c41129338b193b.hkl:1:25: error: the length of an array is a whole number or a constant, and `n` is not a constant
+   |
+ 1 | int main() { int n = 3; int[n] xs; return 0; }
+   |                         ^^^^^^
+

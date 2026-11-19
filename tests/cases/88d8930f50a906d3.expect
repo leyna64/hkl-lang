@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/88d8930f50a906d3.hkl:1:61: error: expected `ref String`, found `str`: make an owned string with `new String(...)`
+   |
+ 1 | import std::string; void f(ref String s) { } int main() { f("x"); return 0; }
+   |                                                             ^^^
+

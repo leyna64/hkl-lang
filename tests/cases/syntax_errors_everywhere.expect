@@ -1,0 +1,33 @@
+check: 1
+--- messages
+tests/cases/syntax_errors_everywhere/main.hkl:2:27: error: expected an expression, found `}`
+   |
+ 2 | int main() { return a::f( }
+   |                           ^
+
+tests/cases/syntax_errors_everywhere/main.hkl:3:15: error: expected an expression, found `;`
+   |
+ 3 | int g() { x = ; }
+   |               ^
+
+a.hkl:1:26: error: expected `;`, found `}`
+   |
+ 1 | public int f() { return 1 }
+   |                          ^
+
+a.hkl:2:15: error: every parameter needs a passing mode: `copy`, `deep`, `ref`, `borrow` or `move`
+   |
+ 2 | public int h( { }
+   |               ^
+
+b.hkl:2:13: error: expected a type name, found `{`
+   |
+ 2 | public type { }
+   |             ^
+
+c.hkl:1:9: error: this string is never closed
+   |
+ 1 | int x = "never closed
+   |         ^
+
+6 errors

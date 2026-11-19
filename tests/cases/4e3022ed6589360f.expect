@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/4e3022ed6589360f.hkl:1:45: error: a `List<int>` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+   |
+ 1 | void f(ref List<int> xs) { List<int> mine = move xs; }
+   |                                             ^^^^^^^
+

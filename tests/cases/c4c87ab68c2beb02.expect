@@ -1,0 +1,11 @@
+check: 0
+tests/cases/c4c87ab68c2beb02.hkl: ok, 7 declarations
+--- messages
+--- run: 0
+3 2 1 
+quick
+brown
+2 kept, first the
+ac
+0 20 40 
+--- messages

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/462baa830be80ae0.hkl:13:38: error: `<<` needs whole numbers, found `float`
+    |
+ 13 |  void f() { float f = 1.5; float g = f << 2; }
+    |                                      ^^^^^^
+

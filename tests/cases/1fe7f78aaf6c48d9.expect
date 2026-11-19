@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1fe7f78aaf6c48d9.hkl:1:130: error: a `for` loop needs a range, an array, a list, or something with a `next` method, found `Odd`
+   |
+ 1 | type Odd { int x; } extend Odd { public int next(borrow self) { return 1; } } int main() { mut Odd o = new Odd(1); for (int n in borrow o) { } return 0; }
+   |                                                                                                                                  ^^^^^^^^
+

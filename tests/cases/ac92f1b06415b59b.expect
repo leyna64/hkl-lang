@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ac92f1b06415b59b.hkl:1:217: error: a loop takes the values out of this one by one, which changes it: write `borrow` instead of `ref`
+   |
+ 1 | type Countdown { int left; } extend Countdown { public int? next(borrow self) { if self.left == 0 { return none; } self.left -= 1; return self.left + 1; } } int main() { Countdown c = new Countdown(3); for (int n in ref c) { } return 0; }
+   |                                                                                                                                                                                                                         ^^^^^
+

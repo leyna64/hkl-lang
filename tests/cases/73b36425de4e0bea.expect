@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/73b36425de4e0bea.hkl:1:38: error: expected `uint8`, found `char`
+   |
+ 1 | int main() { char c = 'a'; uint8 b = copy c; return 0; }
+   |                                      ^^^^^^
+

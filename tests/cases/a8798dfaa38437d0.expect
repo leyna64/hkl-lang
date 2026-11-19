@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/a8798dfaa38437d0.hkl:1:73: error: the constructor of `Map` needs `K` to implement `Hash`, but `Point` does not
+   |
+ 1 | import std::map; type Point { int x; } int main() { Map<Point, int> m = new Map<Point, int>(); return 0; }
+   |                                                                         ^^^^^^^^^^^^^^^^^^^^^
+

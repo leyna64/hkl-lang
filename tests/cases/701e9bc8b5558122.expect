@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/701e9bc8b5558122.hkl:13:34: error: not every case is handled: missing `Shape::Empty`, `Shape::Ellipse`; add them or a `default` arm
+    |
+ 13 |  float32 f(ref Shape s) { return switch by s { Shape::Circle r => r, Shape::Rect size => size.x, }; }
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

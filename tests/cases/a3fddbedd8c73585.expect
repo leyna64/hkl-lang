@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/a3fddbedd8c73585.hkl:1:37: error: `I` has no method `g` that this could be the `auto` version of
+   |
+ 1 | interface I { int f(ref self); auto int g(ref self) { return 0; } } int main() { return 0; }
+   |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

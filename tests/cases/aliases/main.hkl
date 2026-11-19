@@ -1,0 +1,2 @@
+import geometry::shapes as geo; import geometry::deep::more as m; import std::list as lists;
+int main() { geo::Rect r = geo::make(2); m::Rect q = m::make(); lists::List<int> xs = new lists::List<int>(); return geo::area(ref r) + m::area(); }

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/861c8a09d1df46a7.hkl:1:161: error: this is a variant of `Other`, but the value is a `Shape`
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(ref Maybe<Shape> m) { return switch by m { Maybe::Just Other::Thing => 1, default => 0, }; }
+   |                                                                                                                                                                 ^^^^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/075176496fd6537a.hkl:1:85: error: `?` hands the error to the caller, so this function must return a `T!`, not `int`
+   |
+ 1 | enum MyError { Error Wrapped, Other } int! risky() { return 1; }  int f() { int x = risky()?; return x; }
+   |                                                                                     ^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5e2043ac52212ad1.hkl:13:46: error: `deposit` changes its receiver, so it must be passed with `borrow`, not `ref`
+    |
+ 13 |  void f() { mut Account a = new Account(1); (ref a).deposit(1); }
+    |                                              ^^^^^
+

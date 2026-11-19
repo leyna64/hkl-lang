@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/86be3a370304cc49.hkl:1:50: error: `?` needs a value that can fail (`T?` or `T!`), found `int`
+   |
+ 1 | int inner() { return 1; } int? outer() { int x = inner()?; return x; }
+   |                                                  ^^^^^^^^
+

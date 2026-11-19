@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/b46e5833cf7b33d9.hkl:13:33: error: `&&` needs `bool` on both sides, found `int`
+    |
+ 13 |  void f() { int i = 1; bool b = i && true; }
+    |                                 ^^^^^^^^^
+

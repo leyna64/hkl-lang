@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/35cecb8976401f64.hkl:13:45: error: `open` has no `self` parameter: call it as `Account::open(...)`
+    |
+ 13 |  void f() { mut Account a = new Account(1); (ref a).open(); }
+    |                                             ^^^^^^^^^^^^^^
+

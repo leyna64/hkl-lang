@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/22d0e7c0e186df3c.hkl:1:129: error: `s` cannot be moved: `g` still refers to it
+   |
+ 1 | int f() { mut String s = new String("a"); function<int()> g = function int() with (ref s) { return (ref s).len(); }; String t = move s; return g(); }
+   |                                                                                                                                 ^^^^^^
+

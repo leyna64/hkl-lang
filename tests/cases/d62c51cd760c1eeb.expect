@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d62c51cd760c1eeb.hkl:13:65: error: not every case is handled: missing `Shape::Empty`; add it or a `default` arm
+    |
+ 13 |  float32 f(ref dynamic<Shape::Circle, Shape::Empty> s) { return switch by s { Shape::Circle r => r, }; }
+    |                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

@@ -1,0 +1,9 @@
+check: 0
+tests/cases/4d742ce233beea8c.hkl: ok, 1 declarations
+--- messages
+--- build: 1
+tests/cases/4d742ce233beea8c.hkl:1:15: error: not supported by the code generator yet: the type `float16`
+   |
+ 1 | void main() { float16 small = 1.5; }
+   |               ^^^^^^^
+

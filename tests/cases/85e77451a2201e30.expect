@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/85e77451a2201e30.hkl:13:21: error: expected `int`, found `decimal number`: convert it with `as`
+    |
+ 13 |  void f() { int x = 1.5; }
+    |                     ^^^
+

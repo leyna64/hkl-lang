@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/1f05b53b2b68227b.hkl:1:54: error: `from` does not match the interface `From`: it must be declared `E from(move Error)`
+   |
+ 1 | enum E { Error Wrapped } extend E with From<Error> { E from(ref Error e) { return E::Wrapped(Error::NotFound); } }
+   |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

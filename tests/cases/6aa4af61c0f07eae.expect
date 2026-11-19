@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6aa4af61c0f07eae.hkl:1:18: error: expected `int`, found `none`
+   |
+ 1 | int f() { return none; }
+   |                  ^^^^
+

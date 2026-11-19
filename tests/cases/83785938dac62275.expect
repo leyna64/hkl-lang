@@ -1,0 +1,10 @@
+check: 0
+tests/cases/83785938dac62275.hkl: ok, 20 declarations
+--- messages
+--- run: 0
+Player { name: Ann hp: 10 at: Vec2 { x: 3 y: 4 } alive: true }
+Shape::Circle { 0: 3 } Shape::Rect { 0: 2 1: 5 } Shape::Empty { }
+Pair { first: 1 second: false } Nothing { }
+7 14 2 0
+Player name hp at alive 
+--- messages

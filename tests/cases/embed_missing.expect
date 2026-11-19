@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/embed_missing/main.hkl:1:9: error: cannot read the file `nowhere.txt` to put its content here
+   |
+ 1 | str a = embed "nowhere.txt";
+   |         ^^^^^^^^^^^^^^^^^^^
+

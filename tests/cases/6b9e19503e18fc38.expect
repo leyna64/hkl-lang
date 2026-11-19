@@ -1,0 +1,6 @@
+check: 0
+tests/cases/6b9e19503e18fc38.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+--- messages
+hkl: index out of range

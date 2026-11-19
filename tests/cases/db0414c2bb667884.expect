@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/db0414c2bb667884.hkl:1:37: error: a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here
+   |
+ 1 | int f() { return 1; } const int a = f(); int main() { return a; }
+   |                                     ^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/5259b394d9005873.hkl:13:32: error: `*` follows a pointer, but this is a `int`
+    |
+ 13 |  void f() { int x = 1; int y = *x; }
+    |                                ^^
+

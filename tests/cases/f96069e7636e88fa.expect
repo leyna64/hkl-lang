@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f96069e7636e88fa.hkl:1:17: error: `é` does not fit in a `uint8`
+   |
+ 1 | const uint8 b = 'é'; int main() { return 0; }
+   |                 ^^^
+

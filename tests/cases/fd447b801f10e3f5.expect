@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/fd447b801f10e3f5.hkl:9:97: error: this parameter is declared `borrow`, but the argument is passed with `ref`
+   |
+ 9 |         type Other { int x; } void g(borrow Shape s) { } void f() { Square q = new Square(1); g(ref q); }
+   |                                                                                                 ^^^^^
+

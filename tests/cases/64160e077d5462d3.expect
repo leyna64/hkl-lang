@@ -1,0 +1,3 @@
+check: 0
+tests/cases/64160e077d5462d3.hkl: ok, 11 declarations
+--- messages

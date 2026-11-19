@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/16c399bafeae93a2.hkl:13:64: error: expected `int`, found `bool`
+    |
+ 13 |  void f() { mut Account a = new Account(1); (borrow a).deposit(true); }
+    |                                                                ^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/43b9e18118fad5aa.hkl:1:40: error: `drop` does not match the interface `Drop`: it must be declared `void drop(borrow self)`
+   |
+ 1 | type B { int n; } extend B with Drop { void drop(ref self) { } }
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^
+

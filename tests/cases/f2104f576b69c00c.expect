@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/f2104f576b69c00c.hkl:13:49: error: `+` cannot combine a `int` and a `float`: convert one side with `as`
+    |
+ 13 |  void f() { int i = 1; float f = 2.0; float g = i + f; }
+    |                                                 ^^^^^
+

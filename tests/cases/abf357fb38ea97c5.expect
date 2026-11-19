@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/abf357fb38ea97c5.hkl:12:98: error: only a whole variable can be moved, not a part of `p`: use `deep`, `ref`, or move `p` itself
+    |
+ 12 |  type Pair { Res first; Res second; } void f() { Pair p = new Pair(new Res(1), new Res(2)); take(move p.first); }
+    |                                                                                                  ^^^^^^^^^^^^
+

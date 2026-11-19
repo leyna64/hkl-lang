@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/776e9858999c48f1.hkl:1:17: error: expected `int`, found `bool`
+   |
+ 1 | routine<int n = true> void f() { } int main() { return 0; }
+   |                 ^^^^
+

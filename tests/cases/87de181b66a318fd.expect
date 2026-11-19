@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/87de181b66a318fd.hkl:1:53: error: `format` makes a `String`: add `import std::string;`
+   |
+ 1 | import std::io; int main() { int a = 1; println(ref format "{a}"); return 0; }
+   |                                                     ^^^^^^^^^^^^
+

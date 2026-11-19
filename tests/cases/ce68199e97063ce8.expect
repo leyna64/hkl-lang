@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ce68199e97063ce8.hkl:15:93: error: `q` is used twice in one call, and one of the uses changes it
+    |
+ 15 |         } void f() { mut Pair q = new Pair(new Res(1), new Res(2), 0); swap_ids(borrow q.a, borrow q.a); }
+    |                                                                                             ^^^^^^^^^^
+

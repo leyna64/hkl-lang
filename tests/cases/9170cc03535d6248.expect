@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/9170cc03535d6248.hkl:1:180: error: a `E` has its own `drop`, which needs the whole value, so nothing can be taken out of it: switch over `ref` of it
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } extend E with Drop { void drop(borrow self) { } } void f(move E e) { switch by move e { E::Name n => { take(move n); } E::None => {} } }
+   |                                                                                                                                                                                    ^^^^^^
+
+tests/cases/9170cc03535d6248.hkl:1:209: error: a `String` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } extend E with Drop { void drop(borrow self) { } } void f(move E e) { switch by move e { E::Name n => { take(move n); } E::None => {} } }
+   |                                                                                                                                                                                                                 ^^^^^^
+
+2 errors

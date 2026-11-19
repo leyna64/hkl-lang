@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/6933b640647dffa1.hkl:13:33: error: a `int` cannot be compared with a `bool`
+    |
+ 13 |  void f() { int i = 1; bool b = i == true; }
+    |                                 ^^^^^^^^^
+

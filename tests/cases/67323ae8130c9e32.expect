@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/67323ae8130c9e32.hkl:1:55: error: there is nothing between `{` and `}`
+   |
+ 1 | import std::string; int main() { String s = format "a {} b"; return 0; }
+   |                                                       ^^
+

@@ -1,0 +1,7 @@
+check: 0
+tests/cases/a5d8ac408f724856.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+start
+--- messages
+hkl: division by zero

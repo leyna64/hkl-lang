@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/efb703a2837c31dc.hkl:13:19: error: expected `bool`, found `whole number`
+    |
+ 13 |  void f() { while 1 { } }
+    |                   ^
+

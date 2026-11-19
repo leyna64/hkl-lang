@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/70274229d681d8b0.hkl:14:29: error: a task that is put into `g` may run on after this function, so its result cannot go to `r`: store the handle, or let the routine send its result
+    |
+ 14 | void outside(ref group g) { int r = invoke checksum("x") in g; }
+    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/bbebc9f042a8604c.hkl:1:174: error: `-` needs a number, found `Vec2`
+   |
+ 1 | type Vec2 { int x; int y; } extend Vec2 with Add { Vec2 add(ref self, ref Vec2 other) { return new Vec2(self.x + other.x, self.y + other.y); } } Vec2 f(ref Vec2 a) { return -a; }
+   |                                                                                                                                                                              ^^
+

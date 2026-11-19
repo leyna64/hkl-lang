@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/200add811ee29c07.hkl:1:9: error: whoever looks at a live value gets a copy of it, so its type must be one that can be copied, and `String` is not
+   |
+ 1 | routine<String name = new String("x")> void f() { } int main() { return 0; }
+   |         ^^^^^^
+

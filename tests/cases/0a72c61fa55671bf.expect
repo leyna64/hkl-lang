@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/0a72c61fa55671bf.hkl:17:49: error: `total` cannot be changed here: a task of this function may still be using it. A task that is started without a group runs until the function returns
+    |
+ 17 | mut int total = 0; invoke add(borrow total, 1); total = 3;
+    |                                                 ^^^^^
+

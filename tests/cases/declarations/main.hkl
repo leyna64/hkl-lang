@@ -1,0 +1,23 @@
+type A { int x; int x; }
+type A { int y; }
+enum E { One, One, int Two }
+int f() { return 1; }
+int f() { return 2; }
+int g = 1;
+const int g = 2;
+interface I { int m(ref self); int m(ref self); auto int nope(ref self) { return 1; } int n(ref self) { return 2; } }
+type G<T, T, a, a> { T x; }
+extend A { int f(ref self) { return 1; } int f(ref self) { return 2; } }
+extend (int, int) { }
+extend<T> T { int k(ref self) { return 1; } }
+extend A with I { int other(ref self) { return 1; } }
+extend A with Drop { }
+extend A with Drop { void drop(borrow self) {} void more(borrow self) {} }
+extend A with A { }
+extend A with Missing { }
+int h(ref self) { return 1; }
+extend A { int k(copy int a, ref self, copy int a) { return 1; } }
+ref<a> int l(ref<b> int x) { return x; }
+ref<a> int ll<a, b>(ref<b> int x, borrow<c> int y) { return x; }
+extend E with From<int> { E from(move int n) { return E::Two(n); } }
+extend int { int twice(ref self) { return Self::twice(ref self); } }

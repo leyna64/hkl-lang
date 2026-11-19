@@ -1,0 +1,1 @@
+int main() { List<int> xs = new List<int>(); String s = format "{xs}"; Map<int, int> m; println("x"); print_int(1); read_line(); eprintln("y"); return 0; }

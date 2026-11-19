@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/formats/main.hkl:14:27: error: `show` takes its receiver by `ref`
+    |
+ 14 |     out = format "{ref p}{copy n}{ref p.label}{(ref p.label).len()}{copy limit}";
+    |                           ^^^^^^
+

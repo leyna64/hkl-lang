@@ -1,0 +1,24 @@
+import std::list;
+import std::string;
+type P { int x; int y; }
+extend P { int get(ref self) { return self.x; } void set(borrow self, copy int v) { self.x = copy v; } }
+extern "C" { int printf(copy ptr<uint8> text, ...); }
+extend int with Drop auto;
+void f(borrow P p, ref P r) {
+    (int, int) pair = (1, 2);
+    int a = copy pair.5;
+    int b = copy p.x.0;
+    int c = ~1.5;
+    int d = copy pair.z;
+    str s = "abc";
+    uint8 e = copy s[true];
+    unsafe { printf(str_start("x"), copy s, copy pair, 1, 2.5, true, 'c'); }
+    1 + 2 = 3;
+    -a = 4;
+    (move p).get();
+    (copy r).set(1);
+    borrow P q = ref r;
+    (ref r).set(2);
+    (borrow p).nothing();
+}
+int main() { return 0; }

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/8bd9d72f5923e1f8.hkl:1:149: error: there is already an arm that takes everything else
+   |
+ 1 | enum Shape { int Circle, bool Flag, Empty } enum Maybe<T> { T Just, Nothing } enum Other { Thing } int f(copy int n) { return switch by n { a => 1, b => 2, }; }
+   |                                                                                                                                                     ^
+

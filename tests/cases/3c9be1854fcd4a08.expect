@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3c9be1854fcd4a08.hkl:1:151: error: `n` is a `ref`, so nothing can be changed through it: it would have to be a `borrow`
+   |
+ 1 | enum E { String Name, None } String make() { return new String("x"); } void take(move String s) { } void f(borrow E e) { switch by e { E::Name n => { n = make(); } E::None => {} } }
+   |                                                                                                                                                       ^
+

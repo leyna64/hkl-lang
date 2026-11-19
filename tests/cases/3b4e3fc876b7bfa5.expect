@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/3b4e3fc876b7bfa5.hkl:1:222: error: expected `bool`, found `int`
+   |
+ 1 | type Countdown { int left; } extend Countdown { public int? next(borrow self) { if self.left == 0 { return none; } self.left -= 1; return self.left + 1; } } int main() { mut Countdown c = new Countdown(3); for (bool n in borrow c) { } return 0; }
+   |                                                                                                                                                                                                                              ^^^^^^^^
+

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/21beaca9778277f4.hkl:1:215: error: expected `bool`, found `int`
+   |
+ 1 | type Row { int[3] cells; } extend Row { ref int at(ref self, copy int index) { return self.cells[index]; } int len(ref self) { return 3; } } type Plain { int n; }  void f() { Row row = new Row([1, 2, 3]); bool b = copy row[1]; }
+   |                                                                                                                                                                                                                       ^^^^^^^^^^^
+

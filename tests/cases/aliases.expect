@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/aliases/main.hkl:1:50: error: expected a module name, found `deep`
+   |
+ 1 | import geometry::shapes as geo; import geometry::deep::more as m; import std::list as lists;
+   |                                                  ^^^^
+
+geometry/shapes.hkl:1:18: error: expected a module name, found `deep`
+   |
+ 1 | import geometry::deep::more;
+   |                  ^^^^
+
+2 errors

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/9dae58c61bfd98b4.hkl:12:70: error: `out` copies its `T`, but a `Res` owns a resource and cannot be copied
+    |
+ 12 |  T out<T>(ref T value) { return value; } void f(ref Res a) { Res b = out(ref a); }
+    |                                                                      ^^^^^^^^^^
+

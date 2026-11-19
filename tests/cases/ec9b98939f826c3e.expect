@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ec9b98939f826c3e.hkl:3:1: error: a `bool` has no method named `weight`, in what `auto` writes for the field `on` of `Tag`
+   |
+ 3 | extend Tag with Weight auto;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

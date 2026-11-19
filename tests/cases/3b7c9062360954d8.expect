@@ -1,0 +1,13 @@
+check: 0
+tests/cases/3b7c9062360954d8.hkl: ok, 10 declarations
+--- messages
+--- run: 0
+closure true a!
+pair true replaced 2
+opt true c
+fine bad fine
+x y f 3
+7
+named
+?
+--- messages

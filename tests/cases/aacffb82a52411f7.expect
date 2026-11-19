@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/aacffb82a52411f7.hkl:1:30: error: `T` has no method `less`: only methods of its interfaces can be called on a generic parameter
+   |
+ 1 |  bool f<T>(ref T a) { return (ref a).less(ref a); }
+   |                              ^^^^^^^^^^^^^^^^^^^
+

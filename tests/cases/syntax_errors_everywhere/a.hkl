@@ -1,0 +1,2 @@
+public int f() { return 1 }
+public int h( { }

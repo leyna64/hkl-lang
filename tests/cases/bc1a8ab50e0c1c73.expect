@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/bc1a8ab50e0c1c73.hkl:1:9: error: `embed` is followed by the name of a file, as a text: `embed "notes.txt"`
+   |
+ 1 | str a = embed 5; int main() { return 0; }
+   |         ^^^^^^
+

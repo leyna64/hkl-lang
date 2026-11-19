@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/64f418863a0417a9.hkl:17:53: error: `a` cannot be used here: a task of `g` may still be using it. It is free again after `wait g;`
+    |
+ 17 | group g; int a = invoke checksum("x") in g; int b = a + 1; wait g;
+    |                                                     ^
+

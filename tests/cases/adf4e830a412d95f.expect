@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/adf4e830a412d95f.hkl:1:104: error: `I` does not say how `g` is written for a type: it has no `auto` version of it
+   |
+ 1 | interface I { int f(ref self); int g(ref self); auto int f(ref self) { return 0; } } type T { int x; } extend T with I auto; int main() { return 0; }
+   |                                                                                                        ^^^^^^^^^^^^^^^^^^^^^
+

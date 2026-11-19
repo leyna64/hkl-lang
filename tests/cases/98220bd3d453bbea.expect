@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/98220bd3d453bbea.hkl:1:24: error: `a` is a constant: a parameter cannot have its name
+   |
+ 1 | const int a = 1; int f(copy int a) { return a; } int main() { return f(2); }
+   |                        ^^^^^^^^^^
+

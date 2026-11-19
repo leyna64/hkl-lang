@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ff7f809775b45fce.hkl:17:47: error: `g` would keep a reference to `inner`, but `inner` does not live as long
+    |
+ 17 | group g; for (int i in 0..3) { int inner = 5; invoke twice(ref inner) in g; }
+    |                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

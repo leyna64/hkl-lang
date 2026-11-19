@@ -1,0 +1,10 @@
+import c;
+public type T { int x; }
+public type U { int y; }
+type Hidden { int z; }
+public int f() { return deep_one(); }
+public int g() { return 1; }
+int hidden() { return 2; }
+public int h() { return 3; }
+public const int limit = 3;
+int secret = 4;

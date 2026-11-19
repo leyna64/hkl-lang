@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/678a26dc1f5b33e9.hkl:13:42: error: cannot change `v`: it is not declared `mut`
+    |
+ 13 |  void f() { Vec2 v = new Vec2(1.0, 2.0); v.x = 3.0; }
+    |                                          ^^^
+

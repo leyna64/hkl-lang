@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/externs_and_builtins/main.hkl:5:46: error: the module `a` has no public `puts`
+   |
+ 5 | int main() { Error e = new Error(assert(1)); a::puts(a::text()); panic("x"); return e.code; }
+   |                                              ^^^^^^^
+

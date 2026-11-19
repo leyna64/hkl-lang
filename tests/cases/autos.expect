@@ -1,0 +1,18 @@
+check: 1
+--- messages
+tests/cases/autos/main.hkl:15:40: error: a field has a `name` and a `value`, but no `other`
+    |
+ 15 |         for part in self { str other = part.other; }
+    |                                        ^^^^^^^^^^
+
+tests/cases/autos/main.hkl:37:1: error: `Half` does not say how `two` is written for a type: it has no `auto` version of it
+    |
+ 37 | extend Player with Half auto;
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/autos/main.hkl:38:1: error: `Half` can only be written out for a `type` or an `enum`
+    |
+ 38 | extend int with Half auto;
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+3 errors

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/8e30fa945da86933.hkl:1:80: error: `s` cannot be moved: `view` still refers to it
+   |
+ 1 | void f() { String s = new String("a"); str view = (ref s).as_str(); String t = move s; println(ref view); }
+   |                                                                                ^^^^^^
+

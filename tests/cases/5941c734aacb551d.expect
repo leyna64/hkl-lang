@@ -1,0 +1,16 @@
+check: 0
+tests/cases/5941c734aacb551d.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+9
+0
+21
+3
+3
+9
+hello
+world
+111
+5
+1
+--- messages

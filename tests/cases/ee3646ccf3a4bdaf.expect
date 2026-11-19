@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/ee3646ccf3a4bdaf.hkl:4:1: error: the routine `racer` calls `indirect`, which gets to the module-level variable `counter`: that is a `Cell<int>`, which cannot be shared between tasks
+   |
+ 4 | routine void racer() { indirect(); }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

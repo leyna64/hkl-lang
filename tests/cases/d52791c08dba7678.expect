@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/d52791c08dba7678.hkl:13:40: error: expected `float32`, found `float`: convert it with `as`
+    |
+ 13 |  void f() { float g = 1.5; float32 f = copy g; }
+    |                                        ^^^^^^
+

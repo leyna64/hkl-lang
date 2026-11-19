@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/e1d7250198eb6c82.hkl:13:38: error: a `for` loop needs a range, an array, a list, or something with a `next` method, found `int`
+    |
+ 13 |  void f() { int n = 3; for (int x in copy n) { } }
+    |                                      ^^^^^^
+
