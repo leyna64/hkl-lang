@@ -1,0 +1,30 @@
+import std::io;
+import std::string;
+
+routine int twice(copy int n) { return n * 2; }
+routine<none><512> int thrice(copy int n) { return n * 3; }
+int plain_one(copy int n) { return n + 1; }
+
+int apply(copy function<int(copy int)> f, copy int n) { return f(copy n); }
+
+routine function<int(copy int)> chosen = thrice;
+
+
+int main() {
+
+    group tasks;
+    routine function<int(copy int)> worker = twice;
+    int a = invoke worker(4) in tasks;
+    int b = invoke chosen(5) in tasks;
+    function<int(copy int)> plain = copy worker;
+    int c = plain(6);
+    int d = apply(copy worker, 7);
+    int e = worker(8);
+    wait tasks;
+    print_int(a + b + c + d + e);
+    println("");
+    
+return 0;
+}
+
+import std::io; import std::list; import std::string;

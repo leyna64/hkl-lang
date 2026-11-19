@@ -1,0 +1,4 @@
+routine int twice(copy int n) { return n * 2; }
+int plain_one(copy int n) { return n + 1; }
+int main() { group g; function<int(copy int)> plain = plain_one; int a = invoke plain(1) in g; return 0; }
+import std::io; import std::list; import std::string;

@@ -276,7 +276,8 @@ impl Parser {
             Tok::Kw(Kw::Extend) => self.extend_decl()?,
             Tok::Kw(Kw::Extern) => self.extern_block()?,
             Tok::Kw(Kw::Mut) => ItemKind::Global(self.var_decl()?),
-            Tok::Kw(Kw::Routine) => {
+            // `routine function<...> worker = work;` is a variable, not a function.
+            Tok::Kw(Kw::Routine) if !(*self.peek_at(1) == Tok::Kw(Kw::Function) && *self.peek_at(2) == Tok::Lt) => {
                 let routine = self.routine_spec()?;
                 let ret = self.ret_spec()?;
                 let name = self.ident("a name")?;
@@ -694,6 +695,8 @@ impl Parser {
             Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Group | Kw::Live) => true,
             // `function<...>` is a type; `function int(...) { ... }` is a closure.
             Tok::Kw(Kw::Function) => *self.peek_at(1) == Tok::Lt,
+            // `routine function<...>` is the type of a routine as a value.
+            Tok::Kw(Kw::Routine) => *self.peek_at(1) == Tok::Kw(Kw::Function) && *self.peek_at(2) == Tok::Lt,
             Tok::Ident(_) => *self.peek_at(1) == Tok::ColonColon,
             _ => false,
         }
@@ -763,6 +766,18 @@ impl Parser {
             Tok::Kw(Kw::Group) => {
                 self.bump();
                 TypeKind::Path(TypePath { segments: vec!["Group".to_string()], generics: Vec::new() })
+            }
+            // `routine function<int(copy char)>`: a routine as a value.
+            Tok::Kw(Kw::Routine) => {
+                self.bump();
+                if self.at(Tok::Lt) {
+                    return self.err("a routine as a value has no live values: write `routine function<...>`");
+                }
+                let function = self.base_type()?;
+                if !matches!(function.kind, TypeKind::Function { .. }) {
+                    return Err(Diag::new("`routine` in a type is followed by a function type: `routine function<int(copy char)>`", function.span));
+                }
+                TypeKind::Path(TypePath { segments: vec!["RoutineFn".to_string()], generics: vec![function] })
             }
             // `live<float>` keeps a live value of a task; `live<float, int>` keeps a pair.
             Tok::Kw(Kw::Live) => {

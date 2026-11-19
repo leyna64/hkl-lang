@@ -122,6 +122,7 @@ pub fn generate_with(
         fn_group: None,
         tasks: 0,
         publishers: HashMap::new(),
+        value_stack: None,
         meta: Vec::new(),
         dbg_files: HashMap::new(),
         dbg_types: HashMap::new(),
@@ -324,6 +325,8 @@ struct Gen<'a> {
     /// The live values of the routine being generated: for the slot of each, the slot
     /// that holds where the caller keeps it, and its type.
     publishers: HashMap<String, (String, Ty)>,
+    /// The size of the stack that the routine value called last asks for.
+    value_stack: Option<String>,
 
     // For a debugger.
     /// The metadata nodes, in order: node `i` is `!i`.

@@ -1,0 +1,97 @@
+// Tasks: routines that run at the same time, each on a thread of its own.
+//
+//   hklc run examples/tasks.hkl
+
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+import std::time;
+
+// A routine is an ordinary function that may also be started as a task. This one
+// shows how far it is while it runs.
+routine<float progress = 0.0> int checksum(ref str text) {
+    mut int sum = 0;
+    int count = (ref text).len();
+    for (int i in 0..count) {
+        sum += (ref text).byte(copy i) as int;
+        progress = ((i + 1) as float) / (count as float);
+    }
+    return sum;
+}
+
+// What tasks change together is a module-level value without `mut` whose type is
+// made for that.
+Atomic lines = new Atomic(0);
+
+routine void produce(move Sender<String> out, copy int from, copy int count) {
+    for (int i in 0..count) {
+        int n = from + i;
+        // Sending fails when nobody listens any more, or when the task is asked to stop.
+        switch by (ref out).send(format "line {n}") {
+            ok => { (ref lines).add(1); }
+            error e => { return; }
+        }
+    }
+}
+
+routine void! patient() {
+    for (int i in 0..1000) {
+        pause(10)?;
+    }
+    return;
+}
+
+int main() {
+    // The result of a task goes to the place the `invoke` is assigned to. The place
+    // can be used after the `wait`.
+    group tasks;
+    mut int[3] sums = [0; 3];
+    live<float>[3] progress;
+    str[3] texts = ["hello", "tasks", "of hkl"];
+    for (int i in 0..3) {
+        sums[i] = invoke<progress[i]> checksum(ref texts[i]) in tasks;
+    }
+    wait tasks;
+    for (int i in 0..3) {
+        int sum = copy sums[i];
+        println(ref format "checksum {i}: {sum}");
+    }
+    println(if progress[2] == 1.0 { "all of the last text was read"; } else { "?"; });
+
+    // Start one task and wait for it right away.
+    int once = wait invoke checksum("abc");
+    println(ref format "abc: {once}");
+
+    // A handle is waited for by itself.
+    Task<int> later = invoke checksum("later") in tasks;
+    int value = wait later;
+    println(ref format "later: {value}");
+
+    // A channel carries values from task to task. It is closed when the last
+    // sending end is gone, and the loop ends then.
+    Channel<String> pipe = new Channel<String>(4);
+    Receiver<String> incoming = (ref pipe).receiver();
+    invoke produce((ref pipe).sender(), 0, 3) in tasks;
+    invoke produce((ref pipe).sender(), 100, 3) in tasks;
+    mut int received = 0;
+    for (int i in 0..6) {
+        switch by (ref incoming).next() {
+            some text => { received += 1; }
+            none => {}
+        }
+    }
+    wait tasks;
+    int sent = (ref lines).get();
+    println(ref format "sent {sent}, received {received}");
+
+    // `cancel` asks the tasks of a group to stop. They find out where they wait.
+    void! outcome = invoke patient() in tasks;
+    cancel tasks;
+    wait tasks;
+    switch by outcome {
+        ok => { println("the patient task ran to its end"); }
+        error e => { println(if e == Error::Cancelled { "the patient task was asked to stop"; } else { "?"; }); }
+    }
+    return 0;
+}

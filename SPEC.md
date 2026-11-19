@@ -716,8 +716,10 @@ Status: being implemented, in both compilers. Done: `routine`, `invoke`, `group`
 the stack size, the borrow rules for tasks, `mut` module-level variables per task,
 the cell type, the checks for what can be sent and shared (`Send`, `Share`),
 `cancel`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`, `Shared`), and live
-values with `update()`. Not done yet: routines as function values, and loops that
-run at once.
+values with `update()`, and routines as function values. Not done yet: loops that
+run at once, live values through a function value (`routine<float> function<...>`),
+and many tasks that share a few threads. The code for systems other than Windows
+(threads and locks through `pthread`) is written but has not been run yet.
 
 How the implementation differs from the text below so far:
 

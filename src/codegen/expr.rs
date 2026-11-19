@@ -863,7 +863,12 @@ impl<'a> Gen<'a> {
                 if type_param_names(&decl.generics).is_empty() && !Self::has_dynamic(decl) {
                     let c = format!("hkl_f_{first}");
                     self.request(Instance { decl, c: c.clone(), self_ty: None, map: HashMap::new(), narrow: Vec::new() });
-                    let ty = self.ty_of(expr);
+                    let whole = self.ty_of(expr);
+                    // A routine as a value is the function and the stack it asks for.
+                    let ty = match &whole {
+                        Ty::Named(_, inside) if super::stmt::is_routine_value(&whole) => inside[0].clone(),
+                        _ => whole.clone(),
+                    };
                     let Ty::Function(params, ret) = ty.clone() else {
                         self.unsupported("this function used as a value", span);
                         return nothing();
@@ -896,7 +901,15 @@ impl<'a> Gen<'a> {
                         self.code.push_str(&format!("define internal {ret_ll} @{thunk}({}) {{\n{body}}}\n\n", list.join(", ")));
                     }
                     let code = self.fn_pointer(&thunk, &ret_ll, &types);
-                    return immediate(format!("{{ {p} null, {p} {code} }}"), ty);
+                    let function = format!("{{ {p} null, {p} {code} }}");
+                    if whole != ty {
+                        let stack = decl.routine.as_ref().and_then(|routine| routine.stack.as_deref()).and_then(crate::expand::stack_size).unwrap_or(0);
+                        let ll = self.ll(&whole, span);
+                        let pair = self.ll(&ty, span);
+                        let with_code = self.def(format!("insertvalue {ll} zeroinitializer, {pair} {function}, 0"));
+                        return immediate(self.def(format!("insertvalue {ll} {with_code}, i64 {stack}, 1")), whole);
+                    }
+                    return immediate(function, ty);
                 }
                 self.unsupported("a function with `dynamic` parameters used as a value", span);
                 return nothing();
@@ -928,7 +941,13 @@ impl<'a> Gen<'a> {
 
     /// Calls a function value.
     fn call_value(&mut self, callee: Val, args: &'a [Expr], want: bool, span: Span) -> Val {
-        let callee = self.deref(callee);
+        let mut callee = self.deref(callee);
+        // A routine as a value: the function, and the size of the stack it asks for.
+        if super::stmt::is_routine_value(&callee.ty) {
+            let stack = self.part(&callee, 1, span);
+            self.value_stack = Some(self.operand(&stack, span));
+            callee = self.part(&callee, 0, span);
+        }
         // A closure made with `heap`: the function value is at the start of its allocation.
         let callee = match callee.ty.clone() {
             Ty::Heap(inner) if matches!(*inner, Ty::Function(..)) => {
@@ -1068,11 +1087,7 @@ impl<'a> Gen<'a> {
         // The call an `invoke` starts as a task is not made here: the task makes it.
         if self.capture_span == Some(span) {
             self.capture_span = None;
-            if indirect {
-                self.unsupported("starting this as a task: only a routine that is named right there can be started", span);
-                return nothing();
-            }
-            self.captured = Some(super::task::Captured { callee: callee.to_string(), params: params.to_vec(), ret, ops });
+            self.captured = Some(super::task::Captured { callee: callee.to_string(), indirect, params: params.to_vec(), ret, ops });
             return nothing();
         }
         let mut typed = self.typed(params, ops, span);
@@ -1187,6 +1202,14 @@ impl<'a> Gen<'a> {
             // A variable that holds a function.
             if let Some(local) = self.local(first) {
                 return self.call_value(place(local.c, local.ty), args, want, span);
+            }
+            // A module-level variable that holds a function.
+            if !self.fns.contains_key(first) {
+                if let Some(ty) = self.globals.get(first).cloned() {
+                    let ll = self.ll(&ty, span);
+                    let pointer = self.global_pointer(&format!("hkl_g_{first}"), &ll);
+                    return self.call_value(place(pointer, ty), args, want, span);
+                }
             }
             let Some((decl, is_extern)) = self.fns.get(first).copied() else {
                 self.unsupported("this call", span);

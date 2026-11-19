@@ -1424,6 +1424,19 @@ extend<T> Task<T> with Drop {
 extend<T: Send> Task<T> with Send {
 }
 
+// A routine as a value: `routine function<int(copy char)>`. It is the function and
+// the size of the stack it asks for as a task.
+public type RoutineFn<F> {
+    F code;
+    int stack_kb;
+}
+
+extend<F> RoutineFn<F> with Send {
+}
+
+extend<F> RoutineFn<F> with Share {
+}
+
 // ----- live values -----
 
 // What a `live<T>` points at once a task shows its value there.

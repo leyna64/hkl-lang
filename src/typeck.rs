@@ -1345,6 +1345,13 @@ impl<'a> Checker<'a> {
     }
 
     fn coerce(&mut self, expected: &Ty, actual: &Ty, span: Span) {
+        // A routine fits a plain function of the same parameters and result.
+        if let (Ty::Function(..), Ty::Named(name, inside)) = (strip(expected), strip(actual)) {
+            if name == "RoutineFn" && inside.len() == 1 {
+                let function = inside[0].clone();
+                return self.coerce(expected, &function, span);
+            }
+        }
         if *actual == Ty::Prim(PrimTy::Char) && self.char_as(span, expected) {
             return;
         }
@@ -1886,7 +1893,12 @@ impl<'a> Checker<'a> {
                 self.err(format!("`{first}` is `extern`, so it cannot be used as a value: wrap it in a function"), span);
                 return Ty::Unknown;
             }
-            return Ty::Function(sig.params, Box::new(sig.ret));
+            let function = Ty::Function(sig.params, Box::new(sig.ret));
+            // A routine as a value keeps that it is one.
+            if sig.routine {
+                return Ty::Named("RoutineFn".to_string(), vec![function]);
+            }
+            return function;
         }
         // `Enum::Variant` without a payload.
         let name = self.type_name(first);
@@ -1924,6 +1936,15 @@ impl<'a> Checker<'a> {
 
     /// Calls a function value: checks the arguments against its type.
     fn call_value(&mut self, callee: &Ty, args: &'a [Expr], span: Span) -> Ty {
+        // A routine that is kept as a value is called like the function it is.
+        if let Ty::Named(name, inside) = strip(callee) {
+            if name == "RoutineFn" && inside.len() == 1 {
+                let function = inside[0].clone();
+                let ret = self.call_value(&function, args, span);
+                self.called_routine = Some(true);
+                return ret;
+            }
+        }
         // A closure made with `heap` is called like any other function.
         let callee = match strip(callee) {
             Ty::Heap(inner) => strip(inner).clone(),

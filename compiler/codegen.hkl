@@ -351,6 +351,8 @@ type Gen {
     // The live values of the routine being generated: for the slot of each, the slot
     // that holds where the caller keeps it, and its type.
     Map<String, LivePublisher> publishers;
+    // The size of the stack that the routine value called last asks for (empty = none).
+    String value_stack;
 
     // For a debugger.
     // The metadata nodes, in order: node `i` is `!i`.
@@ -487,6 +489,27 @@ bool is_function(ref Ty ty) {
 bool is_named_ty(ref Ty ty) {
     return switch by ty {
         Ty::Named (name, args) => true,
+        default => false,
+    };
+}
+
+// The function type inside `routine function<...>`.
+Ty routine_inner(ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, inside) => {
+            if (ref inside).len() > 0 {
+                return deep inside[0];
+            }
+        }
+        default => {}
+    }
+    return Ty::Unknown;
+}
+
+// Whether a type is a routine as a value: `routine function<...>`.
+bool is_routine_value(ref Ty ty) {
+    return switch by ty {
+        Ty::Named (name, inside) => (ref name).equals("RoutineFn") && (ref inside).len() == 1,
         default => false,
     };
 }
@@ -4436,6 +4459,12 @@ Val value_of(borrow Gen g, ref Module module, ref Expr expr) {
 // Turns `value` into a value of type `to` and returns it: follows or takes
 // references, wraps plain values into `T?` and `T!`, and widens numbers.
 String coerce(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
+    // A routine used as a plain function: the function inside it.
+    if is_function(strip(ref to)) && is_routine_value(strip(ref value.ty)) {
+        Val held = deref(borrow g, ref module, move value);
+        Val inner_fn = part(borrow g, ref module, ref held, 0, copy span);
+        return coerce(borrow g, ref module, move inner_fn, ref to, copy span);
+    }
     // Used by value, a temporary is taken over: it is not released at the end of
     // the statement.
     bool by_value = !is_pointer_mode(ref to) && !is_pointer_mode(ref value.ty);
@@ -5987,7 +6016,10 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                 if (ref type_param_names(ref decl.generics)).len() == 0 && !has_dynamic(ref decl) {
                     String c = format "hkl_f_{first}";
                     request(borrow g, instance_of(copy at, ref c, Ty::Unknown, no_types()));
-                    Ty ty = ty_of(ref g, ref expr);
+                    Ty whole = ty_of(ref g, ref expr);
+                    // A routine as a value is the function and the stack it asks for.
+                    bool is_routine = is_routine_value(ref whole);
+                    Ty ty = if is_routine { routine_inner(ref whole); } else { deep whole; };
                     if !is_function(ref ty) {
                         unsupported(borrow g, "this function used as a value", copy span);
                         return nothing();
@@ -6032,7 +6064,16 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                         (borrow g.code).push_str(ref format "define internal {ret_ll} @{thunk}({list_text}) {{\n{body}}}\n\n");
                     }
                     String code = fn_pointer(ref g, ref thunk, ref ret_ll, ref types);
-                    return immediate(ref format "{{ {pointer} null, {pointer} {code} }}", move ty);
+                    String fn_value = format "{{ {pointer} null, {pointer} {code} }}";
+                    if is_routine {
+                        int stack_kb = decl_stack_size(ref decl);
+                        String whole_ll = ll(borrow g, ref module, ref whole, copy span);
+                        String pair = ll(borrow g, ref module, ref ty, copy span);
+                        String with_code = def(borrow g, ref format "insertvalue {whole_ll} zeroinitializer, {pair} {fn_value}, 0");
+                        String made = def(borrow g, ref format "insertvalue {whole_ll} {with_code}, i64 {stack_kb}, 1");
+                        return immediate(ref made, move whole);
+                    }
+                    return immediate(ref fn_value, move ty);
                 }
                 unsupported(borrow g, "a function with `dynamic` parameters used as a value", copy span);
                 return nothing();
@@ -6087,6 +6128,12 @@ List<String> gen_args(borrow Gen g, ref Module module, ref List<Expr> args, ref 
 // Calls a function value.
 Val call_value(borrow Gen g, ref Module module, move Val callee, ref List<Expr> args, copy bool want, copy Span span) {
     mut Val target = deref(borrow g, ref module, move callee);
+    // A routine as a value: the function, and the size of the stack it asks for.
+    if is_routine_value(ref target.ty) {
+        Val stack_part = part(borrow g, ref module, ref target, 1, copy span);
+        g.value_stack = operand(borrow g, ref module, ref stack_part, copy span);
+        target = part(borrow g, ref module, ref target, 0, copy span);
+    }
     // A closure made with `heap`: the function value is at the start of its allocation.
     Ty boxed_fn = expr2_boxed_fn(ref target.ty);
     if is_function(ref boxed_fn) {
@@ -6271,11 +6318,7 @@ Val emit_call(borrow Gen g, ref Module module, ref str callee, copy bool indirec
     // The call an `invoke` starts as a task is not made here: the task makes it.
     if g.capturing && g.capture_span.start == span.start && g.capture_span.end == span.end {
         g.capturing = false;
-        if indirect {
-            unsupported(borrow g, "starting this as a task: only a routine that is named right there can be started", copy span);
-            return nothing();
-        }
-        g.captured = new Captured(new String(ref callee), deep params, move ret, move ops);
+        g.captured = new Captured(new String(ref callee), copy indirect, deep params, move ret, move ops);
         return nothing();
     }
     mut List<Arg> args = typed(borrow g, ref module, ref params, ref ops, copy span);
@@ -6421,6 +6464,16 @@ Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> segments, r
         switch by find_local(ref g, ref first) {
             some local => { return call_value(borrow g, ref module, place(ref local.c, deep local.ty), ref args, copy want, copy span); }
             none => {}
+        }
+        // A module-level variable that holds a function.
+        if !has_fn(ref g, ref first) {
+            String global_key = new String(ref first);
+            if (ref g.globals).contains(ref global_key) {
+                Ty ty = expr2_global_ty(ref g, ref first);
+                String ll_type = ll(borrow g, ref module, ref ty, copy span);
+                String at = global_pointer(ref g, ref format "hkl_g_{first}", ref ll_type);
+                return call_value(borrow g, ref module, place(ref at, move ty), ref args, copy want, copy span);
+            }
         }
         if !has_fn(ref g, ref first) {
             unsupported(borrow g, "this call", copy span);
@@ -7351,7 +7404,7 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
         new String(""), new String(""), false, 0, 0,
         new List<List<GenLocal>>(), new List<GenLoop>(), void_ty(), Ty::Unknown, no_types(),
         new Map<String, String>(), false, new List<String>(), new List<String>(),
-        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0, new Map<String, LivePublisher>(),
+        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0, new Map<String, LivePublisher>(), new String(""),
         new List<String>(), new Map<int, String>(), new Map<String, String>(), new String(""), new String(""), 0);
     collect(borrow g, ref module);
     gen_module(borrow g, ref module);
@@ -7400,8 +7453,10 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
 
 // A call that was not written out, because an `invoke` starts it as a task.
 type Captured {
-    // The name of the function in the output, with the `@` in front.
+    // The name of the function in the output, with the `@` in front. For a routine
+    // that is kept as a value: the pointer to its code.
     String callee;
+    bool indirect;
     List<Ty> params;
     Ty ret;
     // The arguments, worked out where the `invoke` is written.
@@ -7727,6 +7782,11 @@ int task_stack_size(ref Gen g, ref Module module, ref str callee) {
         return 0;
     }
     ref FnDecl decl = task_instance_decl(ref g, ref module, ref callee);
+    return decl_stack_size(ref decl);
+}
+
+// The size of the stack a routine declares, in kilobytes, or 0.
+int decl_stack_size(ref FnDecl decl) {
     switch by decl.as_routine {
         some found_routine => {
             switch by found_routine.stack_size {
@@ -7779,6 +7839,9 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     Ty ret = deep captured.ret;
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     int stack_kb = task_stack_size(ref g, ref module, ref captured.callee);
+    // A routine that is kept as a value brings the size of its stack along.
+    String asked = replace(borrow g.value_stack, new String(""));
+    String stack_text = if (ref asked).len() > 0 && captured.indirect { move asked; } else { format "{stack_kb}"; };
 
     // The live values: where the caller keeps each one, or nothing. One that is
     // named has its starting value from here on. A type that is `Ty::Unknown` stands
@@ -7882,6 +7945,10 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     for (int i in 0..(ref shown).len()) {
         (borrow parts).push(new String(ref pointer));
     }
+    // For a routine that is kept as a value: its code.
+    if captured.indirect {
+        (borrow parts).push(new String(ref pointer));
+    }
     String parts_text = join_texts(ref parts, ", ");
     String record_ll = format "{{ {parts_text} }}";
     String size = size_text(ref g, ref record_ll);
@@ -7900,6 +7967,10 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     for (int i in 0..(ref shown).len()) {
         String at = field(borrow g, ref record_ll, ref record, last + 1 + i, ref pointer);
         store(borrow g, ref pointer, ref shown[i], ref at);
+    }
+    if captured.indirect {
+        String code_at = field(borrow g, ref record_ll, ref record, last + 1 + (ref shown).len(), ref pointer);
+        store(borrow g, ref pointer, ref captured.callee, ref code_at);
     }
 
     // The task.
@@ -7927,7 +7998,14 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
         (borrow args).push(arg(ref pointer, ref live_at));
         (borrow kept_at).push(move live_at);
     }
-    String result = call(borrow g, ref ret_ll, ref captured.callee, ref args);
+    mut String result = new String("");
+    if captured.indirect {
+        String code_at = field(borrow g, ref record_ll, "%record", last + 1 + (ref shown).len(), ref pointer);
+        String code_value = load(borrow g, ref pointer, ref code_at);
+        result = call_pointer(borrow g, ref ret_ll, ref code_value, ref args);
+    } else {
+        result = call(borrow g, ref ret_ll, ref captured.callee, ref args);
+    }
     // Whoever waits for the next change of a live value finds out that there is none.
     for (int i in 0..(ref kept_at).len()) {
         if is_unknown(ref shown_tys[i]) {
@@ -7971,7 +8049,6 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     (borrow code_params).push(new String(ref pointer));
     String code = fn_pointer(ref g, ref name, "void", ref code_params);
     String work = format "{{ {pointer} null, {pointer} {code} }}";
-    String stack_text = format "{stack_kb}";
     if kind == InvokeKind::Sync {
         mut List<Arg> run_args = new List<Arg>();
         (borrow run_args).push(arg(ref pair, ref work));

@@ -1589,6 +1589,23 @@ Ty behind(ref Ty held) {
 }
 
 void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty actual, copy Span span) {
+    // A routine fits a plain function of the same parameters and result.
+    bool wants_function = switch by strip(ref expected) {
+        Ty::Function (params, ret) => true,
+        default => false,
+    };
+    if wants_function {
+        switch by strip(ref actual) {
+            Ty::Named (name, inside) => {
+                if (ref name).equals("RoutineFn") && (ref inside).len() == 1 {
+                    Ty inner_fn = deep inside[0];
+                    coerce(borrow c, ref module, ref expected, ref inner_fn, copy span);
+                    return;
+                }
+            }
+            default => {}
+        }
+    }
     if is_prim(ref actual, Prim::Char) && char_as(borrow c, copy span, ref expected) {
         return;
     }
@@ -2332,7 +2349,14 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
         }
         List<Ty> params = replace(borrow sig.params, new List<Ty>());
         Ty ret = replace(borrow sig.ret, Ty::Unknown);
-        return Ty::Function(move params, heap move ret);
+        Ty fn_ty = Ty::Function(move params, heap move ret);
+        // A routine as a value keeps that it is one.
+        if sig.is_routine {
+            mut List<Ty> inside = new List<Ty>();
+            (borrow inside).push(move fn_ty);
+            return Ty::Named(new String("RoutineFn"), move inside);
+        }
+        return fn_ty;
     }
     // `Enum::Variant` without a payload.
     String name = type_name(ref c, ref first);
@@ -2386,6 +2410,18 @@ List<Ty> explicit_args(ref Checker c, ref PathSegment segment, ref List<GenericP
 
 // Calls a function value: checks the arguments against its type.
 Ty call_value(borrow Checker c, ref Module module, ref Ty callee, ref List<Expr> args, copy Span span) {
+    // A routine that is kept as a value is called like the function it is.
+    switch by strip(ref callee) {
+        Ty::Named (name, inside) => {
+            if (ref name).equals("RoutineFn") && (ref inside).len() == 1 {
+                Ty inner_fn = deep inside[0];
+                Ty ret = call_value(borrow c, ref module, ref inner_fn, ref args, copy span);
+                c.called_routine = 1;
+                return ret;
+            }
+        }
+        default => {}
+    }
     // A closure made with `heap` is called like any other function.
     mut Ty called = stripped(ref callee);
     switch by strip(ref callee) {

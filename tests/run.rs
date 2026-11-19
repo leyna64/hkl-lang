@@ -2460,3 +2460,49 @@ fn a_variable_behind_a_pointer_is_not_a_module_level_one() {
     let Some(text) = output("local_named_like_a_constant", &format!("{SHOW}\nconst int nowhere = 7;"), "show(nowhere + 1);") else { return };
     assert_eq!(text, "8\n");
 }
+
+#[test]
+fn routines_are_values() {
+    let decls = r####"import std::io;
+import std::string;
+
+routine int twice(copy int n) { return n * 2; }
+routine<none><512> int thrice(copy int n) { return n * 3; }
+int plain_one(copy int n) { return n + 1; }
+
+int apply(copy function<int(copy int)> f, copy int n) { return f(copy n); }
+
+routine function<int(copy int)> chosen = thrice;
+
+"####;
+    let body = r####"
+    group tasks;
+    routine function<int(copy int)> worker = twice;
+    int a = invoke worker(4) in tasks;
+    int b = invoke chosen(5) in tasks;
+    function<int(copy int)> plain = copy worker;
+    int c = plain(6);
+    int d = apply(copy worker, 7);
+    int e = worker(8);
+    wait tasks;
+    print_int(a + b + c + d + e);
+    println("");
+    "####;
+    let Some(text) = output("tasks_routine_values", decls, body) else { return };
+    assert_eq!(text, "65
+");
+
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "routine int twice(copy int n) { return n * 2; }
+int plain_one(copy int n) { return n + 1; }
+";
+    fails(&format!("{decls}int main() {{ routine function<int(copy int)> wrong = plain_one; return 0; }}"), "expected `RoutineFn<function<int(int)>>`, found `function<int(int)>`");
+    fails(
+        &format!("{decls}int main() {{ group g; function<int(copy int)> plain = plain_one; int a = invoke plain(1) in g; return 0; }}"),
+        "`invoke` starts a routine that is named right there",
+    );
+}

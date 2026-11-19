@@ -454,7 +454,8 @@ ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_pub
     if at_kw(ref p, Kw::Mut) {
         return ItemKind::Global(parse_var_decl(borrow p)?);
     }
-    if at_kw(ref p, Kw::Routine) {
+    // `routine function<...> worker = work;` is a variable, not a function.
+    if at_kw(ref p, Kw::Routine) && !(kw_ahead(ref p, 1, Kw::Function) && at_ahead(ref p, 2, Punct::Lt)) {
         Routine spec = parse_routine_spec(borrow p)?;
         RetSpec ret = parse_ret_spec(borrow p)?;
         String name = ident(borrow p, "a name")?;
@@ -946,6 +947,10 @@ bool can_start_type(ref Parser p) {
     if at_kw(ref p, Kw::Function) {
         return at_ahead(ref p, 1, Punct::Lt);
     }
+    // `routine function<...>` is the type of a routine as a value.
+    if at_kw(ref p, Kw::Routine) {
+        return kw_ahead(ref p, 1, Kw::Function) && at_ahead(ref p, 2, Punct::Lt);
+    }
     if is_ident(ref p, 0) {
         return at_ahead(ref p, 1, Punct::ColonColon);
     }
@@ -1037,6 +1042,26 @@ Type!Diag parse_base_type(borrow Parser p) {
         mut List<String> segments = new List<String>();
         (borrow segments).push(new String("Group"));
         return new Type(TypeKind::Path(new TypePath(move segments, new List<Type>())), since(ref p, copy start));
+    }
+    // `routine function<int(copy char)>`: a routine as a value.
+    if at_kw(ref p, Kw::Routine) {
+        bump(borrow p);
+        if at(ref p, Punct::Lt) {
+            return fail(ref p, "a routine as a value has no live values: write `routine function<...>`");
+        }
+        Type fn_type = parse_base_type(borrow p)?;
+        bool is_function_type = switch by fn_type.kind {
+            TypeKind::Function function_type => true,
+            default => false,
+        };
+        if !is_function_type {
+            return problem("`routine` in a type is followed by a function type: `routine function<int(copy char)>`", copy fn_type.span);
+        }
+        mut List<String> segments = new List<String>();
+        (borrow segments).push(new String("RoutineFn"));
+        mut List<Type> generics = new List<Type>();
+        (borrow generics).push(move fn_type);
+        return new Type(TypeKind::Path(new TypePath(move segments, move generics)), since(ref p, copy start));
     }
     // `live<float>` keeps a live value of a task; `live<float, int>` keeps a pair.
     if at_kw(ref p, Kw::Live) {

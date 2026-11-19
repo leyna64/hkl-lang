@@ -618,6 +618,12 @@ impl<'a> Gen<'a> {
     /// Turns `value` into a value of type `to` and returns it: follows or takes
     /// references, wraps plain values into `T?` and `T!`, and widens numbers.
     pub(super) fn coerce(&mut self, value: Val, to: &Ty, span: Span) -> String {
+        // A routine used as a plain function: the function inside it.
+        if matches!(strip(to), Ty::Function(..)) && is_routine_value(strip(&value.ty)) {
+            let held = self.deref(value);
+            let function = self.part(&held, 0, span);
+            return self.coerce(function, to, span);
+        }
         // Used by value, a temporary is taken over: it is not released at the end of
         // the statement.
         let by_value = !matches!(to, Ty::Ref(_) | Ty::Borrow(_)) && !matches!(value.ty, Ty::Ref(_) | Ty::Borrow(_));
@@ -815,4 +821,9 @@ impl<'a> Gen<'a> {
         }
         found
     }
+}
+
+/// Whether a type is a routine as a value: `routine function<...>`.
+pub(super) fn is_routine_value(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(name, inside) if name == "RoutineFn" && inside.len() == 1)
 }

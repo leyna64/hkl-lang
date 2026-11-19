@@ -16,8 +16,10 @@ use super::{immediate, nothing, place, Gen, Local, Val};
 
 /// A call that was not written out, because an `invoke` starts it as a task.
 pub(super) struct Captured {
-    /// The name of the function in the output, with the `@` in front.
+    /// The name of the function in the output, with the `@` in front. For a routine
+    /// that is kept as a value: the pointer to its code.
     pub(super) callee: String,
+    pub(super) indirect: bool,
     pub(super) params: Vec<Ty>,
     pub(super) ret: Ty,
     /// The arguments, worked out where the `invoke` is written.
@@ -212,6 +214,11 @@ impl<'a> Gen<'a> {
         let ret_ll = self.ll(&ret, span);
         let routine = self.instances.get(captured.callee.trim_start_matches('@')).copied().and_then(|decl| decl.routine.as_ref());
         let stack = routine.and_then(|routine| routine.stack.as_deref()).and_then(crate::expand::stack_size).unwrap_or(0);
+        // A routine that is kept as a value brings the size of its stack along.
+        let stack = match self.value_stack.take() {
+            Some(asked) if captured.indirect => asked,
+            _ => stack.to_string(),
+        };
 
         // The live values: where the caller keeps each one, or nothing. One that is
         // named has its starting value from here on.
@@ -271,6 +278,10 @@ impl<'a> Gen<'a> {
         for _ in &shown {
             parts.push(p.to_string());
         }
+        // For a routine that is kept as a value: its code.
+        if captured.indirect {
+            parts.push(p.to_string());
+        }
         let record_ll = format!("{{ {} }}", parts.join(", "));
         let size = self.size_of(&record_ll);
         let record = self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)]);
@@ -288,6 +299,10 @@ impl<'a> Gen<'a> {
         for (i, (pointer, _)) in shown.iter().enumerate() {
             let at = self.field(&record_ll, &record, last + 1 + i, p);
             self.store(p, pointer, &at);
+        }
+        if captured.indirect {
+            let at = self.field(&record_ll, &record, last + 1 + shown.len(), p);
+            self.store(p, &captured.callee, &at);
         }
 
         // The task.
@@ -313,7 +328,13 @@ impl<'a> Gen<'a> {
             args.push((p.to_string(), pointer.clone()));
             kept.push(pointer);
         }
-        let result = self.call(&ret_ll, &captured.callee, &args);
+        let result = if captured.indirect {
+            let at = self.field(&record_ll, "%record", last + 1 + shown.len(), p);
+            let code = self.load(p, &at);
+            self.call_pointer(&ret_ll, &code, &args)
+        } else {
+            self.call(&ret_ll, &captured.callee, &args)
+        };
         // Whoever waits for the next change of a live value finds out that there is none.
         for (pointer, (_, live_ty)) in kept.iter().zip(&shown) {
             let Some(live_ty) = live_ty else { continue };
@@ -350,7 +371,7 @@ impl<'a> Gen<'a> {
         let pair = format!("{{ {p}, {p} }}");
         let code = self.fn_pointer(&name, "void", &[p.to_string(), p.to_string()]);
         let work = format!("{{ {p} null, {p} {code} }}");
-        let stack = ("i64".to_string(), stack.to_string());
+        let stack = ("i64".to_string(), stack);
         if kind == InvokeKind::Sync {
             self.call("void", "@hkl_f_hkl_run_now", &[(pair, work), (p.to_string(), record), stack]);
             if is_void(&ret) {
