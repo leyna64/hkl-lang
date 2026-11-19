@@ -3,3 +3,4 @@
 *.pdb
 /examples/*.ll
 build/
+/src_legacy/target

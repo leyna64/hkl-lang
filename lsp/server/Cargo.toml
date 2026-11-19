@@ -7,7 +7,7 @@ description = "Language server for hkl: live type checking, semantic highlightin
 # The server reuses the compiler's own lexer, parser, name resolution and type
 # checker, so what the editor reports is exactly what `hklc check` reports.
 [dependencies]
-hklc = { path = "../.." }
+hklc = { path = "../../src_legacy" }
 serde_json = "1"
 
 # Keeps this crate out of any workspace the compiler may grow later.

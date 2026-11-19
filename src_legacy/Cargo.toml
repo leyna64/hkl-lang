@@ -1,0 +1,15 @@
+[package]
+name = "hklc"
+version = "0.1.0"
+edition = "2024"
+
+# The compiler written in Rust. It is frozen: the compiler of the language is the one
+# written in hkl, in `src/`. This one is kept to look things up in.
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "hklc"
+path = "main.rs"
+
+[dependencies]
