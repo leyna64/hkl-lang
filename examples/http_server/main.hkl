@@ -1,0 +1,677 @@
+// A small HTTP server with a login that asks for a second factor: a six-digit code
+// from an authenticator app (TOTP, RFC 6238: HMAC-SHA1, 30 seconds, Base32 secret).
+//
+//   build\hklc run examples/http_server/main.hkl      then open http://127.0.0.1:8080/
+//
+// Everything is in this file: sockets, HTTP, SHA-1, HMAC, Base32, TOTP, sessions.
+// The only other file, hkl.toml, names the socket library of Windows.
+//
+// It is a demonstration. Before anything like it faces a network: put TLS in front of
+// it, keep the password as a salted slow hash, and keep the secret out of the source.
+
+import std::io;
+import std::list;
+import std::map;
+import std::string;
+import std::text;
+import std::time;
+
+// ----- what to change -----
+
+const int port = 8080;
+const str user_name = "admin";
+const str user_password = "correct horse battery staple";
+// The secret the server and the authenticator app share, in Base32. Make your own:
+// 20 random bytes, encoded. This one is the example from the RFC ("12345678901234567890").
+const str totp_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+// A code is good for this many seconds, and one step before and after is accepted,
+// for clocks that are a little off.
+const int totp_step = 30;
+const int session_seconds = 900;
+// After this many wrong logins in a row, nobody can log in for a while.
+const int max_failures = 5;
+const int lock_seconds = 60;
+
+// ----- the C functions for sockets -----
+//
+// A socket is passed as a whole number. The sizes are chosen so that the same
+// declaration fits Windows and the others.
+
+extern "C" {
+    int32 net_startup(copy uint16 version, copy ptr<uint8> data) as "WSAStartup";
+    int32 net_socket(copy int32 family, copy int32 kind, copy int32 protocol) as "socket";
+    int32 net_bind(copy int handle, copy ptr<uint8> address, copy int32 length) as "bind";
+    int32 net_listen(copy int handle, copy int32 waiting) as "listen";
+    int32 net_accept(copy int handle, copy ptr<uint8> address, copy ptr<uint8> length) as "accept";
+    int32 net_receive(copy int handle, copy ptr<uint8> buffer, copy int size, copy int32 flags) as "recv";
+    int32 net_send(copy int handle, copy ptr<uint8> data, copy int size, copy int32 flags) as "send";
+    int32 net_close(copy int handle) as "close" windows "closesocket";
+    int32 net_option(copy int handle, copy int32 level, copy int32 name, copy ptr<uint8> value, copy int32 size) as "setsockopt";
+    // Random numbers that cannot be guessed: Windows has a function, the others a file.
+    int32 net_random(copy ptr<uint8> out) as "rand_s";
+    ptr<uint8> net_open_file(copy ptr<uint8> name, copy ptr<uint8> how) as "fopen";
+    uint64 net_read_file(copy ptr<uint8> buffer, copy uint64 size, copy uint64 count, copy ptr<uint8> file) as "fread";
+    int32 net_close_file(copy ptr<uint8> file) as "fclose";
+}
+
+// ----- bytes -----
+
+// The bytes of a text.
+List<uint8> bytes_of(ref str text) {
+    mut List<uint8> out = new List<uint8>();
+    for (int i in 0..(ref text).len()) {
+        (borrow out).push((ref text).byte(copy i));
+    }
+    return out;
+}
+
+void push_hex(borrow String out, copy uint8 value) {
+    str digits = "0123456789abcdef";
+    (borrow out).push_byte((ref digits).byte((value as int) / 16));
+    (borrow out).push_byte((ref digits).byte((value as int) % 16));
+}
+
+// `count` bytes that cannot be guessed.
+List<uint8> random_bytes(copy int count) {
+    mut List<uint8> out = new List<uint8>();
+    if on_windows() {
+        while (ref out).len() < count {
+            mut uint32 value = 0;
+            unsafe {
+                net_random((borrow value) as ptr<uint8>);
+            }
+            (borrow out).push((value & 255) as uint8);
+            (borrow out).push(((value >> 8) & 255) as uint8);
+            (borrow out).push(((value >> 16) & 255) as uint8);
+            (borrow out).push(((value >> 24) & 255) as uint8);
+        }
+    } else {
+        ptr<uint8> buffer = hkl_mem_alloc(copy count);
+        unsafe {
+            ptr<uint8> file = net_open_file(str_start("/dev/urandom"), str_start("rb"));
+            if (file as int) == 0 {
+                panic("cannot read /dev/urandom");
+            }
+            net_read_file(copy buffer, 1, count as uint64, copy file);
+            net_close_file(copy file);
+            for (int i in 0..count) {
+                (borrow out).push(copy buffer[i]);
+            }
+        }
+        hkl_mem_free(copy buffer);
+    }
+    return out;
+}
+
+// ----- SHA-1 and HMAC -----
+//
+// The numbers of SHA-1 have 32 bits. They are kept in 64 bits and cut back after
+// every step, because arithmetic in hkl stops the program when a result does not fit.
+
+const uint64 low32 = 4294967295;
+
+uint64 rotate_left(copy uint64 value, copy uint64 places) {
+    return ((value << places) | (value >> (32 - places))) & low32;
+}
+
+List<uint8> sha1(ref List<uint8> message) {
+    mut uint64 h0 = 1732584193;
+    mut uint64 h1 = 4023233417;
+    mut uint64 h2 = 2562383102;
+    mut uint64 h3 = 271733878;
+    mut uint64 h4 = 3285377520;
+
+    // The message, a one bit, zeros, and the length in bits: a whole number of
+    // blocks of 64 bytes.
+    mut List<uint8> padded = deep message;
+    (borrow padded).push(128);
+    while (ref padded).len() % 64 != 56 {
+        (borrow padded).push(0);
+    }
+    uint64 bits = ((ref message).len() as uint64) * 8;
+    for (int i in 0..8) {
+        (borrow padded).push(((bits >> ((7 - i) as uint64 * 8)) & 255) as uint8);
+    }
+
+    mut List<uint64> w = new List<uint64>();
+    for (int i in 0..80) {
+        (borrow w).push(0);
+    }
+    for (int block in 0..((ref padded).len() / 64)) {
+        for (int i in 0..16) {
+            int at = block * 64 + i * 4;
+            w[i] = ((padded[at] as uint64) << 24) | ((padded[at + 1] as uint64) << 16) | ((padded[at + 2] as uint64) << 8) | (padded[at + 3] as uint64);
+        }
+        for (int i in 16..80) {
+            w[i] = rotate_left(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        }
+        mut uint64 a = copy h0;
+        mut uint64 b = copy h1;
+        mut uint64 c = copy h2;
+        mut uint64 d = copy h3;
+        mut uint64 e = copy h4;
+        for (int i in 0..80) {
+            mut uint64 f = 0;
+            mut uint64 k = 0;
+            if i < 20 {
+                f = (b & c) | ((~b & low32) & d);
+                k = 1518500249;
+            } else if i < 40 {
+                f = b ^ c ^ d;
+                k = 1859775393;
+            } else if i < 60 {
+                f = (b & c) | (b & d) | (c & d);
+                k = 2400959708;
+            } else {
+                f = b ^ c ^ d;
+                k = 3395469782;
+            }
+            uint64 next = (rotate_left(copy a, 5) + f + e + k + w[i]) & low32;
+            e = copy d;
+            d = copy c;
+            c = rotate_left(copy b, 30);
+            b = copy a;
+            a = copy next;
+        }
+        h0 = (h0 + a) & low32;
+        h1 = (h1 + b) & low32;
+        h2 = (h2 + c) & low32;
+        h3 = (h3 + d) & low32;
+        h4 = (h4 + e) & low32;
+    }
+
+    mut List<uint8> digest = new List<uint8>();
+    mut List<uint64> parts = new List<uint64>();
+    (borrow parts).push(copy h0);
+    (borrow parts).push(copy h1);
+    (borrow parts).push(copy h2);
+    (borrow parts).push(copy h3);
+    (borrow parts).push(copy h4);
+    for (int i in 0..5) {
+        for (int k in 0..4) {
+            (borrow digest).push(((parts[i] >> ((3 - k) as uint64 * 8)) & 255) as uint8);
+        }
+    }
+    return digest;
+}
+
+// HMAC-SHA1 (RFC 2104): a hash of the message that only someone with the key can make.
+List<uint8> hmac_sha1(ref List<uint8> key, ref List<uint8> message) {
+    mut List<uint8> block = deep key;
+    if (ref block).len() > 64 {
+        block = sha1(ref key);
+    }
+    while (ref block).len() < 64 {
+        (borrow block).push(0);
+    }
+    mut List<uint8> inner = new List<uint8>();
+    mut List<uint8> outer = new List<uint8>();
+    for (int i in 0..64) {
+        (borrow inner).push(block[i] ^ 54);
+        (borrow outer).push(block[i] ^ 92);
+    }
+    for (int i in 0..(ref message).len()) {
+        (borrow inner).push(copy message[i]);
+    }
+    List<uint8> first = sha1(ref inner);
+    for (int i in 0..(ref first).len()) {
+        (borrow outer).push(copy first[i]);
+    }
+    return sha1(ref outer);
+}
+
+// ----- Base32 and TOTP -----
+
+// The bytes a Base32 text stands for (RFC 4648: A-Z and 2-7). Spaces, `=` and the
+// case of the letters do not matter; that is how authenticator apps show a secret.
+List<uint8> base32_decode(ref str text) {
+    mut List<uint8> out = new List<uint8>();
+    mut uint64 held = 0;
+    mut int bits = 0;
+    for (int i in 0..(ref text).len()) {
+        int c = (ref text).byte(copy i) as int;
+        mut int value = -1;
+        if c >= 'A' && c <= 'Z' {
+            value = c - 'A';
+        } else if c >= 'a' && c <= 'z' {
+            value = c - 'a';
+        } else if c >= '2' && c <= '7' {
+            value = c - '2' + 26;
+        }
+        if value < 0 {
+            continue;
+        }
+        held = ((held << 5) | (value as uint64)) & 1099511627775;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            (borrow out).push(((held >> (bits as uint64)) & 255) as uint8);
+        }
+    }
+    return out;
+}
+
+// The code for one step of time (RFC 4226 and 6238): six digits.
+int totp(ref List<uint8> secret, copy int step) {
+    // The number of the step as eight bytes, the highest first.
+    mut List<uint8> counter = new List<uint8>();
+    for (int i in 0..8) {
+        (borrow counter).push((((step as uint64) >> ((7 - i) as uint64 * 8)) & 255) as uint8);
+    }
+    List<uint8> hash = hmac_sha1(ref secret, ref counter);
+    // Four bytes of the hash, from a place the hash itself names.
+    int at = (hash[19] & 15) as int;
+    uint64 number = (((hash[at] & 127) as uint64) << 24) | ((hash[at + 1] as uint64) << 16) | ((hash[at + 2] as uint64) << 8) | (hash[at + 3] as uint64);
+    return (number % 1000000) as int;
+}
+
+// Six digits, with zeros in front.
+String code_text(copy int code) {
+    mut String out = new String("");
+    mut int divisor = 100000;
+    while divisor > 0 {
+        (borrow out).push_byte(('0' + (code / divisor) % 10) as uint8);
+        divisor = divisor / 10;
+    }
+    return out;
+}
+
+// Whether two texts are the same, in a time that does not depend on where they differ.
+bool same_text(ref str first, ref str second) {
+    if (ref first).len() != (ref second).len() {
+        return false;
+    }
+    mut int different = 0;
+    for (int i in 0..(ref first).len()) {
+        different = different | (((ref first).byte(copy i) ^ (ref second).byte(copy i)) as int);
+    }
+    return different == 0;
+}
+
+// ----- the state of the server -----
+
+type Server {
+    List<uint8> secret;
+    // For every session: the second at which it ends.
+    Map<String, int> sessions;
+    // The newest step a code was accepted for. Every code is good once.
+    int last_step;
+    int failures;
+    int locked_until;
+}
+
+int now_seconds() {
+    return now_ms() / 1000;
+}
+
+// The step of time a code is the right one for, or -1. The step before and the one
+// after now count too. A step that was used is not accepted again.
+int step_of_code(ref Server server, ref str given) {
+    int step = now_seconds() / totp_step;
+    for (int offset in 0..3) {
+        int candidate = step - 1 + offset;
+        if candidate <= server.last_step {
+            continue;
+        }
+        if same_text(ref code_text(totp(ref server.secret, copy candidate)), ref given) {
+            return candidate;
+        }
+    }
+    return -1;
+}
+
+// A new session: its name is 16 random bytes.
+String open_session(borrow Server server) {
+    List<uint8> random = random_bytes(16);
+    mut String token = new String("");
+    for (int i in 0..16) {
+        push_hex(borrow token, copy random[i]);
+    }
+    (borrow server.sessions).insert(new String(ref token), now_seconds() + session_seconds);
+    return token;
+}
+
+int session_end(ref Server server, ref String token) {
+    int end = (ref server.sessions).at(ref token);
+    return end;
+}
+
+bool session_is_open(borrow Server server, ref str given) {
+    String token = new String(ref given);
+    if (ref token).len() == 0 || !(ref server.sessions).contains(ref token) {
+        return false;
+    }
+    if session_end(ref server, ref token) < now_seconds() {
+        (borrow server.sessions).remove(ref token);
+        return false;
+    }
+    return true;
+}
+
+// ----- HTTP -----
+
+type Request {
+    String method;
+    String path;
+    // The value of the `session` cookie, or an empty text.
+    String session;
+    String body;
+}
+
+// The value of a field of a form: `name=value&other=value`, with `+` for a space
+// and `%41` for a byte.
+String form_value(ref str body, ref str wanted) {
+    List<str> pairs = split(ref body, '&' as uint8);
+    for (int i in 0..(ref pairs).len()) {
+        str pair = copy pairs[i];
+        mut int equals = (ref pair).len();
+        for (int k in 0..(ref pair).len()) {
+            if (ref pair).byte(copy k) == '=' && equals == (ref pair).len() {
+                equals = copy k;
+            }
+        }
+        if equals == (ref pair).len() || pair[0..equals] != wanted {
+            continue;
+        }
+        str raw = pair[(equals + 1)..(ref pair).len()];
+        mut String value = new String("");
+        mut int at = 0;
+        while at < (ref raw).len() {
+            int c = (ref raw).byte(copy at) as int;
+            if c == '+' {
+                (borrow value).push_byte(' ' as uint8);
+            } else if c == '%' && at + 2 < (ref raw).len() + 0 {
+                (borrow value).push_byte((hex_digit((ref raw).byte(at + 1)) * 16 + hex_digit((ref raw).byte(at + 2))) as uint8);
+                at += 2;
+            } else {
+                (borrow value).push_byte(c as uint8);
+            }
+            at += 1;
+        }
+        return value;
+    }
+    return new String("");
+}
+
+int hex_digit(copy uint8 byte) {
+    int c = byte as int;
+    if c >= '0' && c <= '9' {
+        return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10;
+    }
+    return 0;
+}
+
+// Reads one request from a connection. Gives `none` if it is not one, or too large.
+Request? read_request(copy int client) {
+    int room = 16384;
+    ptr<uint8> buffer = hkl_mem_alloc(copy room);
+    mut String text = new String("");
+    mut int head_end = -1;
+    mut int wanted = -1;
+    while true {
+        int32 got = unsafe { net_receive(copy client, copy buffer, copy room, 0); };
+        if got <= 0 {
+            break;
+        }
+        for (int i in 0..(got as int)) {
+            (borrow text).push_byte(unsafe { copy buffer[i]; });
+        }
+        if head_end < 0 {
+            switch by find((ref text).as_str(), "\r\n\r\n") {
+                some at => { head_end = at + 4; }
+                none => {}
+            }
+        }
+        if head_end >= 0 && wanted < 0 {
+            wanted = head_end + content_length((ref text).as_str()[0..head_end]);
+        }
+        if (ref text).len() > 65536 || (wanted >= 0 && (ref text).len() >= wanted) {
+            break;
+        }
+    }
+    hkl_mem_free(copy buffer);
+    if head_end < 0 || wanted < 0 || (ref text).len() < wanted || (ref text).len() > 65536 {
+        return none;
+    }
+
+    str all = (ref text).as_str();
+    str head = all[0..head_end];
+    List<str> lines = split(ref head, 10);
+    List<str> first = split(trim(ref lines[0]), ' ' as uint8);
+    if (ref first).len() < 2 {
+        return none;
+    }
+    mut String session = new String("");
+    for (int i in 1..(ref lines).len()) {
+        str line = trim(ref lines[i]);
+        if (ref line).len() > 7 && (ref to_lower(ref line[0..7])).equals("cookie:") {
+            session = cookie_value(ref line[7..(ref line).len()], "session");
+        }
+    }
+    // The path without what follows a `?`.
+    str target = copy first[1];
+    mut int path_end = (ref target).len();
+    for (int i in 0..(ref target).len()) {
+        if (ref target).byte(copy i) == '?' && path_end == (ref target).len() {
+            path_end = copy i;
+        }
+    }
+    return new Request(new String(ref first[0]), new String(ref target[0..path_end]), move session, new String(ref all[head_end..wanted]));
+}
+
+// What the `Content-Length` header of a request says, or 0.
+int content_length(ref str head) {
+    List<str> lines = split(ref head, 10);
+    for (int i in 1..(ref lines).len()) {
+        str line = trim(ref lines[i]);
+        if (ref line).len() > 15 && (ref to_lower(ref line[0..15])).equals("content-length:") {
+            switch by parse_int(trim(ref line[15..(ref line).len()])) {
+                some length => {
+                    if length >= 0 {
+                        return length;
+                    }
+                }
+                none => {}
+            }
+        }
+    }
+    return 0;
+}
+
+// The value of one cookie in a `Cookie` header: `a=1; session=abc`.
+String cookie_value(ref str header, ref str wanted) {
+    List<str> cookies = split(ref header, ';' as uint8);
+    for (int i in 0..(ref cookies).len()) {
+        str cookie = trim(ref cookies[i]);
+        int name_length = (ref wanted).len();
+        if (ref cookie).len() > name_length && cookie[0..name_length] == wanted && (ref cookie).byte(copy name_length) == '=' {
+            return new String(ref cookie[(name_length + 1)..(ref cookie).len()]);
+        }
+    }
+    return new String("");
+}
+
+// Sends an answer. `extra` is further header lines, each ending in "\r\n".
+void respond(copy int client, ref str status, ref str extra, ref str body) {
+    int length = (ref body).len();
+    String message = format "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n{extra}\r\n{body}";
+    mut int sent = 0;
+    while sent < (ref message).len() {
+        ptr<uint8> rest = ((str_start((ref message).as_str()) as int) + sent) as ptr<uint8>;
+        int32 done = unsafe { net_send(copy client, copy rest, (ref message).len() - sent, 0); };
+        if done <= 0 {
+            return;
+        }
+        sent += done as int;
+    }
+}
+
+// ----- the pages -----
+
+String page(ref str title, ref str inside) {
+    return format "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1>{inside}</body></html>";
+}
+
+String login_page(ref str message) {
+    return page("Log in", ref format "<p>{message}</p><form method=\"post\" action=\"/login\"><p><label>Name <input name=\"name\" autocomplete=\"username\"></label></p><p><label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\"></label></p><p><label>Code from your app <input name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" autocomplete=\"one-time-code\"></label></p><p><button>Log in</button></p></form>");
+}
+
+// Answers one request.
+void handle(borrow Server server, copy int client, ref Request request) {
+    bool is_get = (ref request.method).equals("GET");
+    bool is_post = (ref request.method).equals("POST");
+    bool logged_in = session_is_open(borrow server, (ref request.session).as_str());
+
+    if is_get && (ref request.path).equals("/") {
+        if logged_in {
+            respond(copy client, "200 OK", "", ref page("Welcome", "<p>You are logged in with a password and a code.</p><p><a href=\"/secret\">The secret page</a></p><form method=\"post\" action=\"/logout\"><button>Log out</button></form>"));
+        } else {
+            respond(copy client, "200 OK", "", ref login_page("Name, password, and the six digits your authenticator app shows."));
+        }
+        return;
+    }
+
+    if is_get && (ref request.path).equals("/secret") {
+        if !logged_in {
+            respond(copy client, "303 See Other", "Location: /\r\n", "");
+            return;
+        }
+        respond(copy client, "200 OK", "", ref page("The secret page", "<p>Only someone who knew the password and had the app got here.</p><p><a href=\"/\">Back</a></p>"));
+        return;
+    }
+
+    if is_post && (ref request.path).equals("/logout") {
+        (borrow server.sessions).remove(ref request.session);
+        respond(copy client, "303 See Other", "Location: /\r\nSet-Cookie: session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict\r\n", "");
+        return;
+    }
+
+    if is_post && (ref request.path).equals("/login") {
+        int now = now_seconds();
+        if now < server.locked_until {
+            respond(copy client, "429 Too Many Requests", "", ref login_page("Too many wrong tries. Wait a minute."));
+            return;
+        }
+        str body = (ref request.body).as_str();
+        String name = form_value(ref body, "name");
+        String password = form_value(ref body, "password");
+        String code = form_value(ref body, "code");
+        // All three are looked at, whichever is wrong: the answer says nothing about which.
+        bool name_good = same_text(ref name, ref user_name);
+        bool password_good = same_text(ref password, ref user_password);
+        int step = step_of_code(ref server, ref code);
+        if name_good && password_good && step >= 0 {
+            // The code is used up: it does not open a second session.
+            server.last_step = copy step;
+            server.failures = 0;
+            String token = open_session(borrow server);
+            respond(copy client, "303 See Other", ref format "Location: /\r\nSet-Cookie: session={token}; Path=/; HttpOnly; SameSite=Strict\r\n", "");
+            return;
+        }
+        server.failures += 1;
+        if server.failures >= max_failures {
+            server.failures = 0;
+            server.locked_until = now + lock_seconds;
+        }
+        respond(copy client, "401 Unauthorized", "", ref login_page("That did not fit. Try again."));
+        return;
+    }
+
+    respond(copy client, "404 Not Found", "", ref page("Not found", "<p>There is nothing here.</p>"));
+}
+
+// ----- listening -----
+
+// A socket that listens on this machine only, or -1.
+int listen_on(copy int number) {
+    if on_windows() {
+        ptr<uint8> data = hkl_mem_alloc(512);
+        int32 started = unsafe { net_startup(514, copy data); };
+        hkl_mem_free(copy data);
+        if started != 0 {
+            return -1;
+        }
+    }
+    int32 opened = unsafe { net_socket(2, 1, 0); };
+    if opened < 0 {
+        return -1;
+    }
+    int handle = opened as int;
+    // After a restart the port may be taken at once again.
+    if !on_windows() {
+        mut int32 yes = 1;
+        int32 level = if on_macos() { 65535; } else { 1; };
+        int32 option = if on_macos() { 4; } else { 2; };
+        unsafe {
+            net_option(copy handle, copy level, copy option, (borrow yes) as ptr<uint8>, 4);
+        }
+    }
+    // The address: the kind (internet), the port, and 127.0.0.1, in 16 bytes.
+    ptr<uint8> address = hkl_mem_alloc(16);
+    unsafe {
+        for (int i in 0..16) {
+            address[i] = 0;
+        }
+        if on_macos() {
+            address[0] = 16;
+            address[1] = 2;
+        } else {
+            address[0] = 2;
+        }
+        address[2] = (number / 256) as uint8;
+        address[3] = (number % 256) as uint8;
+        address[4] = 127;
+        address[7] = 1;
+    }
+    int32 bound = unsafe { net_bind(copy handle, copy address, 16); };
+    hkl_mem_free(copy address);
+    if bound != 0 {
+        return -1;
+    }
+    int32 listening = unsafe { net_listen(copy handle, 16); };
+    if listening != 0 {
+        return -1;
+    }
+    return handle;
+}
+
+int main() {
+    mut Server server = new Server(base32_decode(ref totp_secret), new Map<String, int>(), 0, 0, 0);
+    if (ref server.secret).len() < 10 {
+        eprintln("the secret is too short: it needs at least 16 Base32 characters");
+        return 2;
+    }
+    int listener = listen_on(copy port);
+    if listener < 0 {
+        eprintln(ref format "cannot listen on port {port}");
+        return 1;
+    }
+    println(ref format "listening on http://127.0.0.1:{port}/");
+    println(ref format "name: {user_name}   password: {user_password}");
+    println("add this to an authenticator app (as a QR code, or type the secret in):");
+    println(ref format "  otpauth://totp/hkl:{user_name}?secret={totp_secret}&issuer=hkl&algorithm=SHA1&digits=6&period={totp_step}");
+    hkl_flush();
+
+    // One connection after the other.
+    while true {
+        int32 accepted = unsafe { net_accept(copy listener, 0 as ptr<uint8>, 0 as ptr<uint8>); };
+        if accepted < 0 {
+            continue;
+        }
+        int client = accepted as int;
+        switch by read_request(copy client) {
+            some request => { handle(borrow server, copy client, ref request); }
+            none => { respond(copy client, "400 Bad Request", "", ref page("Bad request", "<p>That was not a request this server understands.</p>")); }
+        }
+        unsafe {
+            net_close(copy client);
+        }
+    }
+    return 0;
+}
