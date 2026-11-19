@@ -4,3 +4,5 @@
 /examples/*.ll
 build/
 /src_legacy/target
+# A test case writes this file where the tests are run.
+/note.txt
