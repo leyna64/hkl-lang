@@ -1,9 +1,8 @@
 # hkl language specification (draft 0)
 
-Status: the whole compiler pipeline is implemented in Rust: lexer, parser, name
-resolution, type checker, borrow checker and C code generator. `cargo run -- run
-examples/hello.hkl` compiles a program to C, builds it with clang and runs it. The
-compiler has not been rewritten in hkl yet.
+Status: the compiler is written in hkl (`src/`) and compiles itself. `bootstrap.ps1`
+builds it with clang alone; `build\hklc run examples/hello.hkl` then compiles a program
+to LLVM IR, builds it with clang and runs it. See "The compiler" near the end.
 
 ## Purpose
 
@@ -1314,42 +1313,38 @@ The built-in declarations and the standard library are described under "Modules 
 `List` and `String` use `unsafe`, `ptr<T>` and the built-in functions for raw memory
 (`hkl_mem_alloc`, `hkl_mem_realloc`, `hkl_mem_free`), the way Rust's standard library does.
 
-## Compiler plan
+## The compiler
 
-1. Compiler written in Rust. It first emitted C, now LLVM IR. Done: lexer, parser, name resolution, type
-   checker, interfaces and generics, C code generation, modules, borrow checker.
-2. Done: imports with per-file visibility, packages, and a standard library with text
-   helpers, files, command-line arguments, running commands, and a map.
-   The compiler reports every syntax error of a run, not only the first: after one it
-   skips to the end of the statement or declaration and goes on. Names and types are
-   only checked once the syntax is right.
-   `hklc build --debug` builds for a debugger: no optimisation, and debug information
-   for every function, statement and variable, so a debugger for native code steps
-   through the hkl source and shows its variables. The VS Code extension uses it for F5.
-4. Done: the compiler generates LLVM IR instead of C.
-5. Done: the runtime is written in hkl. Nothing in the project is C any more; a
-   program relies on the C library and on clang to build it.
-3. Rewrite the compiler in hkl. Started: the compiler written in hkl is the package in
-   `compiler/`. It is ported stage by stage from the Rust source. Every stage that
-   exists in both prints its result in a fixed form (`hklc tokens file.hkl` for the
-   lexer, `hklc tree file.hkl` for the parser, `hklc linked file.hkl` for a whole
-   program), and a test runs both compilers on
-   every hkl file in the repository, on a list of hard cases, and on broken and
-   damaged programs, and compares what they print line for line. Done so far: the
-   lexer, the syntax tree and the parser, and reading the files of a program and
-   linking them into one module (`hklc linked file.hkl`), and name resolution
-   (`hklc resolved file.hkl`), and putting constants, aliases, `format` and `auto` in
-   (`hklc expanded file.hkl`), the type checker (`hklc typed file.hkl`) and the borrow checker
-   (`hklc borrowed file.hkl`), and code generation (`hklc ir file.hkl`: the LLVM IR of both
-   compilers is the same text). The compiler written in hkl has `check`, `emit-llvm`,
-   `build` and `run` like the one written in Rust, and it compiles itself: the compiler
-   it builds writes the same code for its own source again. `tests/corpus` holds every program the
-   tests of the Rust compiler check; both compilers must agree on all of them.
-   The compiler written in hkl carries the standard library in itself, with
-   `embed`; if `HKL_STD` names a directory, it reads the library from there instead. The stages that change the tree (linking, and putting in
-   constants, aliases, `format` and `auto`) change it in place, through
-   `switch by borrow`.
-6. Planned: concurrency, in the order given under "Concurrency".
+The compiler is written in hkl. Its source is the package in `src/`.
+
+- **Building it.** It takes a compiler to build the compiler, so `bootstrap/` holds the
+  LLVM IR that the compiler writes for its own source. `bootstrap.ps1` (or
+  `bootstrap.sh`) lets clang turn that into a first compiler, which builds the real one
+  from `src/` into `build/hklc`. Nothing but clang is needed. With `-Update` (`update`)
+  the script writes `bootstrap/` anew; that is done, and committed, when `src/` starts
+  to use something the compiler in `bootstrap/` does not know. The IR is written for
+  one system: so far there is the one for Windows, in both ways LLVM writes pointers.
+- **Stages.** Reading the files of a program and linking them into one module, name
+  resolution, putting in constants, aliases, `format` and `auto`, the type checker, the
+  borrow checker, and code generation to LLVM IR, which clang compiles. A program
+  relies on the C library and nothing else; the runtime is written in hkl, in
+  `std/builtin.hkl`.
+- **Commands.** `check`, `emit-llvm`, `build [-o exe]`, `run`, with `--release`,
+  `--debug`, `--shared-libc` and `--keep-llvm`. Each stage can also print its result in
+  a fixed form: `tokens`, `tree`, `linked`, `resolved`, `expanded`, `typed`, `borrowed`,
+  `ir`.
+- **The standard library** is part of the compiler (`embed`); if `HKL_STD` names a
+  directory, it is read from there instead.
+- **Tests.** `tests/cases` holds programs, each with a `.expect` file that says what
+  `hklc check` prints for it and, for a program that is run, what it prints and how it
+  ends. `tests/runner.hkl` does all of them; `test.ps1` (`test.sh`) builds and runs it,
+  checks the examples, and says whether `bootstrap/` is up to date.
+- **The language server** for editors is written in hkl too, in `lsp/server`, on top
+  of the compiler's own stages.
+- **History.** The first compiler was written in Rust: it first emitted C, then LLVM IR.
+  The compiler in hkl was ported from it stage by stage and compared with it on every
+  test program until both wrote the same LLVM IR, text for text. The Rust compiler is
+  kept in `src_legacy/`, frozen, to look things up in; nothing is built from it.
 
 ## Open questions
 
