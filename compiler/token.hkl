@@ -11,7 +11,8 @@ public type Span {
 
 // Reserved words that are not type names.
 public enum Kw {
-    Type, Enum, Interface, Extend, With, Auto, Mut, Const, Format, Embed, Mode, New, Return,
+    Type, Enum, Interface, Extend, With, Auto, Mut, Const, Format, Embed, Routine, Invoke,
+    Group, Live, Wait, Cancel, Mode, New, Return,
     Switch, By, Default, If, Else, While, For, In, Break, Continue, Copy, Deep, Ref,
     Borrow, Move, Dynamic, Function, Failable, Errorable, Heap, Stack, Ptr, Import,
     Public, Unsafe, Extern, As, True, False, NoneValue, SelfValue,
@@ -75,6 +76,12 @@ public Kw? kw_from_word(ref str word) {
         "const" => { return Kw::Const; }
         "format" => { return Kw::Format; }
         "embed" => { return Kw::Embed; }
+        "routine" => { return Kw::Routine; }
+        "invoke" => { return Kw::Invoke; }
+        "group" => { return Kw::Group; }
+        "live" => { return Kw::Live; }
+        "wait" => { return Kw::Wait; }
+        "cancel" => { return Kw::Cancel; }
         "mode" => { return Kw::Mode; }
         "new" => { return Kw::New; }
         "return" => { return Kw::Return; }
@@ -153,6 +160,12 @@ public str kw_word(copy Kw kw) {
         Kw::Const => "const",
         Kw::Format => "format",
         Kw::Embed => "embed",
+        Kw::Routine => "routine",
+        Kw::Invoke => "invoke",
+        Kw::Group => "group",
+        Kw::Live => "live",
+        Kw::Wait => "wait",
+        Kw::Cancel => "cancel",
         Kw::Mode => "mode",
         Kw::New => "new",
         Kw::Return => "return",

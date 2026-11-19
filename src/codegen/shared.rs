@@ -234,6 +234,7 @@ impl<'a> Gen<'a> {
     /// Queues an instance for generation, unless it already is.
     pub(super) fn request(&mut self, instance: Instance<'a>) {
         if self.emitted.insert(instance.c.clone()) {
+            self.instances.insert(instance.c.clone(), instance.decl);
             self.pending.push(instance);
         }
     }

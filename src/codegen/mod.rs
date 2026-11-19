@@ -29,6 +29,7 @@ mod expr;
 mod glue;
 mod shared;
 mod stmt;
+mod task;
 
 use std::collections::{HashMap, HashSet};
 
@@ -115,6 +116,11 @@ pub fn generate_with(
         owned: HashMap::new(),
         defer: None,
         call_consumes: Vec::new(),
+        instances: HashMap::new(),
+        capture_span: None,
+        captured: None,
+        fn_group: None,
+        tasks: 0,
         meta: Vec::new(),
         dbg_files: HashMap::new(),
         dbg_types: HashMap::new(),
@@ -242,6 +248,7 @@ struct FnState {
     owned: HashMap<String, String>,
     defer: Option<Vec<String>>,
     call_consumes: Vec<String>,
+    fn_group: Option<(String, String)>,
     dbg_scope: Option<String>,
     dbg_loc: Option<String>,
     dbg_line: u64,
@@ -300,6 +307,18 @@ struct Gen<'a> {
     defer: Option<Vec<String>>,
     /// The temporaries that the next call takes over.
     call_consumes: Vec<String>,
+
+    // Tasks.
+    /// The declaration behind every function that was asked for, by its name in the output.
+    instances: HashMap<String, &'a FnDecl>,
+    /// The call that is not written out but kept, because an `invoke` starts it as a task.
+    capture_span: Option<Span>,
+    captured: Option<task::Captured>,
+    /// The group of the tasks that belong to the function being generated: its slot,
+    /// and the flag that says whether it was made.
+    fn_group: Option<(String, String)>,
+    /// How many tasks were written so far.
+    tasks: u32,
 
     // For a debugger.
     /// The metadata nodes, in order: node `i` is `!i`.

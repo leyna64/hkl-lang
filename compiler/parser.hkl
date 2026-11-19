@@ -454,6 +454,14 @@ ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_pub
     if at_kw(ref p, Kw::Mut) {
         return ItemKind::Global(parse_var_decl(borrow p)?);
     }
+    if at_kw(ref p, Kw::Routine) {
+        Routine spec = parse_routine_spec(borrow p)?;
+        RetSpec ret = parse_ret_spec(borrow p)?;
+        String name = ident(borrow p, "a name")?;
+        mut FnDecl decl = fn_rest(borrow p, copy start, copy is_public, move ret, move name, false)?;
+        decl.as_routine = move spec;
+        return ItemKind::Fn(move decl);
+    }
     if at_kw(ref p, Kw::Const) {
         bump(borrow p);
         Type ty = parse_type(borrow p)?;
@@ -725,13 +733,46 @@ List<FnDecl>!Diag parse_method_list(borrow Parser p, copy bool allow_no_body) {
 FnDecl!Diag parse_method(borrow Parser p, copy bool allow_no_body) {
     Span start = span(ref p);
     bool is_public = eat_kw(borrow p, Kw::Public);
+    mut Routine? spec = none;
+    if at_kw(ref p, Kw::Routine) {
+        spec = parse_routine_spec(borrow p)?;
+    }
     RetSpec ret = parse_ret_spec(borrow p)?;
     // A method named `new` is the constructor called by `new T(...)`.
     mut String name = new String("new");
     if !eat_kw(borrow p, Kw::New) {
         name = ident(borrow p, "a function name")?;
     }
-    return fn_rest(borrow p, copy start, copy is_public, move ret, move name, copy allow_no_body);
+    mut FnDecl decl = fn_rest(borrow p, copy start, copy is_public, move ret, move name, copy allow_no_body)?;
+    decl.as_routine = move spec;
+    return decl;
+}
+
+// `routine`, with what may follow it in `<` `>`: the live values, or `none`, and
+// then the size of the stack in kilobytes.
+Routine!Diag parse_routine_spec(borrow Parser p) {
+    expect_kw(borrow p, Kw::Routine)?;
+    mut heap<Expr>? stack_size = none;
+    if eat(borrow p, Punct::Lt) {
+        if !eat_kw(borrow p, Kw::NoneValue) {
+            return expected(ref p, "`none`: live values are not part of the language yet");
+        }
+        expect(borrow p, Punct::Gt)?;
+        if eat(borrow p, Punct::Lt) {
+            Expr size = parse_primary(borrow p)?;
+            bool fits = switch by size.kind {
+                ExprKind::Int => true,
+                ExprKind::Path segments => (ref segments).len() == 1,
+                default => false,
+            };
+            if !fits {
+                return problem("the size of the stack is a whole number or a constant, in kilobytes", copy size.span);
+            }
+            stack_size = heap move size;
+            expect(borrow p, Punct::Gt)?;
+        }
+    }
+    return new Routine(move stack_size);
 }
 
 // The result of a function: an optional passing mode, then the type.
@@ -822,7 +863,7 @@ FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy bool is_public, move 
     if variadic && has_body {
         return problem("only a C function, declared in `extern`, takes more arguments with `...`", since(ref p, copy start));
     }
-    return new FnDecl(copy is_public, move ret, move name, move generics, move params, move body, move c_name, since(ref p, copy start), copy variadic);
+    return new FnDecl(copy is_public, move ret, move name, move generics, move params, move body, move c_name, since(ref p, copy start), copy variadic, none);
 }
 
 bool at_mode(ref Parser p) {
@@ -882,7 +923,7 @@ bool can_start_type(ref Parser p) {
     if at_prim(ref p) || is_type_ident(ref p, 0) || at(ref p, Punct::LParen) {
         return true;
     }
-    if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Errorable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) || at_kw(ref p, Kw::Dynamic) {
+    if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Errorable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) || at_kw(ref p, Kw::Dynamic) || at_kw(ref p, Kw::Group) {
         return true;
     }
     // `function<...>` is a type; `function int(...) { ... }` is a closure.
@@ -973,6 +1014,13 @@ Type!Diag parse_base_type(borrow Parser p) {
             return new Type(TypeKind::Primitive(copy found), since(ref p, copy start));
         }
         default => {}
+    }
+    // `group` is the type of a group of tasks.
+    if at_kw(ref p, Kw::Group) {
+        bump(borrow p);
+        mut List<String> segments = new List<String>();
+        (borrow segments).push(new String("Group"));
+        return new Type(TypeKind::Path(new TypePath(move segments, new List<Type>())), since(ref p, copy start));
     }
     if at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) {
         bool is_failable = at_kw(ref p, Kw::Failable);
@@ -1138,7 +1186,7 @@ bool only_starts_type(ref Parser p, copy int index) {
         Tok::Primitive => true,
         default => false,
     };
-    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function);
+    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function) || tok_is_kw(ref tok, Kw::Group);
 }
 
 Stmt!Diag parse_stmt(borrow Parser p) {
@@ -1206,11 +1254,28 @@ VarDecl!Diag parse_var_decl(borrow Parser p) {
 
 VarDecl!Diag var_decl_rest(borrow Parser p, copy Span start, copy bool constant, copy bool mutable, copy Storage storage, move Type ty, move String name) {
     mut Expr? init = none;
+    mut bool has_init = false;
     if eat(borrow p, Punct::Eq) {
         init = parse_expr(borrow p)?;
+        has_init = true;
+    }
+    // `group tasks;` is a group with no tasks in it yet.
+    if !has_init && is_group_type(ref ty) {
+        init = new Expr(ExprKind::New(deep ty, new List<Expr>()), copy ty.span);
     }
     expect(borrow p, Punct::Semi)?;
     return new VarDecl(copy constant, copy mutable, copy storage, move ty, move name, move init, since(ref p, copy start));
+}
+
+// Whether the type is `Group`, as `group` is read: the type of a group of tasks.
+bool is_group_type(ref Type ty) {
+    switch by ty.kind {
+        TypeKind::Path path => {
+            return (ref path.segments).len() == 1 && (ref path.segments[0]).equals("Group") && (ref path.generics).len() == 0;
+        }
+        default => {}
+    }
+    return false;
 }
 
 // ----- expressions -----
@@ -1406,6 +1471,26 @@ Expr!Diag parse_unary(borrow Parser p) {
         bump(borrow p);
         Expr inner = parse_unary(borrow p)?;
         return new Expr(ExprKind::Passed(copy passing, heap move inner), since(ref p, copy start));
+    }
+    if eat_kw(borrow p, Kw::Invoke) {
+        Expr call = parse_postfix(borrow p)?;
+        bool is_call = switch by call.kind {
+            ExprKind::Call => true,
+            ExprKind::MethodCall => true,
+            default => false,
+        };
+        if !is_call {
+            return problem("`invoke` starts the call of a routine as a task: `invoke work(1)`", copy call.span);
+        }
+        mut heap<Expr>? tasks = none;
+        if eat_kw(borrow p, Kw::In) {
+            tasks = heap parse_unary(borrow p)?;
+        }
+        return new Expr(ExprKind::Invoke(heap move call, move tasks), since(ref p, copy start));
+    }
+    if eat_kw(borrow p, Kw::Wait) {
+        Expr inner = parse_unary(borrow p)?;
+        return new Expr(ExprKind::Wait(heap move inner), since(ref p, copy start));
     }
     return parse_postfix(borrow p);
 }

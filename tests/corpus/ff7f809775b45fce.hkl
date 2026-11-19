@@ -1,0 +1,21 @@
+
+routine int checksum(ref str text) {
+    mut int sum = 0;
+    for (int i in 0..(ref text).len()) {
+        sum += (ref text).byte(copy i) as int;
+    }
+    return sum;
+}
+routine String label(copy int n) { return format "task {n}"; }
+routine int twice(ref int n) { return n * 2; }
+routine void add(borrow int total, copy int n) { total += n; }
+routine int! risky(copy int n) { if n > 2 { return Error::InvalidArgument; } return n; }
+
+int plain(copy int n) { return n; }
+routine void nothing() { }
+int main() {
+group g; for (int i in 0..3) { int inner = 5; invoke twice(ref inner) in g; }
+return 0;
+}
+
+import std::io; import std::list; import std::string;

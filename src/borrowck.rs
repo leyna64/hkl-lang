@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diag::Diag;
 use crate::token::{PrimTy, Span};
-use crate::typeck::{strip, Naming, Ty, TypeInfo};
+use crate::typeck::{strip, InvokeKind, Naming, Ty, TypeInfo};
 
 pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>) -> Vec<Diag> {
     let mut c = Checker {
@@ -45,6 +45,11 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
         discard: false,
         loop_depths: Vec::new(),
         parts: vec![Vec::new()],
+        invoke_call: None,
+        invoke_args: Vec::new(),
+        invoke_holder: None,
+        invoke_sites: HashSet::new(),
+        fn_tasks: None,
     };
     for item in &module.items {
         match &item.kind {
@@ -131,6 +136,11 @@ struct Var {
     /// Stands for a value that is not stored in a variable. It is gone at the end of
     /// the statement that made it.
     temp: bool,
+    /// The variable of a `for` loop over a range that the body cannot change: it has
+    /// another value in every round.
+    counter: bool,
+    /// A group that tasks were put into, or what stands for the tasks of a function.
+    tasks: bool,
     /// Stands for the place where a closure keeps what it captures.
     env: bool,
 }
@@ -176,6 +186,17 @@ struct Checker<'a> {
     /// The parts of variables that loans are on: each is the fields that lead to it.
     /// The first one is empty and stands for a whole variable.
     parts: Vec<Vec<String>>,
+    /// The call that the `invoke` being checked starts as a task.
+    invoke_call: Option<Span>,
+    /// What the arguments of that call refer to.
+    invoke_args: Vec<Loan>,
+    /// The group the task of the last `invoke` went into.
+    invoke_holder: Option<usize>,
+    /// The places that tasks write their results to: the group, the variable, the
+    /// part of it, and where the `invoke` is written.
+    invoke_sites: HashSet<(usize, usize, u32, u32)>,
+    /// What stands for the tasks that belong to the function being checked.
+    fn_tasks: Option<usize>,
 }
 
 /// The names a pattern gives to parts of the value it matches.
@@ -307,6 +328,8 @@ impl<'a> Checker<'a> {
             alive_until: 0,
             temp: false,
             env: false,
+            counter: false,
+            tasks: false,
         });
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(id);
@@ -330,6 +353,8 @@ impl<'a> Checker<'a> {
             alive_until: 0,
             temp: true,
             env: false,
+            counter: false,
+            tasks: false,
         });
         id
     }
@@ -351,6 +376,8 @@ impl<'a> Checker<'a> {
             alive_until: 0,
             temp: false,
             env: true,
+            counter: false,
+            tasks: false,
         });
         id
     }
@@ -461,10 +488,11 @@ impl<'a> Checker<'a> {
     fn read(&mut self, id: usize, part: u32, span: Span) -> Vec<Loan> {
         self.check_set(id, span);
         if let Some(holder) = self.blocker(id, part, false, span.start) {
-            let msg = format!(
-                "`{}` cannot be used here: `{holder}` has borrowed it for changing and is still in use",
-                self.vars[id].name
-            );
+            let name = &self.vars[id].name;
+            let msg = match self.by_tasks(holder) {
+                Some(why) => format!("`{name}` cannot be used here: {why}"),
+                None => format!("`{name}` cannot be used here: `{holder}` has borrowed it for changing and is still in use"),
+            };
             self.err(msg, span);
         }
         self.vars[id].holds.clone()
@@ -545,6 +573,8 @@ impl<'a> Checker<'a> {
         self.scopes.clear();
         self.loops.clear();
         self.last_use.clear();
+        self.fn_tasks = None;
+        self.invoke_sites.clear();
         self.diverged = false;
         self.returns_ref = matches!(f.ret_mode, Mode::Ref | Mode::Borrow);
         self.returns_view = self.returns_ref || self.syntax_view(&f.ret, &mut HashSet::new());
@@ -618,6 +648,13 @@ impl<'a> Checker<'a> {
             | ExprKind::Mode { expr: inner, .. }
             | ExprKind::Heap(inner)
             | ExprKind::Unary { expr: inner, .. } => self.mentions(inner, loop_end),
+            ExprKind::Wait(inner) => self.mentions(inner, loop_end),
+            ExprKind::Invoke { call, group } => {
+                self.mentions(call, loop_end);
+                if let Some(group) = group {
+                    self.mentions(group, loop_end);
+                }
+            }
             ExprKind::Index { recv: a, index: b }
             | ExprKind::Binary { lhs: a, rhs: b, .. }
             | ExprKind::Assign { target: a, value: b, .. }
@@ -684,7 +721,13 @@ impl<'a> Checker<'a> {
                         Some(init) => (State::Set, self.expr(init)),
                         None => (State::Unset, Vec::new()),
                     };
-                    self.declare(&decl.name, state, kind, holds);
+                    let id = self.declare(&decl.name, state, kind, holds);
+                    // `int n = invoke work();`: the task writes `n` when it is done.
+                    if let Some(init) = &decl.init {
+                        if self.info.invokes.get(&init.span) == Some(&InvokeKind::Place) {
+                            self.result_into(id, 0, false, init.span.start, decl.span);
+                        }
+                    }
                     Vec::new()
                 }
                 // The last statement gives the block its value, if anything uses it.
@@ -802,7 +845,10 @@ impl<'a> Checker<'a> {
             Mode::Borrow => {
                 self.check_set(id, span);
                 if let Some(holder) = self.blocker(id, part, true, span.start) {
-                    let msg = format!("`{name}` cannot be borrowed for changing: `{holder}` still refers to it");
+                    let msg = match self.by_tasks(holder) {
+                        Some(why) => format!("`{name}` cannot be borrowed for changing: {why}"),
+                        None => format!("`{name}` cannot be borrowed for changing: `{holder}` still refers to it"),
+                    };
                     self.err(msg, span);
                 }
                 match self.vars[id].kind {
@@ -841,7 +887,10 @@ impl<'a> Checker<'a> {
                     return holds;
                 }
                 if let Some(holder) = self.blocker(id, 0, true, span.start) {
-                    let msg = format!("`{name}` cannot be moved: `{holder}` still refers to it");
+                    let msg = match self.by_tasks(holder) {
+                        Some(why) => format!("`{name}` cannot be moved: {why}"),
+                        None => format!("`{name}` cannot be moved: `{holder}` still refers to it"),
+                    };
                     self.err(msg, span);
                 }
                 // A `ref` is copied when it is passed on; everything else is gone afterwards.
@@ -1014,12 +1063,14 @@ impl<'a> Checker<'a> {
                 });
                 Vec::new()
             }
-            ExprKind::For { var, iter, body, .. } => {
+            ExprKind::For { mutable, var, iter, body, .. } => {
                 let loans = self.expr(iter);
                 let end = expr.span.end;
+                let counter = !*mutable && matches!(iter.kind, ExprKind::Range { .. });
                 self.repeat(|c| {
                     c.open_scope();
                     let id = c.declare(var, State::Set, Kind::Value, loans.clone());
+                    c.vars[id].counter = counter;
                     // The collection stays borrowed for the whole loop. What a `next`
                     // method hands out belongs to the loop; anything else is a view.
                     c.vars[id].view = !loans.is_empty() && !c.info.iterations.contains(&iter.span);
@@ -1031,6 +1082,27 @@ impl<'a> Checker<'a> {
                 Vec::new()
             }
             ExprKind::Switch { subject, arms } => self.switch(subject, arms, discard),
+            ExprKind::Invoke { call, group } => self.invoke(call, group.as_deref(), expr),
+            ExprKind::Wait(inner) => {
+                if matches!(inner.kind, ExprKind::Invoke { .. }) {
+                    return self.expr(inner);
+                }
+                let is_group = matches!(self.info.types.get(&inner.span).map(strip), Some(Ty::Named(name, _)) if name == "Group");
+                if is_group {
+                    self.expr(inner);
+                    // The tasks are done: what they borrowed is free again.
+                    if let Some(id) = self.root(peel(inner)) {
+                        if !self.vars[id].from_caller {
+                            self.vars[id].holds.clear();
+                            self.vars[id].alive_until = 0;
+                        }
+                    }
+                    return Vec::new();
+                }
+                // The handle is used up.
+                let loans = self.tail(inner);
+                if self.is_view(expr) { loans } else { Vec::new() }
+            }
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     // Returning a place from a function that returns a reference refers to that place.
@@ -1156,6 +1228,7 @@ impl<'a> Checker<'a> {
         let loops = std::mem::take(&mut self.loops);
         let loop_depths = std::mem::take(&mut self.loop_depths);
         let last_use = std::mem::take(&mut self.last_use);
+        let fn_tasks = self.fn_tasks.take();
         let outer = (self.diverged, self.returns_view, self.returns_ref, self.discard);
 
         self.diverged = false;
@@ -1201,12 +1274,151 @@ impl<'a> Checker<'a> {
         self.loops = loops;
         self.loop_depths = loop_depths;
         self.last_use = last_use;
+        self.fn_tasks = fn_tasks;
         (self.diverged, self.returns_view, self.returns_ref, self.discard) = outer;
+    }
+
+    // ----- tasks -----
+
+    /// If the variable named `holder` is a group with tasks: why what its tasks took
+    /// cannot be used yet.
+    fn by_tasks(&self, holder: &str) -> Option<String> {
+        if !self.vars.iter().any(|var| var.tasks && !var.dead && var.name == holder) {
+            return None;
+        }
+        Some(if holder == "the tasks of this function" {
+            "a task of this function may still be using it. A task that is started without a group runs until the function returns".to_string()
+        } else {
+            format!("a task of `{holder}` may still be using it. It is free again after `wait {holder};`")
+        })
+    }
+
+    /// What stands for the tasks that belong to the function being checked. They are
+    /// waited for before the function returns, so they may refer to what lives that long.
+    fn fn_tasks(&mut self) -> usize {
+        if let Some(id) = self.fn_tasks {
+            return id;
+        }
+        self.vars.push(Var {
+            name: "the tasks of this function".to_string(),
+            depth: 0,
+            state: State::Set,
+            kind: Kind::Value,
+            from_caller: false,
+            view: false,
+            holds: Vec::new(),
+            dead: false,
+            alive_until: u32::MAX,
+            temp: false,
+            env: false,
+            counter: false,
+            tasks: true,
+        });
+        self.fn_tasks = Some(self.vars.len() - 1);
+        self.vars.len() - 1
+    }
+
+    /// `invoke work(ref x) in tasks`: what the arguments refer to stays borrowed by
+    /// the group until it is waited for.
+    fn invoke(&mut self, call: &Expr, group: Option<&Expr>, expr: &Expr) -> Vec<Loan> {
+        let kind = self.info.invokes.get(&expr.span).copied().unwrap_or(InvokeKind::Discard);
+        self.invoke_call = Some(call.span);
+        self.invoke_args = Vec::new();
+        self.expr(call);
+        self.invoke_call = None;
+        let args = std::mem::take(&mut self.invoke_args);
+        self.invoke_holder = None;
+        // `wait invoke ...`: the task is done before anything else happens.
+        if kind == InvokeKind::Sync {
+            return Vec::new();
+        }
+        let holder = match group {
+            Some(group) => {
+                self.expr(group);
+                self.root(peel(group))
+            }
+            None => Some(self.fn_tasks()),
+        };
+        let Some(holder) = holder else { return Vec::new() };
+        self.invoke_holder = Some(holder);
+        let keeper = self.vars[holder].name.clone();
+        if self.vars[holder].from_caller {
+            // The group came in from outside: nothing says how much longer than this
+            // function it lives.
+            if let Some(loan) = args.iter().find(|loan| loan.on != holder) {
+                let msg = format!(
+                    "a task that is put into `{keeper}` may run on after this function, so it cannot take a reference to {}: pass a value with `move`, `copy` or `deep`",
+                    self.shown(loan.on)
+                );
+                self.err(msg, expr.span);
+            }
+        } else {
+            self.store(holder, &args, expr.span);
+            for loan in &args {
+                if !self.vars[holder].holds.contains(loan) {
+                    self.vars[holder].holds.push(*loan);
+                }
+            }
+            self.vars[holder].alive_until = u32::MAX;
+            self.vars[holder].tasks = true;
+        }
+        if kind == InvokeKind::Handle { args } else { Vec::new() }
+    }
+
+    /// Whether a place is an element whose index is the variable of a `for` loop over
+    /// a range: then every round of the loop names another element.
+    fn indexed_by_counter(&self, target: &Expr) -> bool {
+        let ExprKind::Index { index, .. } = &target.kind else { return false };
+        let ExprKind::Path(segments) = &index.kind else { return false };
+        segments.len() == 1 && self.lookup(&segments[0].name).is_some_and(|id| self.vars[id].counter)
+    }
+
+    /// The task that the last `invoke` started writes its result to a part of the
+    /// variable `id` when it is done. Until the group is waited for, nothing else
+    /// may use that place.
+    fn result_into(&mut self, id: usize, part: u32, by_counter: bool, site: u32, span: Span) {
+        let Some(holder) = self.invoke_holder else { return };
+        let name = self.vars[id].name.clone();
+        let keeper = self.vars[holder].name.clone();
+        if self.vars[holder].from_caller {
+            let msg = format!(
+                "a task that is put into `{keeper}` may run on after this function, so its result cannot go to `{name}`: store the handle, or let the routine send its result"
+            );
+            self.err(msg, span);
+            return;
+        }
+        let other = self.vars.iter().enumerate().find_map(|(other, var)| {
+            let refers = var.holds.iter().any(|l| l.on == id && self.overlap(l.part, part));
+            (other != id && other != holder && self.alive(other, span.start) && refers).then(|| var.name.clone())
+        });
+        if let Some(other) = other {
+            self.err(format!("`{name}` cannot be changed here: `{other}` still refers to it"), span);
+        }
+        let reads = self.vars[holder].holds.iter().any(|l| l.on == id && !l.mutable && self.overlap(l.part, part));
+        if reads {
+            self.err(format!("the result of the task goes to `{name}`, which a task of `{keeper}` is still reading"), span);
+        }
+        let writes = self.vars[holder].holds.iter().any(|l| l.on == id && l.mutable && self.overlap(l.part, part));
+        let key = (holder, id, part, site);
+        if writes && !(by_counter && self.invoke_sites.contains(&key)) {
+            self.err(format!("two tasks would write `{name}`: the result of each task needs a place of its own"), span);
+        }
+        self.invoke_sites.insert(key);
+        let loan = Loan { on: id, mutable: true, part };
+        self.store(holder, &[loan], span);
+        if !self.vars[holder].holds.contains(&loan) {
+            self.vars[holder].holds.push(loan);
+        }
     }
 
     /// A call, or anything else that takes several values at once. The borrows of all
     /// arguments start together, once every argument has been computed.
     fn call(&mut self, has_receiver: bool, args: &[&Expr], expr: &Expr) -> Vec<Loan> {
+        // The call an `invoke` starts as a task: what its arguments refer to is kept.
+        let invoked = self.invoke_call == Some(expr.span);
+        if invoked {
+            self.invoke_call = None;
+        }
         let mut groups: Vec<Vec<Loan>> = Vec::new();
         let result_is_view = self.is_view(expr);
         for arg in args {
@@ -1220,6 +1432,9 @@ impl<'a> Checker<'a> {
                 loans.push(Loan { on: temp, mutable: false, part: 0 });
             }
             groups.push(loans);
+        }
+        if invoked {
+            self.invoke_args = groups.iter().flatten().copied().collect();
         }
 
         for j in 0..groups.len() {
@@ -1270,6 +1485,22 @@ impl<'a> Checker<'a> {
     }
 
     fn assign(&mut self, compound: bool, target: &Expr, value: &Expr, span: Span) {
+        // `total = invoke work();`: the task writes `total` when it is done.
+        if !compound && self.info.invokes.get(&value.span) == Some(&InvokeKind::Place) {
+            self.expr(value);
+            let target = peel(target);
+            self.place_parts(target);
+            if let Some(id) = self.root(target) {
+                let part = self.part_of(target);
+                let by_counter = self.indexed_by_counter(target);
+                self.result_into(id, part, by_counter, value.span.start, target.span);
+                // An array that was declared without a value is filled by its tasks.
+                if (is_whole_variable(target) && self.vars[id].kind != Kind::Mut) || self.vars[id].state == State::Unset {
+                    self.vars[id].state = State::Set;
+                }
+            }
+            return;
+        }
         let loans = self.expr(value);
         // Assigning to a copy changes nothing.
         if let ExprKind::Mode { mode: Mode::Copy | Mode::Deep, .. } = &target.kind {
@@ -1287,7 +1518,10 @@ impl<'a> Checker<'a> {
         }
         let part = self.part_of(target);
         if let Some(holder) = self.blocker(id, part, true, span.start) {
-            let msg = format!("`{name}` cannot be changed here: `{holder}` still refers to it");
+            let msg = match self.by_tasks(holder) {
+                Some(why) => format!("`{name}` cannot be changed here: {why}"),
+                None => format!("`{name}` cannot be changed here: `{holder}` still refers to it"),
+            };
             self.err(msg, target.span);
         }
         self.store(id, &loans, span);

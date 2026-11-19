@@ -276,6 +276,14 @@ impl Parser {
             Tok::Kw(Kw::Extend) => self.extend_decl()?,
             Tok::Kw(Kw::Extern) => self.extern_block()?,
             Tok::Kw(Kw::Mut) => ItemKind::Global(self.var_decl()?),
+            Tok::Kw(Kw::Routine) => {
+                let routine = self.routine_spec()?;
+                let ret = self.ret_spec()?;
+                let name = self.ident("a name")?;
+                let mut decl = self.fn_rest(start, public, ret, name, false)?;
+                decl.routine = Some(routine);
+                ItemKind::Fn(decl)
+            }
             Tok::Kw(Kw::Const) => {
                 self.bump();
                 let ty = self.ty()?;
@@ -500,10 +508,35 @@ impl Parser {
     fn method(&mut self, allow_no_body: bool) -> PResult<FnDecl> {
         let start = self.span();
         let public = self.eat_kw(Kw::Public);
+        let routine = if self.at_kw(Kw::Routine) { Some(self.routine_spec()?) } else { None };
         let ret = self.ret_spec()?;
         // A method named `new` is the constructor called by `new T(...)`.
         let name = if self.eat_kw(Kw::New) { "new".to_string() } else { self.ident("a function name")? };
-        self.fn_rest(start, public, ret, name, allow_no_body)
+        let mut decl = self.fn_rest(start, public, ret, name, allow_no_body)?;
+        decl.routine = routine;
+        Ok(decl)
+    }
+
+    /// `routine`, with what may follow it in `<` `>`: the live values, or `none`, and
+    /// then the size of the stack in kilobytes.
+    fn routine_spec(&mut self) -> PResult<Routine> {
+        self.expect_kw(Kw::Routine)?;
+        let mut stack = None;
+        if self.eat(Tok::Lt) {
+            if !self.eat_kw(Kw::NoneValue) {
+                return self.expected("`none`: live values are not part of the language yet");
+            }
+            self.expect(Tok::Gt)?;
+            if self.eat(Tok::Lt) {
+                let size = self.primary()?;
+                if !matches!(&size.kind, ExprKind::Int(_)) && !matches!(&size.kind, ExprKind::Path(segments) if segments.len() == 1) {
+                    return Err(Diag::new("the size of the stack is a whole number or a constant, in kilobytes", size.span));
+                }
+                stack = Some(Box::new(size));
+                self.expect(Tok::Gt)?;
+            }
+        }
+        Ok(Routine { stack })
     }
 
     /// The result of a function: an optional passing mode, then the type.
@@ -591,6 +624,7 @@ impl Parser {
             body,
             c_name,
             variadic,
+            routine: None,
             span: start.to(self.prev_span()),
         })
     }
@@ -641,7 +675,7 @@ impl Parser {
     fn can_start_type(&self) -> bool {
         match self.peek() {
             Tok::Prim(_) | Tok::TypeIdent(_) | Tok::LParen => true,
-            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic) => true,
+            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Group) => true,
             // `function<...>` is a type; `function int(...) { ... }` is a closure.
             Tok::Kw(Kw::Function) => *self.peek_at(1) == Tok::Lt,
             Tok::Ident(_) => *self.peek_at(1) == Tok::ColonColon,
@@ -708,6 +742,11 @@ impl Parser {
             Tok::Prim(prim) => {
                 self.bump();
                 TypeKind::Prim(prim)
+            }
+            // `group` is the type of a group of tasks.
+            Tok::Kw(Kw::Group) => {
+                self.bump();
+                TypeKind::Path(TypePath { segments: vec!["Group".to_string()], generics: Vec::new() })
             }
             Tok::Kw(kw @ (Kw::Failable | Kw::Heap | Kw::Ptr)) => {
                 self.bump();
@@ -866,7 +905,7 @@ impl Parser {
                     // These tokens can only start a type, so report the declaration error.
                     let only_type = matches!(
                         self.toks[saved].tok,
-                        Tok::Prim(_) | Tok::Kw(Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function)
+                        Tok::Prim(_) | Tok::Kw(Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function | Kw::Group)
                     );
                     if only_type {
                         result?;
@@ -912,7 +951,12 @@ impl Parser {
     }
 
     fn var_decl_rest(&mut self, start: Span, mutable: bool, storage: Storage, ty: Type, name: String) -> PResult<VarDecl> {
-        let init = if self.eat(Tok::Eq) { Some(self.expr()?) } else { None };
+        let mut init = if self.eat(Tok::Eq) { Some(self.expr()?) } else { None };
+        // `group tasks;` is a group with no tasks in it yet.
+        let is_group = matches!(&ty.kind, TypeKind::Path(path) if path.segments.len() == 1 && path.segments[0] == "Group" && path.generics.is_empty());
+        if init.is_none() && is_group {
+            init = Some(Expr { kind: ExprKind::New { ty: ty.clone(), args: Vec::new() }, span: ty.span });
+        }
         self.expect(Tok::Semi)?;
         Ok(VarDecl { constant: false, mutable, storage, ty, name, init, span: start.to(self.prev_span()) })
     }
@@ -1039,6 +1083,15 @@ impl Parser {
         } else if let Some(mode) = self.mode() {
             self.bump();
             ExprKind::Mode { mode, expr: Box::new(self.unary()?) }
+        } else if self.eat_kw(Kw::Invoke) {
+            let call = self.postfix()?;
+            if !matches!(call.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+                return Err(Diag::new("`invoke` starts the call of a routine as a task: `invoke work(1)`", call.span));
+            }
+            let group = if self.eat_kw(Kw::In) { Some(Box::new(self.unary()?)) } else { None };
+            ExprKind::Invoke { call: Box::new(call), group }
+        } else if self.eat_kw(Kw::Wait) {
+            ExprKind::Wait(Box::new(self.unary()?))
         } else {
             return self.postfix();
         };

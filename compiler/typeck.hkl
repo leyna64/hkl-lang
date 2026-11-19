@@ -21,6 +21,20 @@ public enum Naming {
     Own,
 }
 
+// What becomes of the result of the task an `invoke` starts.
+public enum InvokeKind {
+    // It is written to the place the `invoke` is assigned to, when the task is done.
+    Place,
+    // The `invoke` gives a handle, a `Task<T>`, that is waited for later.
+    Handle,
+    // `wait invoke ...`: the task is waited for right away, and its result is the value.
+    Sync,
+    // Nothing takes it.
+    Discard,
+}
+
+extend InvokeKind with Deepcopy auto;
+
 // What the stages after the type checker need.
 public type TypeInfo {
     // The type of every expression, by where it is. Inside a generic function the
@@ -37,6 +51,8 @@ public type TypeInfo {
     // the value that is switched over is written. A `switch by` that is not here
     // gives its names a view of the value.
     public Map<Span, Naming> switches;
+    // What becomes of the result of each `invoke`, by where the `invoke` is written.
+    public Map<Span, InvokeKind> invokes;
 }
 
 public type Typed {
@@ -51,7 +67,7 @@ extend Span with Hash {
 }
 
 TypeInfo no_info() {
-    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>());
+    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>());
 }
 
 // ----- declarations the checker knows about -----
@@ -90,6 +106,8 @@ type Sig {
     bool variadic;
     // Identifies the declaration; 0 for what the compiler provides itself.
     int id;
+    // The function is a `routine`.
+    bool is_routine;
     // The interfaces each generic parameter must implement.
     Bounds bounds;
 }
@@ -173,6 +191,12 @@ type Checker {
     // Every call of a function with generic parameters, checked once all bodies are known.
     List<CallRecord> calls;
     TypeInfo info;
+    // What the place an `invoke` stands in makes of its result. One that is not here
+    // gives a handle.
+    Map<Span, InvokeKind> invoke_as;
+    // Whether the function that was called last is a routine: 1 yes, 0 no, -1 if
+    // what was called is not a function that is named there.
+    int called_routine;
     // How the names of the `switch by` arm being checked have what they name.
     Naming naming;
     // The character literals of the program, by where they are written.
@@ -203,7 +227,7 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         move modes, new List<Diag>(), new List<FnAt>(), new List<int>(), new List<Owner>(), new List<int>(),
         new List<String>(), no_bounds(), Ty::Unknown, false, void_ty(), false,
         new List<List<Local>>(), 0, 0, Ty::Unknown, false, 0,
-        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), Naming::View,
+        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1, Naming::View,
         new Map<Span, char>(), move file_starts, 0, new List<bool>());
     collect(borrow c, ref module);
     for (int i in 0..(ref module.items).len()) {
@@ -519,7 +543,8 @@ Sig sig_of(ref FnDecl decl, copy int id, copy bool is_extern, copy bool owned, r
             }
         }
     }
-    return new Sig(move tparams, (ref own).len(), copy has_self, copy self_mode, move params, move ret, copy is_extern, copy decl.variadic, copy id, move bounds);
+    bool is_routine = switch by decl.as_routine { some r => true, none => false, };
+    return new Sig(move tparams, (ref own).len(), copy has_self, copy self_mode, move params, move ret, copy is_extern, copy decl.variadic, copy id, copy is_routine, move bounds);
 }
 
 // The types of the function known by `id`.
@@ -985,6 +1010,10 @@ Ty check_block(borrow Checker c, ref Module module, ref Block block) {
                 mut bool mutable = true;
                 switch by decl.init {
                     some init => {
+                        // `int n = invoke work();`: the result goes to `n` when the task is done.
+                        if is_invoke_expr(ref init) && !is_task(ref declared) {
+                            (borrow c.invoke_as).insert(copy init.span, InvokeKind::Place);
+                        }
                         Ty actual = infer(borrow c, ref module, ref init);
                         coerce(borrow c, ref module, ref declared, ref actual, copy init.span);
                         mutable = copy decl.mutable;
@@ -994,11 +1023,120 @@ Ty check_block(borrow Checker c, ref Module module, ref Block block) {
                 declare(borrow c, ref decl.name, move declared, copy mutable);
                 last = void_ty();
             }
-            Stmt::Run value => { last = infer(borrow c, ref module, ref value); }
+            Stmt::Run value => {
+                if is_invoke_expr(ref value) {
+                    (borrow c.invoke_as).insert(copy value.span, InvokeKind::Discard);
+                }
+                last = infer(borrow c, ref module, ref value);
+            }
         }
     }
     (borrow c.scopes).remove((ref c.scopes).len() - 1);
     return last;
+}
+
+// `invoke work(1) in tasks`: starts the call of a routine as a task.
+Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Expr>? tasks, copy Span span) {
+    InvokeKind kind = take_invoke_as(borrow c, copy span);
+    c.called_routine = -1;
+    Ty ret = infer(borrow c, ref module, ref call);
+    int called = copy c.called_routine;
+    c.called_routine = -1;
+    if called == 0 {
+        fail(borrow c, "only a routine can be started as a task: write `routine` in front of the function", copy call.span);
+    } else if called < 0 {
+        if !is_unknown(ref ret) {
+            fail(borrow c, "`invoke` starts a routine that is named right there, as in `invoke work(1)`", copy call.span);
+        }
+    }
+    switch by tasks {
+        some held => {
+            Ty found = infer(borrow c, ref module, ref held);
+            Ty bare = stripped(ref found);
+            if !is_unknown(ref bare) && !named_with_any(ref bare, "Group") {
+                fail(borrow c, ref format "a task is put into a `group`, and this is a `{bare}`", copy held.span);
+            }
+        }
+        none => {}
+    }
+    if is_ref(ref ret) || is_borrow(ref ret) {
+        fail(borrow c, "a routine that hands back a reference cannot be started as a task: nothing says how long what it refers to is there", copy call.span);
+    }
+    (borrow c.info.invokes).insert(copy span, copy kind);
+    switch by kind {
+        InvokeKind::Place => { return ret; }
+        InvokeKind::Sync => { return ret; }
+        InvokeKind::Discard => {
+            if is_errorable(ref ret) {
+                fail(borrow c, "this routine can fail, so its result must be taken: assign the `invoke` to a place, or `wait` for it", copy call.span);
+            }
+            return void_ty();
+        }
+        InvokeKind::Handle => {
+            if is_void(ref ret) || is_never(ref ret) {
+                fail(borrow c, "this routine gives nothing back, so there is no result to wait for: start it with `invoke ...;`", copy call.span);
+                return Ty::Unknown;
+            }
+            mut List<Ty> args = new List<Ty>();
+            (borrow args).push(move ret);
+            return Ty::Named(new String("Task"), move args);
+        }
+    }
+    return Ty::Unknown;
+}
+
+// Takes out what the place an `invoke` stands in makes of its result; a handle if
+// nothing was noted.
+InvokeKind take_invoke_as(borrow Checker c, copy Span span) {
+    switch by (borrow c.invoke_as).remove(ref span) {
+        some kind => { return copy kind; }
+        none => {}
+    }
+    return InvokeKind::Handle;
+}
+
+// `(ref place) as ptr<T>`: a cast that takes the address of a place.
+bool cast_takes_address(ref Ty to, ref Expr inner) {
+    switch by to {
+        Ty::Ptr target => {}
+        default => { return false; }
+    }
+    switch by inner.kind {
+        ExprKind::Passed (passing, held) => { return passing == Mode::Ref || passing == Mode::Borrow; }
+        default => {}
+    }
+    return false;
+}
+
+// Whether a type is a named type `name`, with any generic arguments.
+bool named_with_any(ref Ty ty, ref str name) {
+    switch by ty {
+        Ty::Named (found, args) => { return (ref found).equals(ref name); }
+        default => {}
+    }
+    return false;
+}
+
+bool is_errorable(ref Ty ty) {
+    switch by ty {
+        Ty::Errorable (value, wrong) => { return true; }
+        default => {}
+    }
+    return false;
+}
+
+// Whether a type is the handle of a task.
+bool is_task(ref Ty ty) {
+    return named_with_any(ref ty, "Task");
+}
+
+// Whether an expression is an `invoke`.
+bool is_invoke_expr(ref Expr e) {
+    switch by e.kind {
+        ExprKind::Invoke (call, tasks) => { return true; }
+        default => { return false; }
+    }
+    return false;
 }
 
 // A constructor whose generic arguments do not follow from its own arguments takes
@@ -1498,7 +1636,10 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         ExprKind::Cast (inner, ty) => {
             Ty from = infer(borrow c, ref module, ref inner);
             Ty to = lower_here(ref c, ref ty);
-            check_cast(borrow c, strip(ref from), ref to, copy span);
+            // `(ref place) as ptr<T>` is the address of the place.
+            if !cast_takes_address(ref to, ref inner) {
+                check_cast(borrow c, strip(ref from), ref to, copy span);
+            }
             return to;
         }
         ExprKind::Passed (passing, inner) => {
@@ -1527,6 +1668,11 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         }
         ExprKind::Assign (op, target, value) => {
             Ty target_ty = infer(borrow c, ref module, ref target);
+            // `total = invoke work();`: the result goes to `total` when the task is done.
+            bool no_op = switch by op { some found => false, none => true, };
+            if is_invoke_expr(ref value) && no_op && !is_task(strip(ref target_ty)) {
+                (borrow c.invoke_as).insert(copy value.span, InvokeKind::Place);
+            }
             Ty value_ty = infer(borrow c, ref module, ref value);
             check_assignable(borrow c, ref target);
             Ty wanted = stripped(ref target_ty);
@@ -1651,6 +1797,33 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             return Ty::Never;
         }
         ExprKind::Break => { return Ty::Never; }
+        ExprKind::Invoke (call, tasks) => { return check_invoke(borrow c, ref module, ref call, ref tasks, copy span); }
+        ExprKind::Wait inner => {
+            // `wait invoke work()` starts the task and waits for it right away.
+            if is_invoke_expr(ref inner) {
+                (borrow c.invoke_as).insert(copy inner.span, InvokeKind::Sync);
+                return infer(borrow c, ref module, ref inner);
+            }
+            Ty ty = infer(borrow c, ref module, ref inner);
+            Ty bare = stripped(ref ty);
+            switch by bare {
+                Ty::Unknown => { return Ty::Unknown; }
+                Ty::Named (name, args) => {
+                    if (ref name).equals("Group") {
+                        return void_ty();
+                    }
+                    if (ref name).equals("Task") && (ref args).len() == 1 {
+                        if is_ref(ref ty) || is_borrow(ref ty) {
+                            fail(borrow c, "a handle is waited for once, by the one who owns it: this is a reference to one", copy inner.span);
+                        }
+                        return deep args[0];
+                    }
+                }
+                default => {}
+            }
+            fail(borrow c, ref format "`wait` takes a group, the handle of a task or an `invoke`, not a `{bare}`", copy inner.span);
+            return Ty::Unknown;
+        }
         ExprKind::Continue => { return Ty::Never; }
         ExprKind::Closure closure => { return check_closure(borrow c, ref module, ref closure); }
         // Turned into the calls that build the text before this stage.
@@ -1940,6 +2113,7 @@ bool text_less(ref str first, ref str second) {
 
 // Checks the arguments of a call against a signature and returns the result type.
 Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref List<Expr> args, ref str what, copy Span span) {
+    c.called_routine = if sig.is_routine && !sig.is_extern { 1; } else { 0; };
     mut TyMap map = move given;
     for (int i in 0..(ref sig.tparams).len()) {
         if map_index(ref map, ref sig.tparams[i]) < 0 {
@@ -3294,7 +3468,7 @@ Method find_method(borrow Checker c, ref Module module, ref Ty given, ref str na
         default => false,
     };
     if is_sequence && name == "len" {
-        return Method::Found(new Sig(new List<String>(), 0, true, Mode::Ref, new List<Ty>(), int_ty(), false, false, 0, no_bounds()), no_types());
+        return Method::Found(new Sig(new List<String>(), 0, true, Mode::Ref, new List<Ty>(), int_ty(), false, false, 0, false, no_bounds()), no_types());
     }
 
     // A generic parameter only has the methods of its interfaces.

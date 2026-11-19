@@ -1517,6 +1517,14 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
                 none => {}
             }
         }
+        ExprKind::Wait value => { resolve_expr(borrow r, ref value, false); }
+        ExprKind::Invoke (call, tasks) => {
+            resolve_expr(borrow r, ref call, false);
+            switch by tasks {
+                some found => { resolve_expr(borrow r, ref found, false); }
+                none => {}
+            }
+        }
         ExprKind::Break => {
             if r.loops == 0 {
                 fail(borrow r, "`break` and `continue` are only allowed inside a loop", copy span);

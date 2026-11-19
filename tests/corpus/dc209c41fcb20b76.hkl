@@ -1,0 +1,7 @@
+void show(copy int value) { print_int(copy value); println(""); } const str cargo_text = embed "Cargo.toml";
+int main() {
+show((ref cargo_text).len()); show((ref embed "Cargo.toml").len()); print(cargo_text);
+return 0;
+}
+
+import std::io; import std::list; import std::string;

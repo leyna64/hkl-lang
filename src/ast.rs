@@ -152,6 +152,14 @@ pub enum ExtendBody {
     Methods(Vec<FnDecl>),
 }
 
+/// What `routine` in front of a function says: it may be started as a task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Routine {
+    /// The size of the stack of the task in kilobytes, if it is written: a whole
+    /// number or a constant. After constants are put in, a whole number.
+    pub stack: Option<Box<Expr>>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
     pub public: bool,
@@ -169,6 +177,8 @@ pub struct FnDecl {
     /// compiler: the name of the C function.
     pub c_name: Option<String>,
     pub span: Span,
+    /// For a `routine`: what it is started with as a task.
+    pub routine: Option<Routine>,
     /// For a C function: it takes more arguments after the declared ones, like `printf`.
     pub variadic: bool,
 }
@@ -334,6 +344,11 @@ pub enum ExprKind {
     Continue,
     /// `function int(copy int x) with (copy n, borrow total) { ... }`
     Closure(Box<Closure>),
+    /// `invoke work(1) in tasks`: starts the call of a routine as a task. Without a
+    /// group the task belongs to the function.
+    Invoke { call: Box<Expr>, group: Option<Box<Expr>> },
+    /// `wait tasks`, `wait handle`, `wait invoke work(1)`.
+    Wait(Box<Expr>),
     /// `for field in self { ... }` in an `auto` method: the body, once for every
     /// field of the type the method is written for. It is replaced by those copies
     /// before the type checker runs.

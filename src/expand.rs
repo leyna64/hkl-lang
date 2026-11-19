@@ -374,6 +374,13 @@ impl Expander {
 
     fn function(&mut self, f: &mut FnDecl) {
         self.locals.clear();
+        // The size of the stack of a routine is a number from here on.
+        if let Some(stack) = f.routine.as_mut().and_then(|routine| routine.stack.as_mut()) {
+            self.expr(stack);
+            if stack_size(stack).is_none() {
+                self.err("the size of the stack is a whole number that is known when the program is compiled: a number or a constant", stack.span);
+            }
+        }
         self.ty(&mut f.ret);
         for param in &mut f.params {
             if let ParamKind::Named { ty, name } = &mut param.kind {
@@ -580,6 +587,13 @@ impl Expander {
             ExprKind::Index { recv: a, index: b } | ExprKind::Binary { lhs: a, rhs: b, .. } | ExprKind::Range { lo: a, hi: b } => {
                 self.expr(a);
                 self.expr(b);
+            }
+            ExprKind::Wait(inner) => self.expr(inner),
+            ExprKind::Invoke { call, group } => {
+                self.expr(call);
+                if let Some(group) = group {
+                    self.expr(group);
+                }
             }
             ExprKind::Tuple(items) | ExprKind::Array(items) => self.exprs(items),
             ExprKind::Repeat { value, count } => {
@@ -1041,7 +1055,14 @@ fn in_expr(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
         | ExprKind::Mode { expr: inner, .. }
         | ExprKind::Heap(inner)
         | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Wait(inner)
         | ExprKind::Return(Some(inner)) => in_expr(inner, f),
+        ExprKind::Invoke { call, group } => {
+            in_expr(call, f);
+            if let Some(group) = group {
+                in_expr(group, f);
+            }
+        }
         ExprKind::Index { recv: a, index: b }
         | ExprKind::Binary { lhs: a, rhs: b, .. }
         | ExprKind::Assign { target: a, value: b, .. }
@@ -1102,5 +1123,15 @@ fn pattern_names(pattern: &Pattern, out: &mut HashSet<String>) {
         }
         PatternKind::Outcome { inner: Some(inner), .. } => pattern_names(inner, out),
         _ => {}
+    }
+}
+
+/// The size a routine asks for its stack, in kilobytes, once constants are put in.
+pub fn stack_size(stack: &Expr) -> Option<u64> {
+    match &stack.kind {
+        ExprKind::Int(size) => Some(*size),
+        // A constant is its value with the type it was declared with.
+        ExprKind::Cast { expr, .. } => stack_size(expr),
+        _ => None,
     }
 }

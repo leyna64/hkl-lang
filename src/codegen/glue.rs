@@ -621,7 +621,9 @@ impl<'a> Gen<'a> {
                 ItemKind::Global(v) => {
                     let ty = self.lower(&v.ty, None, &none);
                     let ll = self.ll(&ty, v.span);
-                    self.globals_ll.push_str(&format!("@hkl_g_{} = internal global {ll} zeroinitializer\n", v.name));
+                    // A `mut` one exists once for every task.
+                    let kind = if v.mutable { "thread_local global" } else { "global" };
+                    self.globals_ll.push_str(&format!("@hkl_g_{} = internal {kind} {ll} zeroinitializer\n", v.name));
                 }
                 _ => {}
             }
@@ -639,31 +641,10 @@ impl<'a> Gen<'a> {
 
         // Module-level variables get their values when the program starts, in the order
         // they are declared, and are released when it ends, last one first.
-        self.self_ty = None;
-        self.subst = HashMap::new();
+        self.globals_start(module, false, "hkl_start", "hkl_end");
+        // A task has its own `mut` ones: they get their values when it starts.
+        self.globals_start(module, true, "hkl_task_start", "hkl_task_end");
         let p = self.p();
-        let saved = self.enter_fn(void());
-        let mut release = String::new();
-        for item in &module.items {
-            let ItemKind::Global(v) = &item.kind else { continue };
-            let ty = self.lower(&v.ty, None, &none);
-            let ll = self.ll(&ty, v.span);
-            let pointer = self.global_pointer(&format!("hkl_g_{}", v.name), &ll);
-            if let Some(init) = &v.init {
-                let mark = self.scopes[0].len();
-                let value = self.expr(init, true);
-                let op = self.coerce(value, &ty, init.span);
-                self.store(&ll, &op, &pointer);
-                self.end_statement(mark);
-            }
-            if self.droppable(&ty) {
-                let f = self.drop_fn(&ty, v.span);
-                release = format!("  call void @{f}({p} {pointer})\n{release}");
-            }
-        }
-        let start = self.leave_fn(saved, "define internal void @hkl_start()", "void");
-        self.code.push_str(&start);
-        self.code.push_str(&format!("define internal void @hkl_end() {{\n{release}  ret void\n}}\n\n"));
         // What the starting values use may itself be new.
         while !self.pending.is_empty() {
             let instance = self.pending.remove(0);
@@ -754,6 +735,41 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Writes the function `start` that gives the module-level variables their values,
+    /// and the function `end` that releases them. With `tasks` only the `mut` ones,
+    /// which every task has for itself.
+    fn globals_start(&mut self, module: &'a Module, tasks: bool, start: &str, end: &str) {
+        let none = HashMap::new();
+        self.self_ty = None;
+        self.subst = HashMap::new();
+        let p = self.p();
+        let saved = self.enter_fn(void());
+        let mut release = String::new();
+        for item in &module.items {
+            let ItemKind::Global(v) = &item.kind else { continue };
+            if tasks && !v.mutable {
+                continue;
+            }
+            let ty = self.lower(&v.ty, None, &none);
+            let ll = self.ll(&ty, v.span);
+            let pointer = self.global_pointer(&format!("hkl_g_{}", v.name), &ll);
+            if let Some(init) = &v.init {
+                let mark = self.scopes[0].len();
+                let value = self.expr(init, true);
+                let op = self.coerce(value, &ty, init.span);
+                self.store(&ll, &op, &pointer);
+                self.end_statement(mark);
+            }
+            if self.droppable(&ty) {
+                let f = self.drop_fn(&ty, v.span);
+                release = format!("  call void @{f}({p} {pointer})\n{release}");
+            }
+        }
+        let start = self.leave_fn(saved, &format!("define internal void @{start}()"), "void");
+        self.code.push_str(&start);
+        self.code.push_str(&format!("define internal void @{end}() {{\n{release}  ret void\n}}\n\n"));
+    }
+
     /// Makes sure the function `name` of the program is generated, if there is one
     /// that can be generated as it stands.
     pub(super) fn reach(&mut self, name: &str) {
@@ -774,6 +790,7 @@ impl<'a> Gen<'a> {
         let ret_ll = self.ll(&ret, f.ret.span);
         let saved = self.enter_fn(ret);
         self.dbg_function(&f.name, f.span);
+        self.own_tasks(body);
 
         let mut list = Vec::new();
         for (param, ty) in f.params.iter().zip(params) {

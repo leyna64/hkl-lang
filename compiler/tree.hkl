@@ -204,7 +204,7 @@ public void ir(borrow Loaded loaded, ref str how, borrow String out) {
                 (borrow options.debug).push(debug_file(ref loaded.files[i].name, copy loaded.files[i].start, ref loaded.files[i].text));
             }
         }
-        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>()));
+        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>()));
         mut Generated made = generate(ref loaded.module, move info, ref names.block_modes, move options);
         diags = replace(borrow made.diags, new List<Diag>());
         text = replace(borrow made.text, new String(""));
@@ -634,6 +634,16 @@ void dump_function(borrow String out, copy int depth, ref FnDecl decl) {
     put(borrow out, " variadic=");
     put_flag(borrow out, copy decl.variadic);
     close(borrow out, copy decl.span);
+    switch by decl.as_routine {
+        some spec => {
+            line(borrow out, depth + 1, "routine");
+            switch by spec.stack_size {
+                some size => { dump_expr(borrow out, depth + 2, ref size, false); }
+                none => {}
+            }
+        }
+        none => {}
+    }
     dump_type(borrow out, depth + 1, ref decl.ret.ty);
     dump_generics(borrow out, depth + 1, ref decl.generics);
     dump_params(borrow out, depth + 1, ref decl.params);
@@ -1025,6 +1035,24 @@ void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under
             }
         }
         ExprKind::Break => { head(borrow out, copy depth, "break", copy span); }
+        ExprKind::Invoke (call, tasks) => {
+            open(borrow out, copy depth, "invoke group=");
+            bool has_group = switch by tasks {
+                some => true,
+                none => false,
+            };
+            put_flag(borrow out, copy has_group);
+            close(borrow out, copy span);
+            dump_expr(borrow out, copy inner, ref call, false);
+            switch by tasks {
+                some found => { dump_expr(borrow out, copy inner, ref found, false); }
+                none => {}
+            }
+        }
+        ExprKind::Wait value => {
+            head(borrow out, copy depth, "wait", copy span);
+            dump_expr(borrow out, copy inner, ref value, false);
+        }
         ExprKind::Continue => { head(borrow out, copy depth, "continue", copy span); }
         ExprKind::Closure closure => {
             open(borrow out, copy depth, "closure ret=");

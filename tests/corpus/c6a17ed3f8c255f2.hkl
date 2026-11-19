@@ -1,0 +1,16 @@
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+mut int n = 4;
+ptr<int> at = (borrow n) as ptr<int>;
+unsafe { at[0] = 9; }
+show(copy n);
+mut int which = 0;
+if on_windows() { which = 1; } else { which = 2; }
+if !on_windows() { which += 10; }
+show(if which == 1 || which == 12 { 1; } else { 0; });
+
+return 0;
+}
+
+import std::io; import std::list; import std::string;

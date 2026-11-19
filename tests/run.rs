@@ -1981,3 +1981,166 @@ fn embed_puts_the_content_of_a_file_in_the_program() {
     fails("str a = embed 5; int main() { return 0; }", "`embed` is followed by the name of a file");
     fails("int embed = 5; int main() { return 0; }", "`embed`");
 }
+
+// ----- tasks -----
+
+const ROUTINES: &str = "
+routine int checksum(ref str text) {
+    mut int sum = 0;
+    for (int i in 0..(ref text).len()) {
+        sum += (ref text).byte(copy i) as int;
+    }
+    return sum;
+}
+routine String label(copy int n) { return format \"task {n}\"; }
+routine int twice(ref int n) { return n * 2; }
+routine void add(borrow int total, copy int n) { total += n; }
+routine int! risky(copy int n) { if n > 2 { return Error::InvalidArgument; } return n; }
+";
+
+#[test]
+fn tasks_write_their_results_where_they_belong() {
+    let body = "
+group tasks;
+mut int[4] sums = [0; 4];
+for (int i in 0..4) {
+    sums[i] = invoke checksum(\"abc\") in tasks;
+}
+int one = invoke checksum(\"hello\") in tasks;
+String text = invoke label(7) in tasks;
+Task<String> later = invoke label(8) in tasks;
+mut int total = 0;
+invoke add(borrow total, 5) in tasks;
+int number = 21;
+int doubled = invoke twice(ref number) in tasks;
+wait tasks;
+show(sums[0] + sums[3]);
+show(copy one);
+println(ref text);
+String got = wait later;
+println(ref got);
+show(copy total);
+show(copy doubled);
+show(wait invoke checksum(\"abc\"));
+";
+    let decls = format!("{ROUTINES}{SHOW}");
+    let Some(text) = output("tasks_results", &decls, body) else { return };
+    assert_eq!(text, "588\n532\ntask 7\ntask 8\n5\n42\n294\n");
+}
+
+#[test]
+fn the_tasks_of_a_function_are_done_when_it_returns() {
+    let decls = format!(
+        "{SHOW}
+Cell<int> hits;
+routine void bump() {{
+    for (int i in 0..1000) {{
+        atomic_add((ref hits).place(), 1);
+    }}
+}}
+void all() {{
+    for (int i in 0..8) {{
+        invoke bump();
+    }}
+}}
+routine int! careful(copy int n) {{ if n > 2 {{ return Error::InvalidArgument; }} return n; }}
+"
+    );
+    let body = "
+all();
+show(atomic_load((ref hits).place()));
+int! good = wait invoke careful(1);
+int! bad = wait invoke careful(5);
+switch by good { ok n => { show(copy n); } error e => { show(-1); } }
+switch by bad { ok n => { show(copy n); } error e => { show(-1); } }
+";
+    let Some(text) = output("tasks_of_a_function", &decls, body) else { return };
+    assert_eq!(text, "8000\n1\n-1\n");
+}
+
+#[test]
+fn every_task_has_its_own_mut_module_variables() {
+    let decls = format!(
+        "{SHOW}
+mut int counter = 5;
+mut String name = new String(\"start\");
+routine int peek() {{
+    counter += 1;
+    (borrow name).push_str(\"!\");
+    return counter + (ref name).len();
+}}
+"
+    );
+    let body = "
+counter = 100;
+int seen = wait invoke peek();
+show(copy seen);
+show(copy counter);
+println(ref name);
+";
+    let Some(text) = output("tasks_module_variables", &decls, body) else { return };
+    assert_eq!(text, "12\n100\nstart\n");
+}
+
+#[test]
+fn the_address_of_a_place_and_what_depends_on_the_system() {
+    let decls = format!("{SHOW}");
+    let body = "
+mut int n = 4;
+ptr<int> at = (borrow n) as ptr<int>;
+unsafe { at[0] = 9; }
+show(copy n);
+mut int which = 0;
+if on_windows() { which = 1; } else { which = 2; }
+if !on_windows() { which += 10; }
+show(if which == 1 || which == 12 { 1; } else { 0; });
+";
+    let Some(text) = output("address_of", &decls, body) else { return };
+    assert_eq!(text, "9\n1\n");
+}
+
+#[test]
+fn tasks_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let main = |body: &str| format!("{ROUTINES}\nint plain(copy int n) {{ return n; }}\nroutine void nothing() {{ }}\nint main() {{\n{body}\nreturn 0;\n}}\n");
+    fails(&main("group g; invoke plain(1) in g;"), "only a routine can be started as a task: write `routine` in front of the function");
+    fails(&main("group g; invoke risky(1) in g;"), "this routine can fail, so its result must be taken");
+    fails(&main("group g; Task<int> t = invoke nothing() in g;"), "this routine gives nothing back, so there is no result to wait for");
+    fails(&main("int n = 1; wait n;"), "`wait` takes a group, the handle of a task or an `invoke`, not a `int`");
+    fails(&main("int n = 1; invoke nothing() in n;"), "a task is put into a `group`, and this is a `int`");
+    fails(
+        &main("group g; mut int total = 0; invoke add(borrow total, 1) in g; invoke add(borrow total, 1) in g;"),
+        "`total` cannot be borrowed for changing: a task of `g` may still be using it. It is free again after `wait g;`",
+    );
+    fails(
+        &main("group g; int a = invoke checksum(\"x\") in g; int b = a + 1; wait g;"),
+        "`a` cannot be used here: a task of `g` may still be using it. It is free again after `wait g;`",
+    );
+    fails(
+        &main("group g; mut int x = 0; for (int i in 0..3) { x = invoke checksum(\"x\") in g; }"),
+        "two tasks would write `x`: the result of each task needs a place of its own",
+    );
+    fails(
+        &main("group g; for (int i in 0..3) { int inner = 5; invoke twice(ref inner) in g; }"),
+        "`g` would keep a reference to `inner`, but `inner` does not live as long",
+    );
+    fails(&main("group g; Task<int> t = invoke checksum(\"x\") in g; int a = wait t; int b = wait t;"), "`t` was moved away and cannot be used any more");
+    fails(
+        &main("mut int total = 0; invoke add(borrow total, 1); total = 3;"),
+        "`total` cannot be changed here: a task of this function may still be using it",
+    );
+    fails(
+        &format!("{ROUTINES}\nvoid outside(ref group g) {{ int local = 3; invoke twice(ref local) in g; }}\nint main() {{ return 0; }}"),
+        "a task that is put into `g` may run on after this function, so it cannot take a reference to `local`",
+    );
+    fails(
+        &format!("{ROUTINES}\nvoid outside(ref group g) {{ int r = invoke checksum(\"x\") in g; }}\nint main() {{ return 0; }}"),
+        "a task that is put into `g` may run on after this function, so its result cannot go to `r`",
+    );
+    fails("routine<none><big> void f() { } int main() { return 0; }", "the size of the stack is a whole number that is known when the program is compiled");
+    fails("int n = 3; routine<none><n> void f() { } int main() { return 0; }", "the size of the stack is a whole number that is known when the program is compiled");
+}

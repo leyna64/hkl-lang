@@ -896,6 +896,13 @@ impl<'a> Resolver<'a> {
                 self.expr(recv);
                 self.expr(index);
             }
+            ExprKind::Wait(inner) => self.expr(inner),
+            ExprKind::Invoke { call, group } => {
+                self.expr(call);
+                if let Some(group) = group {
+                    self.expr(group);
+                }
+            }
             ExprKind::Try(inner) | ExprKind::Mode { expr: inner, .. } | ExprKind::Unary { expr: inner, .. } => {
                 self.expr(inner)
             }

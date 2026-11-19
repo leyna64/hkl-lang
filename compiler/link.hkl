@@ -418,6 +418,15 @@ void link_params(borrow Linker l, borrow List<Param> params) {
 
 void link_function(borrow Linker l, borrow FnDecl decl) {
     link_generics(borrow l, borrow decl.generics);
+    switch by borrow decl.as_routine {
+        some spec => {
+            switch by borrow spec.stack_size {
+                some size => { link_expr(borrow l, borrow size); }
+                none => {}
+            }
+        }
+        none => {}
+    }
     link_type(borrow l, borrow decl.ret.ty);
     link_params(borrow l, borrow decl.params);
     switch by borrow decl.body {
@@ -623,8 +632,16 @@ void link_expr(borrow Linker l, borrow Expr expr) {
         ExprKind::Passed (passing, value) => { link_expr(borrow l, borrow value); }
         ExprKind::Heap value => { link_expr(borrow l, borrow value); }
         ExprKind::Unary (op, value) => { link_expr(borrow l, borrow value); }
+        ExprKind::Wait value => { link_expr(borrow l, borrow value); }
         ExprKind::Return value => {
             switch by borrow value {
+                some found => { link_expr(borrow l, borrow found); }
+                none => {}
+            }
+        }
+        ExprKind::Invoke (call, tasks) => {
+            link_expr(borrow l, borrow call);
+            switch by borrow tasks {
                 some found => { link_expr(borrow l, borrow found); }
                 none => {}
             }

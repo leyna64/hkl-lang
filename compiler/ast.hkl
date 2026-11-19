@@ -174,6 +174,13 @@ public type RetSpec {
     public bool explicit;
 }
 
+// What `routine` in front of a function says: it may be started as a task.
+public type Routine {
+    // The size of the stack of the task in kilobytes, if it is written: a whole
+    // number or a constant. After constants are put in, a whole number.
+    public heap<Expr>? stack_size;
+}
+
 public type FnDecl {
     public bool is_public;
     public RetSpec ret;
@@ -188,6 +195,8 @@ public type FnDecl {
     public Span span;
     // For a C function: it takes more arguments after the declared ones, like `printf`.
     public bool variadic;
+    // For a `routine`: what it is started with as a task.
+    public Routine? as_routine;
 }
 
 public type Param {
@@ -280,6 +289,7 @@ extend InterfaceDecl with Deepcopy auto;
 extend ExtendDecl with Deepcopy auto;
 extend RetSpec with Deepcopy auto;
 extend FnDecl with Deepcopy auto;
+extend Routine with Deepcopy auto;
 extend Param with Deepcopy auto;
 extend ParamKind with Deepcopy auto;
 extend ExternBlock with Deepcopy auto;
@@ -390,6 +400,11 @@ public enum ExprKind {
     Continue,
     // `function int(copy int x) with (copy n, borrow total) { ... }`
     heap<Closure> Closure,
+    // `invoke work(1) in tasks`: starts the call of a routine as a task. Without a
+    // group the task belongs to the function.
+    (heap<Expr>, heap<Expr>?) Invoke,
+    // `wait tasks`, `wait handle`, `wait invoke work(1)`.
+    heap<Expr> Wait,
     // `for field in self { ... }` in an `auto` method: the body, once for every
     // field of the type the method is written for.
     (String, Block) FieldLoop,

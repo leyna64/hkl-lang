@@ -38,6 +38,21 @@ pub struct TypeInfo {
     /// the value that is switched over is written. A `switch by` that is not here
     /// gives its names a view of the value.
     pub switches: HashMap<Span, Naming>,
+    /// What becomes of the result of each `invoke`, by where the `invoke` is written.
+    pub invokes: HashMap<Span, InvokeKind>,
+}
+
+/// What becomes of the result of the task an `invoke` starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvokeKind {
+    /// It is written to the place the `invoke` is assigned to, when the task is done.
+    Place,
+    /// The `invoke` gives a handle, a `Task<T>`, that is waited for later.
+    Handle,
+    /// `wait invoke ...`: the task is waited for right away, and its result is the value.
+    Sync,
+    /// Nothing takes it.
+    Discard,
 }
 
 /// How the names in the arms of a `switch by` have what they name.
@@ -97,6 +112,9 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         copy_moves: HashSet::new(),
         iterations: HashSet::new(),
         switches: HashMap::new(),
+        invokes: HashMap::new(),
+        invoke_as: HashMap::new(),
+        called_routine: None,
         naming: Naming::View,
         char_literals: HashMap::new(),
         file_starts: &module.file_starts,
@@ -109,7 +127,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
     }
     c.finish_generics();
     c.diags.sort_by_key(|d| d.span.start);
-    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations, switches: c.switches })
+    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations, switches: c.switches, invokes: c.invokes })
 }
 
 // ----- types -----
@@ -541,6 +559,8 @@ struct Sig {
     variadic: bool,
     /// Identifies the declaration.
     id: usize,
+    /// The function is a `routine`.
+    routine: bool,
     /// The interfaces each generic parameter must implement.
     bounds: HashMap<String, Vec<String>>,
 }
@@ -648,6 +668,13 @@ struct Checker<'a> {
     copy_moves: HashSet<Span>,
     iterations: HashSet<Span>,
     switches: HashMap<Span, Naming>,
+    invokes: HashMap<Span, InvokeKind>,
+    /// What the place an `invoke` stands in makes of its result. One that is not here
+    /// gives a handle.
+    invoke_as: HashMap<Span, InvokeKind>,
+    /// Whether the function that was called last is a routine. `None` if what was
+    /// called is not a function that is named there.
+    called_routine: Option<bool>,
     /// How the names of the `switch by` arm being checked have what they name.
     naming: Naming,
     /// The character literals of the program, by where they are written.
@@ -763,7 +790,8 @@ impl<'a> Checker<'a> {
             bounds.extend(owner.bounds.clone());
         }
         let id = info.decl as *const FnDecl as usize;
-        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, variadic: info.decl.variadic, id, bounds }
+        let routine = info.decl.routine.is_some();
+        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, variadic: info.decl.variadic, id, routine, bounds }
     }
 
     // ----- collecting declarations -----
@@ -996,6 +1024,10 @@ impl<'a> Checker<'a> {
                     // A variable without a value may be assigned once later, so it counts as `mut`.
                     let mut mutable = decl.mutable || decl.init.is_none();
                     if let Some(init) = &decl.init {
+                        // `int n = invoke work();`: the result goes to `n` when the task is done.
+                        if matches!(init.kind, ExprKind::Invoke { .. }) && !is_task(&declared) {
+                            self.invoke_as.insert(init.span, InvokeKind::Place);
+                        }
                         let actual = self.infer(init);
                         self.coerce(&declared, &actual, init.span);
                         mutable = decl.mutable;
@@ -1003,11 +1035,61 @@ impl<'a> Checker<'a> {
                     self.declare(&decl.name, declared, mutable);
                     void()
                 }
-                Stmt::Expr(expr) => self.infer(expr),
+                Stmt::Expr(expr) => {
+                    if matches!(expr.kind, ExprKind::Invoke { .. }) {
+                        self.invoke_as.insert(expr.span, InvokeKind::Discard);
+                    }
+                    self.infer(expr)
+                }
             };
         }
         self.scopes.pop();
         last
+    }
+
+    /// `invoke work(1) in tasks`: starts the call of a routine as a task.
+    fn invoke(&mut self, call: &'a Expr, group: Option<&'a Expr>, span: Span) -> Ty {
+        let kind = self.invoke_as.remove(&span).unwrap_or(InvokeKind::Handle);
+        self.called_routine = None;
+        let ret = self.infer(call);
+        match self.called_routine.take() {
+            Some(true) => {}
+            Some(false) => self.err("only a routine can be started as a task: write `routine` in front of the function", call.span),
+            None => {
+                if ret != Ty::Unknown {
+                    self.err("`invoke` starts a routine that is named right there, as in `invoke work(1)`", call.span);
+                }
+            }
+        }
+        if let Some(group) = group {
+            let found = self.infer(group);
+            if !matches!(strip(&found), Ty::Unknown) && !matches!(strip(&found), Ty::Named(name, _) if name == "Group") {
+                self.err(format!("a task is put into a `group`, and this is a `{}`", strip(&found)), group.span);
+            }
+        }
+        if matches!(ret, Ty::Ref(_) | Ty::Borrow(_)) {
+            self.err("a routine that hands back a reference cannot be started as a task: nothing says how long what it refers to is there", call.span);
+        }
+        self.invokes.insert(span, kind);
+        match kind {
+            InvokeKind::Place | InvokeKind::Sync => ret,
+            InvokeKind::Discard => {
+                if matches!(ret, Ty::Errorable(..)) {
+                    self.err(
+                        "this routine can fail, so its result must be taken: assign the `invoke` to a place, or `wait` for it",
+                        call.span,
+                    );
+                }
+                void()
+            }
+            InvokeKind::Handle => {
+                if ret == void() || ret == Ty::Never {
+                    self.err("this routine gives nothing back, so there is no result to wait for: start it with `invoke ...;`", call.span);
+                    return Ty::Unknown;
+                }
+                Ty::Named("Task".to_string(), vec![ret])
+            }
+        }
     }
 
     /// A constructor whose generic arguments do not follow from its own arguments takes
@@ -1338,7 +1420,11 @@ impl<'a> Checker<'a> {
             ExprKind::Cast { expr: inner, ty } => {
                 let from = self.infer(inner);
                 let to = self.lower_here(ty);
-                self.cast(strip(&from), &to, expr.span);
+                // `(ref place) as ptr<T>` is the address of the place.
+                let address = matches!(to, Ty::Ptr(_)) && matches!(inner.kind, ExprKind::Mode { mode: Mode::Ref | Mode::Borrow, .. });
+                if !address {
+                    self.cast(strip(&from), &to, expr.span);
+                }
                 to
             }
             ExprKind::Mode { mode, expr: inner } => {
@@ -1367,6 +1453,10 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Assign { op, target, value } => {
                 let target_ty = self.infer(target);
+                // `total = invoke work();`: the result goes to `total` when the task is done.
+                if matches!(value.kind, ExprKind::Invoke { .. }) && op.is_none() && !is_task(strip(&target_ty)) {
+                    self.invoke_as.insert(value.span, InvokeKind::Place);
+                }
                 let value_ty = self.infer(value);
                 self.check_assignable(target);
                 let wanted = strip(&target_ty).clone();
@@ -1486,6 +1576,29 @@ impl<'a> Checker<'a> {
                 void()
             }
             ExprKind::Switch { subject, arms } => self.switch(subject, arms, expr.span),
+            ExprKind::Invoke { call, group } => self.invoke(call, group.as_deref(), expr.span),
+            ExprKind::Wait(inner) => {
+                // `wait invoke work()` starts the task and waits for it right away.
+                if matches!(inner.kind, ExprKind::Invoke { .. }) {
+                    self.invoke_as.insert(inner.span, InvokeKind::Sync);
+                    return self.infer(inner);
+                }
+                let ty = self.infer(inner);
+                match strip(&ty) {
+                    Ty::Unknown => Ty::Unknown,
+                    Ty::Named(name, _) if name == "Group" => void(),
+                    Ty::Named(name, args) if name == "Task" && args.len() == 1 => {
+                        if matches!(ty, Ty::Ref(_) | Ty::Borrow(_)) {
+                            self.err("a handle is waited for once, by the one who owns it: this is a reference to one", inner.span);
+                        }
+                        args[0].clone()
+                    }
+                    other => {
+                        self.err(format!("`wait` takes a group, the handle of a task or an `invoke`, not a `{other}`"), inner.span);
+                        Ty::Unknown
+                    }
+                }
+            }
             ExprKind::Return(value) => {
                 let ty = match value {
                     Some(value) => self.infer(value),
@@ -1640,6 +1753,7 @@ impl<'a> Checker<'a> {
 
     /// Checks the arguments of a call against a signature and returns the result type.
     fn call(&mut self, sig: &Sig, mut map: HashMap<String, Ty>, args: &'a [Expr], what: &str, span: Span) -> Ty {
+        self.called_routine = Some(sig.routine && !sig.is_extern);
         for name in &sig.tparams {
             map.entry(name.clone()).or_insert(Ty::Unknown);
         }
@@ -2589,6 +2703,7 @@ impl<'a> Checker<'a> {
                 is_extern: false,
                 variadic: false,
                 id: 0,
+                routine: false,
                 bounds: HashMap::new(),
             };
             return Method::Found(sig, HashMap::new());
@@ -3075,4 +3190,9 @@ fn same_case(asked: &Case, case: &Case) -> bool {
         (Case::Variant(_, a), Case::Variant(_, b)) => a == b,
         _ => asked == case,
     }
+}
+
+/// Whether a type is the handle of a task.
+fn is_task(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(name, _) if name == "Task")
 }

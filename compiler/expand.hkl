@@ -992,6 +992,14 @@ void expand_expr(borrow Expander x, borrow Expr expr) {
             expand_expr(borrow x, borrow lo);
             expand_expr(borrow x, borrow hi);
         }
+        ExprKind::Wait value => { expand_expr(borrow x, borrow value); }
+        ExprKind::Invoke (call, tasks) => {
+            expand_expr(borrow x, borrow call);
+            switch by borrow tasks {
+                some found => { expand_expr(borrow x, borrow found); }
+                none => {}
+            }
+        }
         ExprKind::Tuple items => { expand_exprs(borrow x, borrow items); }
         ExprKind::Array items => { expand_exprs(borrow x, borrow items); }
         ExprKind::Repeat (value, count) => {
@@ -1161,6 +1169,21 @@ void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
 
 void expand_function(borrow Expander x, borrow FnDecl decl) {
     x.locals = new List<String>();
+    // The size of the stack of a routine is a number from here on.
+    switch by borrow decl.as_routine {
+        some spec => {
+            switch by borrow spec.stack_size {
+                some size => {
+                    expand_expr(borrow x, borrow size);
+                    if !has_stack_size(ref size) {
+                        fail(borrow x, "the size of the stack is a whole number that is known when the program is compiled: a number or a constant", copy size.span);
+                    }
+                }
+                none => {}
+            }
+        }
+        none => {}
+    }
     expand_type(borrow x, borrow decl.ret.ty);
     expand_params(borrow x, borrow decl.params);
     switch by borrow decl.body {
@@ -1655,4 +1678,27 @@ public void relocate(ref Module module, borrow List<Diag> diags) {
             diags[i].span = copy module.written[piece].span;
         }
     }
+}
+
+// The size a routine asks for its stack, in kilobytes, once constants are put in;
+// -1 when it is not a whole number.
+public int stack_size_of(ref Expr spec) {
+    switch by spec.kind {
+        ExprKind::Int size => { return size as int; }
+        // A constant is its value with the type it was declared with.
+        ExprKind::Cast (value, ty) => { return stack_size_of(ref value); }
+        default => {}
+    }
+    return -1;
+}
+
+// Whether the size of the stack of a routine is a whole number, once constants are
+// put in.
+bool has_stack_size(ref Expr spec) {
+    switch by spec.kind {
+        ExprKind::Int size => { return true; }
+        ExprKind::Cast (value, ty) => { return has_stack_size(ref value); }
+        default => {}
+    }
+    return false;
 }

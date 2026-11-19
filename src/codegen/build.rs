@@ -79,6 +79,12 @@ impl<'a> Gen<'a> {
         if self.options.opaque_pointers { ptr.to_string() } else { self.def(format!("bitcast i8* {ptr} to {ll}*")) }
     }
 
+    /// A plain pointer as a pointer to a value of type `ll`, for the instructions
+    /// that are written out by hand.
+    pub(super) fn typed_pointer(&mut self, ptr: &str, ll: &str) -> String {
+        self.as_pointer_to(ptr, ll)
+    }
+
     fn ptr_to(&self, ll: &str) -> String {
         if self.options.opaque_pointers { "ptr".to_string() } else { format!("{ll}*") }
     }
@@ -236,6 +242,7 @@ impl<'a> Gen<'a> {
             owned: std::mem::take(&mut self.owned),
             defer: self.defer.take(),
             call_consumes: std::mem::take(&mut self.call_consumes),
+            fn_group: self.fn_group.take(),
             dbg_scope: self.dbg_scope.take(),
             dbg_loc: self.dbg_loc.take(),
             dbg_line: std::mem::replace(&mut self.dbg_line, 0),
@@ -268,6 +275,7 @@ impl<'a> Gen<'a> {
         self.owned = saved.owned;
         self.defer = saved.defer;
         self.call_consumes = saved.call_consumes;
+        self.fn_group = saved.fn_group;
         self.dbg_scope = saved.dbg_scope;
         self.dbg_loc = saved.dbg_loc;
         self.dbg_line = saved.dbg_line;

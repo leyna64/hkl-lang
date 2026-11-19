@@ -1,0 +1,27 @@
+void show(copy int value) { print_int(copy value); println(""); }
+Cell<int> hits;
+routine void bump() {
+    for (int i in 0..1000) {
+        atomic_add((ref hits).place(), 1);
+    }
+}
+void all() {
+    for (int i in 0..8) {
+        invoke bump();
+    }
+}
+routine int! careful(copy int n) { if n > 2 { return Error::InvalidArgument; } return n; }
+
+int main() {
+
+all();
+show(atomic_load((ref hits).place()));
+int! good = wait invoke careful(1);
+int! bad = wait invoke careful(5);
+switch by good { ok n => { show(copy n); } error e => { show(-1); } }
+switch by bad { ok n => { show(copy n); } error e => { show(-1); } }
+
+return 0;
+}
+
+import std::io; import std::list; import std::string;

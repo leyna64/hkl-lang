@@ -286,6 +286,9 @@ impl Linker<'_> {
 
     fn function(&mut self, f: &mut FnDecl) {
         self.generics(&mut f.generics);
+        if let Some(stack) = f.routine.as_mut().and_then(|routine| routine.stack.as_mut()) {
+            self.expr(stack);
+        }
         self.ty(&mut f.ret);
         for param in &mut f.params {
             if let ParamKind::Named { ty, .. } = &mut param.kind {
@@ -463,7 +466,14 @@ impl Linker<'_> {
             | ExprKind::Mode { expr: inner, .. }
             | ExprKind::Heap(inner)
             | ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Wait(inner)
             | ExprKind::Return(Some(inner)) => self.expr(inner),
+            ExprKind::Invoke { call, group } => {
+                self.expr(call);
+                if let Some(group) = group {
+                    self.expr(group);
+                }
+            }
             ExprKind::Index { recv: a, index: b }
             | ExprKind::Binary { lhs: a, rhs: b, .. }
             | ExprKind::Assign { target: a, value: b, .. }

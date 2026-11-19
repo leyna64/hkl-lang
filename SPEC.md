@@ -711,7 +711,25 @@ The standard library:
 
 ## Concurrency
 
-Status: designed, not implemented. Nothing in this section is in the compiler yet.
+Status: being implemented, in both compilers. Done: `routine`, `invoke`, `group` and
+`wait` on threads of the operating system, results that go to places and to handles,
+the stack size, the borrow rules for tasks, `mut` module-level variables per task,
+and the cell type. Not done yet: the checks for what can be sent and shared, live
+values, routines as function values, `cancel`, and the shared types of the standard
+library.
+
+How the implementation differs from the text below so far:
+
+- The handle of a task is a `Task<T>`: `Task<int> t = invoke work() in tasks;`, and
+  `int n = wait t;`. An `invoke` gives a handle wherever it is not assigned to a place
+  of the result's type, not used as a statement, and not behind `wait`.
+- An array that tasks fill needs a value first, like every variable that is read
+  later: `mut int[25] results = [0; 25];`.
+- Where a function is left, its own tasks are waited for; they are not asked to stop
+  yet.
+- `(ref place) as ptr<T>` is the address of a place. `Cell<T>` and the `atomic_...`
+  functions are in the built-in file. An `if` whose condition is `on_windows()` or
+  `on_macos()` generates only the side that holds.
 
 A program does several things at once by starting routines as tasks. There is no
 `async` and no `await`: a task has a stack of its own, so a function is the same

@@ -27,6 +27,7 @@ import std::list;
 import std::map;
 import std::string;
 import ast;
+import expand;
 import resolve;
 import token;
 import typeck;
@@ -128,7 +129,7 @@ type GenLocal {
     Ty ty;
     // The slot of the flag that is true while this local still owns its value, or
     // an empty text if it owns nothing.
-    String live;
+    String alive;
     // The value lives in a heap allocation, which is given back at the end.
     bool heap_stored;
     // The enum variant this local is known to hold while compiling, or an empty text.
@@ -137,8 +138,8 @@ type GenLocal {
 
 extend GenLocal with Deepcopy auto;
 
-GenLocal gen_local(ref str name, ref str c, move Ty ty, ref str live) {
-    return new GenLocal(new String(ref name), new String(ref c), move ty, new String(ref live), false, new String(""));
+GenLocal gen_local(ref str name, ref str c, move Ty ty, ref str alive) {
+    return new GenLocal(new String(ref name), new String(ref c), move ty, new String(ref alive), false, new String(""));
 }
 
 // A loop around the current point.
@@ -204,6 +205,8 @@ type FnState {
     bool deferring;
     List<String> defer;
     List<String> call_consumes;
+    String fn_group_slot;
+    String fn_group_made;
     String dbg_scope;
     String dbg_loc;
     int dbg_line;
@@ -329,6 +332,21 @@ type Gen {
     List<String> defer;
     // The temporaries that the next call takes over.
     List<String> call_consumes;
+
+    // Tasks.
+    // The declaration behind every function that was asked for, by its name in the output.
+    Map<String, FnRef> instances;
+    // The call that is not written out but kept, because an `invoke` starts it as a task:
+    // with `capturing`, the call at `capture_span`.
+    bool capturing;
+    Span capture_span;
+    Captured? captured;
+    // The group of the tasks that belong to the function being generated: its slot,
+    // and the flag that says whether it was made. Empty texts if there is none.
+    String fn_group_slot;
+    String fn_group_made;
+    // How many tasks were written so far.
+    int tasks;
 
     // For a debugger.
     // The metadata nodes, in order: node `i` is `!i`.
@@ -1187,6 +1205,8 @@ FnState enter_fn(borrow Gen g, move Ty ret) {
         copy g.deferring,
         replace(borrow g.defer, new List<String>()),
         replace(borrow g.call_consumes, new List<String>()),
+        replace(borrow g.fn_group_slot, new String("")),
+        replace(borrow g.fn_group_made, new String("")),
         replace(borrow g.dbg_scope, new String("")),
         replace(borrow g.dbg_loc, new String("")),
         copy g.dbg_line);
@@ -1225,7 +1245,9 @@ String leave_fn(borrow Gen g, move FnState given, ref str head, ref str ret_ll) 
     g.deferring = copy saved.deferring;
     g.defer = replace(borrow saved.defer, new List<String>());
     g.call_consumes = replace(borrow saved.call_consumes, new List<String>());
-    g.dbg_scope = replace(borrow saved.dbg_scope, new String(""));
+    g.fn_group_slot = replace(borrow saved.fn_group_slot, new String(""));
+    g.fn_group_made = replace(borrow saved.fn_group_made, new String(""));
+    g.dbg_scope =replace(borrow saved.dbg_scope, new String(""));
     g.dbg_loc = replace(borrow saved.dbg_loc, new String(""));
     g.dbg_line = copy saved.dbg_line;
     return text;
@@ -1827,6 +1849,7 @@ TyMap call_map(ref Gen g, copy Span span) {
 // Queues an instance for generation, unless it already is.
 void request(borrow Gen g, move Instance instance) {
     if mark_emitted(borrow g, ref instance.c) {
+        (borrow g.instances).insert(new String(ref instance.c), new FnRef(copy instance.item, copy instance.index, false));
         (borrow g.pending).push(move instance);
     }
 }
@@ -2164,7 +2187,7 @@ bool has_local(ref Gen g, ref str name) {
 // or it owns nothing.
 String local_live(ref Gen g, ref str name) {
     switch by find_local(ref g, ref name) {
-        some found => { return new String(ref found.live); }
+        some found => { return new String(ref found.alive); }
         none => {}
     }
     return new String("");
@@ -3197,7 +3220,9 @@ void gen_module(borrow Gen g, ref Module module) {
                 Ty ty = lower(ref v.ty, ref no_self, ref nothing_bound);
                 String global_ll = ll(borrow g, ref module, ref ty, copy v.span);
                 String global_name = new String(ref v.name);
-                (borrow g.globals_ll).push_str(ref format "@hkl_g_{global_name} = internal global {global_ll} zeroinitializer\n");
+                // A `mut` one exists once for every task.
+                str kind = if v.mutable { "thread_local global"; } else { "global"; };
+                (borrow g.globals_ll).push_str(ref format "@hkl_g_{global_name} = internal {kind} {global_ll} zeroinitializer\n");
             }
             default => {}
         }
@@ -3212,40 +3237,10 @@ void gen_module(borrow Gen g, ref Module module) {
 
     // Module-level variables get their values when the program starts, in the order
     // they are declared, and are released when it ends, last one first.
-    g.self_ty = Ty::Unknown;
-    g.subst = no_types();
+    glue_globals_start(borrow g, ref module, false, "hkl_start", "hkl_end");
+    // A task has its own `mut` ones: they get their values when it starts.
+    glue_globals_start(borrow g, ref module, true, "hkl_task_start", "hkl_task_end");
     String pt = p(ref g);
-    FnState saved = enter_fn(borrow g, void_ty());
-    mut String release = new String("");
-    for (int i in 0..(ref module.items).len()) {
-        switch by module.items[i].kind {
-            ItemKind::Global v => {
-                Ty ty = lower(ref v.ty, ref no_self, ref nothing_bound);
-                String global_ll = ll(borrow g, ref module, ref ty, copy v.span);
-                String global_name = new String(ref v.name);
-                String pointer = global_pointer(ref g, ref format "hkl_g_{global_name}", ref global_ll);
-                switch by v.init {
-                    some init => {
-                        int scope_at = (ref g.scopes[0]).len();
-                        Val value = gen_expr(borrow g, ref module, ref init, true);
-                        String op = coerce(borrow g, ref module, move value, ref ty, copy init.span);
-                        store(borrow g, ref global_ll, ref op, ref pointer);
-                        end_statement(borrow g, ref module, copy scope_at);
-                    }
-                    none => {}
-                }
-                if droppable(ref g, ref module, ref ty) {
-                    String f = drop_fn(borrow g, ref module, ref ty, copy v.span);
-                    String older = replace(borrow release, new String(""));
-                    release = format "  call void @{f}({pt} {pointer})\n{older}";
-                }
-            }
-            default => {}
-        }
-    }
-    String start_text = leave_fn(borrow g, move saved, "define internal void @hkl_start()", "void");
-    (borrow g.code).push_str(ref start_text);
-    (borrow g.code).push_str(ref format "define internal void @hkl_end() {{\n{release}  ret void\n}}\n\n");
     // What the starting values use may itself be new.
     glue_run_pending(borrow g, ref module);
 
@@ -3335,6 +3330,51 @@ void gen_module(borrow Gen g, ref Module module) {
     glue_run_pending(borrow g, ref module);
 }
 
+// Writes the function `start_name` that gives the module-level variables their values,
+// and the function `end_name` that releases them. With `tasks` only the `mut` ones,
+// which every task has for itself.
+void glue_globals_start(borrow Gen g, ref Module module, copy bool tasks, ref str start_name, ref str end_name) {
+    TyMap nothing_bound = no_types();
+    Ty no_self = Ty::Unknown;
+    g.self_ty = Ty::Unknown;
+    g.subst = no_types();
+    String pt = p(ref g);
+    FnState saved = enter_fn(borrow g, void_ty());
+    mut String release = new String("");
+    for (int i in 0..(ref module.items).len()) {
+        switch by module.items[i].kind {
+            ItemKind::Global v => {
+                if tasks && !v.mutable {
+                    continue;
+                }
+                Ty ty = lower(ref v.ty, ref no_self, ref nothing_bound);
+                String global_ll = ll(borrow g, ref module, ref ty, copy v.span);
+                String global_name = new String(ref v.name);
+                String pointer = global_pointer(ref g, ref format "hkl_g_{global_name}", ref global_ll);
+                switch by v.init {
+                    some init => {
+                        int scope_at = (ref g.scopes[0]).len();
+                        Val value = gen_expr(borrow g, ref module, ref init, true);
+                        String op = coerce(borrow g, ref module, move value, ref ty, copy init.span);
+                        store(borrow g, ref global_ll, ref op, ref pointer);
+                        end_statement(borrow g, ref module, copy scope_at);
+                    }
+                    none => {}
+                }
+                if droppable(ref g, ref module, ref ty) {
+                    String f = drop_fn(borrow g, ref module, ref ty, copy v.span);
+                    String older = replace(borrow release, new String(""));
+                    release = format "  call void @{f}({pt} {pointer})\n{older}";
+                }
+            }
+            default => {}
+        }
+    }
+    String start_text = leave_fn(borrow g, move saved, ref format "define internal void @{start_name}()", "void");
+    (borrow g.code).push_str(ref start_text);
+    (borrow g.code).push_str(ref format "define internal void @{end_name}() {{\n{release}  ret void\n}}\n\n");
+}
+
 // Writes one function or method, for the types it is used with.
 void glue_function(borrow Gen g, ref Module module, ref Instance instance) {
     ref FnDecl f = gen_fn_at(ref module, copy instance.item, copy instance.index);
@@ -3346,6 +3386,7 @@ void glue_function(borrow Gen g, ref Module module, ref Instance instance) {
             String ret_ll = ll(borrow g, ref module, ref sig.ret, copy f.ret.ty.span);
             FnState saved = enter_fn(borrow g, deep sig.ret);
             dbg_function(borrow g, ref f.name, copy f.span);
+            own_tasks(borrow g, ref module, ref body);
 
             mut List<String> list = new List<String>();
             mut int count = (ref f.params).len();
@@ -3388,11 +3429,11 @@ String parameter(borrow Gen g, ref Module module, ref str name, move Ty ty, ref 
     store(borrow g, ref ll_type, ref arg_name, ref slot);
     dbg_variable(borrow g, ref module, ref name, ref slot, ref ty, copy span);
     // A parameter passed by value belongs to this function, which releases it.
-    mut String live = new String("");
+    mut String alive = new String("");
     if droppable(ref g, ref module, ref ty) {
-        live = flag(borrow g, true);
+        alive = flag(borrow g, true);
     }
-    (borrow g.scopes[0]).push(new GenLocal(new String(ref name), move slot, move ty, move live, false, new String(ref variant)));
+    (borrow g.scopes[0]).push(new GenLocal(new String(ref name), move slot, move ty, move alive, false, new String(ref variant)));
     return format "{ll_type} {arg_name}";
 }
 
@@ -3549,15 +3590,15 @@ Val part(borrow Gen g, ref Module module, ref Val value, copy int index, copy Sp
 
 // Releases one local: runs its destructor if it still owns its value.
 void stmt_drop_local(borrow Gen g, ref Module module, ref GenLocal local, copy Span span) {
-    if (ref local.live).len() > 0 {
+    if (ref local.alive).len() > 0 {
         String f = drop_fn(borrow g, ref module, ref local.ty, copy span);
         String pointer = p(ref g);
-        String still = load(borrow g, "i1", ref local.live);
+        String still = load(borrow g, "i1", ref local.alive);
         String end = when_begin(borrow g, ref still);
         call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref local.c));
         // Released once: code that runs again, like the body of a loop, may
         // come past here without having made the value anew.
-        store(borrow g, "i1", "false", ref local.live);
+        store(borrow g, "i1", "false", ref local.alive);
         start(borrow g, ref end);
     }
     if local.heap_stored {
@@ -3569,6 +3610,11 @@ void stmt_drop_local(borrow Gen g, ref Module module, ref GenLocal local, copy S
 // Releases the locals of every scope from the innermost down to `depth`,
 // without closing the scopes. Used before `return`, `break` and `continue`.
 void drops_down_to(borrow Gen g, ref Module module, copy int depth) {
+    // No task runs on when what it works with is gone: the tasks of the function,
+    // and the ones of every group that dies here, are waited for first.
+    if depth == 0 {
+        end_own_tasks(borrow g, ref module);
+    }
     mut List<GenLocal> locals = new List<GenLocal>();
     mut int scope = (ref g.scopes).len() - 1;
     while scope >= depth {
@@ -3578,6 +3624,9 @@ void drops_down_to(borrow Gen g, ref Module module, copy int depth) {
             at -= 1;
         }
         scope -= 1;
+    }
+    for (int i in 0..(ref locals).len()) {
+        join_group(borrow g, ref module, ref locals[i]);
     }
     for (int i in 0..(ref locals).len()) {
         stmt_drop_local(borrow g, ref module, ref locals[i], new Span(0, 0));
@@ -3607,9 +3656,9 @@ void own(borrow Gen g, ref Module module, ref str at, ref Ty ty) {
     if !droppable(ref g, ref module, ref ty) {
         return;
     }
-    String live = flag(borrow g, true);
-    (borrow g.owned).insert(new String(ref at), new String(ref live));
-    declare_local(borrow g, gen_local("", ref at, deep ty, ref live));
+    String alive = flag(borrow g, true);
+    (borrow g.owned).insert(new String(ref at), new String(ref alive));
+    declare_local(borrow g, gen_local("", ref at, deep ty, ref alive));
 }
 
 // Records that the temporary in `at` was taken over by value, so that the end of
@@ -3758,8 +3807,8 @@ Val stmt_take_part(borrow Gen g, ref Module module, move Val value, copy Span sp
         String f = drop_fn(borrow g, ref module, ref beside[i].ty, copy span);
         call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref beside[i].at));
     }
-    if (ref owner.live).len() > 0 {
-        store(borrow g, "i1", "false", ref owner.live);
+    if (ref owner.alive).len() > 0 {
+        store(borrow g, "i1", "false", ref owner.alive);
     }
     return place(ref part_at, deep value.ty);
 }
@@ -3821,13 +3870,20 @@ void stmt_let(borrow Gen g, ref Module module, ref VarDecl decl) {
     String ll_type = ll(borrow g, ref module, ref ty, copy decl.ty.span);
     bool on_heap = decl.storage == Storage::Heap;
 
+    // `int n = invoke work();`: the task writes `n` when it is done.
+    bool is_task = switch by decl.init {
+        some init_expr => task_kind(ref g, copy init_expr.span) == InvokeKind::Place,
+        none => false,
+    };
     mut bool has_init = false;
     mut String init = new String("");
     switch by decl.init {
         some init_expr => {
-            Val value = gen_expr(borrow g, ref module, ref init_expr, true);
-            init = coerce(borrow g, ref module, move value, ref ty, copy init_expr.span);
-            has_init = true;
+            if !is_task {
+                Val value = gen_expr(borrow g, ref module, ref init_expr, true);
+                init = coerce(borrow g, ref module, move value, ref ty, copy init_expr.span);
+                has_init = true;
+            }
         }
         none => {}
     }
@@ -3845,9 +3901,18 @@ void stmt_let(borrow Gen g, ref Module module, ref VarDecl decl) {
     if !on_heap {
         dbg_variable(borrow g, ref module, ref decl.name, ref c, ref ty, copy decl.span);
     }
-    mut String live = new String("");
+    if is_task {
+        switch by decl.init {
+            some init_expr => {
+                store(borrow g, ref ll_type, "zeroinitializer", ref c);
+                task_invoke(borrow g, ref module, ref init_expr, true, ref c, ref ty, false);
+            }
+            none => {}
+        }
+    }
+    mut String alive = new String("");
     if droppable(ref g, ref module, ref ty) {
-        live = flag(borrow g, copy has_init);
+        alive = flag(borrow g, has_init || is_task);
     }
     // `dynamic<Shape::Circle> c = ...` can only hold that one variant.
     mut String variant = new String("");
@@ -3862,7 +3927,7 @@ void stmt_let(borrow Gen g, ref Module module, ref VarDecl decl) {
         }
         default => {}
     }
-    declare_local(borrow g, new GenLocal(new String(ref decl.name), move c, move ty, move live, copy on_heap, move variant));
+    declare_local(borrow g, new GenLocal(new String(ref decl.name), move c, move ty, move alive, copy on_heap, move variant));
 }
 
 // Generates `expr` and stores its value in `dest`, if there is one.
@@ -3885,9 +3950,9 @@ void into(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
             ExprKind::Path segments => {
                 bool moded = (ref g.block_modes).contains(ref expr.span);
                 if (ref segments).len() == 1 && !moded {
-                    String live = local_live(ref g, ref segments[0].name);
-                    if (ref live).len() > 0 {
-                        store(borrow g, "i1", "false", ref live);
+                    String alive = local_live(ref g, ref segments[0].name);
+                    if (ref alive).len() > 0 {
+                        store(borrow g, "i1", "false", ref alive);
                     }
                 }
             }
@@ -3915,6 +3980,26 @@ void control(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
             close_scope(borrow g, ref module);
         }
         ExprKind::If (cond, then, otherwise) => {
+            // What depends on the system the program is built for is decided here:
+            // the other side is not generated, so it may call what only exists there.
+            int holds = stmt_platform_test(ref g, ref cond);
+            if holds >= 0 {
+                if holds == 1 {
+                    open_scope(borrow g);
+                    stmts(borrow g, ref module, ref then.stmts, ref dest);
+                    close_scope(borrow g, ref module);
+                } else {
+                    switch by otherwise {
+                        some els => {
+                            open_scope(borrow g);
+                            into(borrow g, ref module, ref els, ref dest);
+                            close_scope(borrow g, ref module);
+                        }
+                        none => {}
+                    }
+                }
+                return;
+            }
             Val cond_value = value_of(borrow g, ref module, ref cond);
             String cond_op = operand(borrow g, ref module, ref cond_value, copy expr.span);
             String yes = fresh(borrow g, "then");
@@ -3952,6 +4037,43 @@ void control(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
             panic("not a control expression");
         }
     }
+}
+
+// For a condition that is `on_windows()` or `on_macos()`, or `!` in front of one:
+// whether it holds, as 1 or 0. -1 for any other condition.
+int stmt_platform_test(ref Gen g, ref Expr cond) {
+    switch by cond.kind {
+        ExprKind::Unary (op, inner) => {
+            if op == UnOp::Not {
+                int holds = stmt_platform_test(ref g, ref inner);
+                if holds < 0 {
+                    return -1;
+                }
+                return 1 - holds;
+            }
+        }
+        ExprKind::Call (callee, args) => {
+            if (ref args).len() == 0 {
+                switch by callee.kind {
+                    ExprKind::Path segments => {
+                        if (ref segments).len() != 1 || has_local(ref g, ref segments[0].name) {
+                            return -1;
+                        }
+                        if (ref segments[0].name).equals("on_windows") {
+                            return if on_windows() { 1; } else { 0; };
+                        }
+                        if (ref segments[0].name).equals("on_macos") {
+                            return if on_macos() { 1; } else { 0; };
+                        }
+                        return -1;
+                    }
+                    default => { return -1; }
+                }
+            }
+        }
+        default => {}
+    }
+    return -1;
 }
 
 void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref List<Arm> arms, ref Dest dest) {
@@ -4028,11 +4150,11 @@ void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref List<Arm
             String slot = temp(borrow g, ref module, ref seen, ref named_at.ty, copy arm.pattern.span);
             dbg_variable(borrow g, ref module, ref named_at.name, ref slot, ref named_at.ty, copy arm.pattern.span);
             // The subject was handed over: the name owns the value.
-            mut String live = new String("");
+            mut String alive = new String("");
             if droppable(ref g, ref module, ref named_at.ty) {
-                live = flag(borrow g, true);
+                alive = flag(borrow g, true);
             }
-            declare_local(borrow g, gen_local(ref named_at.name, ref slot, deep named_at.ty, ref live));
+            declare_local(borrow g, gen_local(ref named_at.name, ref slot, deep named_at.ty, ref alive));
         }
         if naming == Naming::Own {
             stmt_release_rest(borrow g, ref module, ref arm.pattern, ref handle, ref subject_ty);
@@ -4463,17 +4585,17 @@ void stmt_moved(borrow Gen g, ref Module module, ref Expr at, ref Ty ty, copy Sp
     if !droppable(ref g, ref module, strip(ref ty)) || is_pointer_mode(ref ty) || gen_through_ptr(ref g, ref at) {
         return;
     }
-    mut String live = new String("");
+    mut String alive = new String("");
     switch by at.kind {
         ExprKind::Path segments => {
             if (ref segments).len() == 1 {
-                live = local_live(ref g, ref segments[0].name);
+                alive = local_live(ref g, ref segments[0].name);
             }
         }
         default => {}
     }
-    if (ref live).len() > 0 {
-        store(borrow g, "i1", "false", ref live);
+    if (ref alive).len() > 0 {
+        store(borrow g, "i1", "false", ref alive);
     } else {
         unsupported(borrow g, "moving a part out of a value that has a destructor", copy span);
     }
@@ -4716,8 +4838,22 @@ Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool w
         }
         ExprKind::Try inner => { return try_value(borrow g, ref module, ref inner, copy span); }
         ExprKind::Cast (inner, ty) => {
-            Val value = value_of(borrow g, ref module, ref inner);
             Ty to = lower_here(ref g, ref ty);
+            // `(ref place) as ptr<T>` is the address of the place.
+            bool to_ptr = switch by to {
+                Ty::Ptr pointee => true,
+                default => false,
+            };
+            bool by_reference = switch by inner.kind {
+                ExprKind::Passed (passing, place_expr) => passing == Mode::Ref || passing == Mode::Borrow,
+                default => false,
+            };
+            if to_ptr && by_reference {
+                Val reference = gen_expr(borrow g, ref module, ref inner, true);
+                String address_op = operand(borrow g, ref module, ref reference, copy span);
+                return immediate(ref address_op, move to);
+            }
+            Val value = value_of(borrow g, ref module, ref inner);
             String op = operand(borrow g, ref module, ref value, copy span);
             String cast_op = expr1_cast(borrow g, ref module, ref op, ref value.ty, ref to, copy span);
             return immediate(ref cast_op, move to);
@@ -4787,6 +4923,8 @@ Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool w
             return nothing();
         }
         ExprKind::Break => { return expr1_leave_loop(borrow g, ref module, true); }
+        ExprKind::Invoke (call_expr, tasks) => { return task_invoke(borrow g, ref module, ref expr, false, "", Ty::Unknown, copy want); }
+        ExprKind::Wait inner => { return task_wait(borrow g, ref module, ref inner, ref expr, copy want); }
         ExprKind::Continue => { return expr1_leave_loop(borrow g, ref module, false); }
         ExprKind::Range (lo, hi) => {
             unsupported(borrow g, "a range outside a `for` loop", copy span);
@@ -5593,11 +5731,11 @@ Val expr1_for_next(borrow Gen g, ref Module module, ref Type ty, ref str var, re
             String value = convert(borrow g, ref value_op, ref element_ty, ref var_ty);
             String own_slot = temp(borrow g, ref module, ref value, ref var_ty, copy span);
             dbg_variable(borrow g, ref module, ref var, ref own_slot, ref var_ty, copy span);
-            mut String live = new String("");
+            mut String alive = new String("");
             if droppable(ref g, ref module, ref var_ty) {
-                live = flag(borrow g, true);
+                alive = flag(borrow g, true);
             }
-            declare_local(borrow g, gen_local(ref var, ref own_slot, move var_ty, ref live));
+            declare_local(borrow g, gen_local(ref var, ref own_slot, move var_ty, ref alive));
             stmts(borrow g, ref module, ref body.stmts, no_dest());
             close_scope(borrow g, ref module);
             expr1_pop_loop(borrow g);
@@ -6026,6 +6164,7 @@ Val closure_value(borrow Gen g, ref Module module, ref Closure closure, ref Expr
     String ret_ll = ll(borrow g, ref module, ref ret, copy closure.ret.ty.span);
     FnState saved = enter_fn(borrow g, deep ret);
     dbg_function(borrow g, "closure", copy span);
+    own_tasks(borrow g, ref module, ref closure.body);
     mut List<String> list = new List<String>();
     (borrow list).push(format "{pointer} %env");
     mut List<String> types = new List<String>();
@@ -6086,6 +6225,16 @@ Val closure_value(borrow Gen g, ref Module module, ref Closure closure, ref Expr
 // with `indirect` a pointer to one. `params` are the types of all arguments.
 Val emit_call(borrow Gen g, ref Module module, ref str callee, copy bool indirect, ref List<Ty> params, move Ty ret, move List<String> ops, copy bool want, copy Span span) {
     flush_consumes(borrow g);
+    // The call an `invoke` starts as a task is not made here: the task makes it.
+    if g.capturing && g.capture_span.start == span.start && g.capture_span.end == span.end {
+        g.capturing = false;
+        if indirect {
+            unsupported(borrow g, "starting this as a task: only a routine that is named right there can be started", copy span);
+            return nothing();
+        }
+        g.captured = new Captured(new String(ref callee), deep params, move ret, move ops);
+        return nothing();
+    }
     List<Arg> args = typed(borrow g, ref module, ref params, ref ops, copy span);
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     mut String result = new String("");
@@ -6283,6 +6432,41 @@ Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> segments, r
                 String slot = temp(borrow g, ref module, ref old, ref sig.ret, copy span);
                 own(borrow g, ref module, ref slot, ref sig.ret);
                 return place(ref slot, deep sig.ret);
+            }
+            // Reading and changing a whole number that several tasks use at once.
+            bool is_atomic = ((ref first).equals("atomic_load") && count == 1)
+                || (((ref first).equals("atomic_store") || (ref first).equals("atomic_add") || (ref first).equals("atomic_swap")) && count == 2)
+                || ((ref first).equals("atomic_replace") && count == 3);
+            if is_atomic {
+                GenSig sig = signature(ref decl, ref no_self, ref map);
+                List<String> ops = gen_args(borrow g, ref module, ref args, ref sig.params);
+                flush_consumes(borrow g);
+                String at = as_pointer_to(borrow g, ref ops[0], "i64");
+                str pointer = if g.options.opaque_pointers { "ptr"; } else { "i64*"; };
+                if (ref first).equals("atomic_load") {
+                    String loaded = def(borrow g, ref format "load atomic i64, {pointer} {at} seq_cst, align 8");
+                    return immediate(ref loaded, deep sig.ret);
+                }
+                if (ref first).equals("atomic_store") {
+                    ref String stored = ref ops[1];
+                    ins(borrow g, ref format "store atomic i64 {stored}, {pointer} {at} seq_cst, align 8");
+                    return nothing();
+                }
+                if (ref first).equals("atomic_add") {
+                    ref String added = ref ops[1];
+                    String old = def(borrow g, ref format "atomicrmw add {pointer} {at}, i64 {added} seq_cst");
+                    return immediate(ref old, deep sig.ret);
+                }
+                if (ref first).equals("atomic_swap") {
+                    ref String given = ref ops[1];
+                    String old = def(borrow g, ref format "atomicrmw xchg {pointer} {at}, i64 {given} seq_cst");
+                    return immediate(ref old, deep sig.ret);
+                }
+                ref String expected = ref ops[1];
+                ref String replacement = ref ops[2];
+                String both = def(borrow g, ref format "cmpxchg {pointer} {at}, i64 {expected}, i64 {replacement} seq_cst seq_cst");
+                String swapped = def(borrow g, ref format "extractvalue {{ i64, i1 }} {both}, 1");
+                return immediate(ref swapped, deep sig.ret);
             }
             if (ref first).equals("on_windows") && count == 0 {
                 str answer = if on_windows() { "true"; } else { "false"; };
@@ -6702,6 +6886,16 @@ void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref
         default => {}
     }
     Val target_val = value_of(borrow g, ref module, ref target);
+    // `total = invoke work();`: the task writes `total` when it is done.
+    bool no_op = switch by op {
+        some found => false,
+        none => true,
+    };
+    if no_op && task_kind(ref g, copy value.span) == InvokeKind::Place {
+        release_for_task(borrow g, ref module, ref target, ref target_val, copy span);
+        task_invoke(borrow g, ref module, ref value, true, ref target_val.op, ref target_val.ty, false);
+        return;
+    }
     String ll_type = ll(borrow g, ref module, ref target_val.ty, copy span);
     switch by op {
         some found => {
@@ -6740,23 +6934,23 @@ void expr2_replace(borrow Gen g, ref Module module, ref Expr target, ref Val tar
     // The old value is released before the new one takes its place.
     String f = drop_fn(borrow g, ref module, ref target_val.ty, copy span);
     String pointer = p(ref g);
-    mut String live = new String("");
+    mut String alive = new String("");
     switch by target.kind {
         ExprKind::Path segments => {
             if (ref segments).len() == 1 {
-                live = local_live(ref g, ref segments[0].name);
+                alive = local_live(ref g, ref segments[0].name);
             }
         }
         default => {}
     }
     List<Arg> release = one_arg(ref pointer, ref target_val.op);
-    if (ref live).len() > 0 {
-        String still = load(borrow g, "i1", ref live);
+    if (ref alive).len() > 0 {
+        String still = load(borrow g, "i1", ref alive);
         String end = when_begin(borrow g, ref still);
         call(borrow g, "void", ref format "@{f}", ref release);
         start(borrow g, ref end);
         store(borrow g, ref ll_type, ref new_value, ref target_val.op);
-        store(borrow g, "i1", "true", ref live);
+        store(borrow g, "i1", "true", ref alive);
     } else {
         call(borrow g, "void", ref format "@{f}", ref release);
         store(borrow g, ref ll_type, ref new_value, ref target_val.op);
@@ -6777,9 +6971,9 @@ void return_stmt(borrow Gen g, ref Module module, ref heap<Expr>? value, copy Sp
                 switch by found.kind {
                     ExprKind::Path segments => {
                         if (ref segments).len() == 1 {
-                            String live = local_live(ref g, ref segments[0].name);
-                            if (ref live).len() > 0 {
-                                store(borrow g, "i1", "false", ref live);
+                            String alive = local_live(ref g, ref segments[0].name);
+                            if (ref alive).len() > 0 {
+                                store(borrow g, "i1", "false", ref alive);
                             }
                         }
                     }
@@ -7096,6 +7290,7 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
         new String(""), new String(""), false, 0, 0,
         new List<List<GenLocal>>(), new List<GenLoop>(), void_ty(), Ty::Unknown, no_types(),
         new Map<String, String>(), false, new List<String>(), new List<String>(),
+        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0,
         new List<String>(), new Map<int, String>(), new Map<String, String>(), new String(""), new String(""), 0);
     collect(borrow g, ref module);
     gen_module(borrow g, ref module);
@@ -7133,4 +7328,571 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
     String glue = replace(borrow g.glue, new String(""));
     String code = replace(borrow g.code, new String(""));
     return new Generated(format "; Generated by hklc.\n\n{decls}\n{strings}\n{globals_ll}\n{externs}\n{start_text}\n{glue}\n{code}\n{meta_text}", new List<Diag>());
+}
+
+// ===== tasks: `invoke` and `wait` =====
+//
+// An `invoke` does not make the call it names. It puts the arguments into a record
+// on the heap and writes a small function, the task, that takes them out again, makes
+// the call, and puts the result where it belongs. The runtime starts that function on
+// a thread of its own.
+
+// A call that was not written out, because an `invoke` starts it as a task.
+type Captured {
+    // The name of the function in the output, with the `@` in front.
+    String callee;
+    List<Ty> params;
+    Ty ret;
+    // The arguments, worked out where the `invoke` is written.
+    List<String> ops;
+}
+
+Ty task_group_ty() {
+    return named("Group");
+}
+
+// What becomes of the result of the task the `invoke` at `span` starts.
+InvokeKind task_kind(ref Gen g, copy Span span) {
+    if !(ref g.info.invokes).contains(ref span) {
+        return InvokeKind::Discard;
+    }
+    InvokeKind found = copy (ref g.info.invokes).at(ref span);
+    return found;
+}
+
+// Whether a block has an `invoke` without a group: one whose task belongs to the
+// function the block is in. What a closure in it does is the closure's business.
+bool task_starts_own_tasks(ref Block block) {
+    for (int i in 0..(ref block.stmts).len()) {
+        switch by block.stmts[i] {
+            Stmt::Let decl => {
+                switch by decl.init {
+                    some init => {
+                        if task_own_task_in(ref init) {
+                            return true;
+                        }
+                    }
+                    none => {}
+                }
+            }
+            Stmt::Run expr => {
+                if task_own_task_in(ref expr) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool task_any_own(ref List<Expr> items) {
+    for (int i in 0..(ref items).len()) {
+        if task_own_task_in(ref items[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The group of an `invoke`, if it has one, starts tasks of the function.
+bool task_group_own(ref heap<Expr>? tasks) {
+    switch by tasks {
+        some found => { return task_own_task_in(ref found); }
+        none => {}
+    }
+    return false;
+}
+
+bool task_own_task_in(ref Expr expr) {
+    switch by expr.kind {
+        // `wait invoke ...` waits right there: nothing is left for the function.
+        ExprKind::Wait inner => {
+            switch by inner.kind {
+                ExprKind::Invoke (call_expr, tasks) => {
+                    return task_own_task_in(ref call_expr) || task_group_own(ref tasks);
+                }
+                default => {}
+            }
+            return task_own_task_in(ref inner);
+        }
+        ExprKind::Invoke (call_expr, tasks) => {
+            bool no_group = switch by tasks {
+                some found => false,
+                none => true,
+            };
+            return no_group || task_own_task_in(ref call_expr) || task_group_own(ref tasks);
+        }
+        ExprKind::Int v => { return false; }
+        ExprKind::Float v => { return false; }
+        ExprKind::Str v => { return false; }
+        ExprKind::Char v => { return false; }
+        ExprKind::Bool v => { return false; }
+        ExprKind::None => { return false; }
+        ExprKind::Path segments => { return false; }
+        ExprKind::SelfValue => { return false; }
+        ExprKind::Break => { return false; }
+        ExprKind::Continue => { return false; }
+        ExprKind::Format parts => { return false; }
+        ExprKind::Return value => {
+            switch by value {
+                some inner => { return task_own_task_in(ref inner); }
+                none => {}
+            }
+            return false;
+        }
+        ExprKind::New (ty, args) => { return task_any_own(ref args); }
+        ExprKind::Tuple items => { return task_any_own(ref items); }
+        ExprKind::Array items => { return task_any_own(ref items); }
+        ExprKind::Init (ty, fields) => {
+            for (int i in 0..(ref fields).len()) {
+                if task_own_task_in(ref fields[i].value) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        ExprKind::Call (callee, args) => { return task_own_task_in(ref callee) || task_any_own(ref args); }
+        ExprKind::MethodCall (recv, name, args) => { return task_own_task_in(ref recv) || task_any_own(ref args); }
+        ExprKind::Field (recv, name) => { return task_own_task_in(ref recv); }
+        ExprKind::TupleField (recv, index) => { return task_own_task_in(ref recv); }
+        ExprKind::Try inner => { return task_own_task_in(ref inner); }
+        ExprKind::Cast (inner, ty) => { return task_own_task_in(ref inner); }
+        ExprKind::Passed (passing, inner) => { return task_own_task_in(ref inner); }
+        ExprKind::Heap inner => { return task_own_task_in(ref inner); }
+        ExprKind::Unary (op, inner) => { return task_own_task_in(ref inner); }
+        ExprKind::Index (a, b) => { return task_own_task_in(ref a) || task_own_task_in(ref b); }
+        ExprKind::Binary (op, a, b) => { return task_own_task_in(ref a) || task_own_task_in(ref b); }
+        ExprKind::Assign (op, a, b) => { return task_own_task_in(ref a) || task_own_task_in(ref b); }
+        ExprKind::Repeat (a, b) => { return task_own_task_in(ref a) || task_own_task_in(ref b); }
+        ExprKind::Range (a, b) => { return task_own_task_in(ref a) || task_own_task_in(ref b); }
+        ExprKind::Nested block => { return task_starts_own_tasks(ref block); }
+        ExprKind::Unsafe block => { return task_starts_own_tasks(ref block); }
+        ExprKind::ModeBlock (passing, vars, body) => { return task_starts_own_tasks(ref body); }
+        ExprKind::FieldLoop (name, body) => { return task_starts_own_tasks(ref body); }
+        ExprKind::If (cond, then, otherwise) => {
+            if task_own_task_in(ref cond) || task_starts_own_tasks(ref then) {
+                return true;
+            }
+            switch by otherwise {
+                some els => { return task_own_task_in(ref els); }
+                none => {}
+            }
+            return false;
+        }
+        ExprKind::While (cond, body) => { return task_own_task_in(ref cond) || task_starts_own_tasks(ref body); }
+        ExprKind::For loop => { return task_own_task_in(ref loop.iter) || task_starts_own_tasks(ref loop.body); }
+        ExprKind::Switch (subject, arms) => {
+            if task_own_task_in(ref subject) {
+                return true;
+            }
+            for (int i in 0..(ref arms).len()) {
+                if task_own_task_in(ref arms[i].body) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        ExprKind::Closure closure => { return task_any_own(ref closure.captures); }
+    }
+    return false;
+}
+
+// ----- the tasks of a function -----
+
+// At the start of a function: if its body starts tasks without naming a group,
+// they go into a group of the function. It is made when the first one starts.
+void own_tasks(borrow Gen g, ref Module module, ref Block body) {
+    if !task_starts_own_tasks(ref body) {
+        return;
+    }
+    Ty group_ty = task_group_ty();
+    String group_ll = ll(borrow g, ref module, ref group_ty, copy body.span);
+    String slot = alloca(borrow g, ref group_ll);
+    String made = flag(borrow g, false);
+    g.fn_group_slot = move slot;
+    g.fn_group_made = move made;
+}
+
+// Before a function is left: its own tasks are waited for.
+void end_own_tasks(borrow Gen g, ref Module module) {
+    if (ref g.fn_group_slot).len() == 0 {
+        return;
+    }
+    String slot = new String(ref g.fn_group_slot);
+    String made = new String(ref g.fn_group_made);
+    Ty group_ty = task_group_ty();
+    String f = drop_fn(borrow g, ref module, ref group_ty, new Span(0, 0));
+    String pointer = p(ref g);
+    String still = load(borrow g, "i1", ref made);
+    String end = when_begin(borrow g, ref still);
+    call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref slot));
+    store(borrow g, "i1", "false", ref made);
+    start(borrow g, ref end);
+}
+
+// Before the variables of a scope are released: a group among them waits for
+// its tasks, which may still write to the others.
+void join_group(borrow Gen g, ref Module module, ref GenLocal local) {
+    if !is_named(ref local.ty, "Group") {
+        return;
+    }
+    if (ref local.alive).len() == 0 {
+        return;
+    }
+    Ty group_ty = task_group_ty();
+    TyMap nothing_bound = no_types();
+    switch by find_method(borrow g, ref module, ref group_ty, "join", ref nothing_bound, new Span(0, 0)) {
+        some join => {
+            String join_c = new String(ref join.c);
+            String pointer = p(ref g);
+            String still = load(borrow g, "i1", ref local.alive);
+            String end = when_begin(borrow g, ref still);
+            call(borrow g, "void", ref format "@{join_c}", ref one_arg(ref pointer, ref local.c));
+            start(borrow g, ref end);
+        }
+        none => {}
+    }
+}
+
+// A pointer to the group of the function's own tasks, which is made if it is not there yet.
+String task_own_group(borrow Gen g, ref Module module, copy Span span) {
+    if (ref g.fn_group_slot).len() == 0 {
+        unsupported(borrow g, "a task without a group here", copy span);
+        return new String("null");
+    }
+    String slot = new String(ref g.fn_group_slot);
+    String made = new String(ref g.fn_group_made);
+    Ty group_ty = task_group_ty();
+    TyMap nothing_bound = no_types();
+    switch by find_method(borrow g, ref module, ref group_ty, "new", ref nothing_bound, copy span) {
+        some maker => {
+            String maker_c = new String(ref maker.c);
+            String group_ll = ll(borrow g, ref module, ref group_ty, copy span);
+            String there = load(borrow g, "i1", ref made);
+            String missing = def(borrow g, ref format "xor i1 {there}, true");
+            String end = when_begin(borrow g, ref missing);
+            String made_group = call(borrow g, ref group_ll, ref format "@{maker_c}", ref no_args());
+            store(borrow g, ref group_ll, ref made_group, ref slot);
+            store(borrow g, "i1", "true", ref made);
+            start(borrow g, ref end);
+            return slot;
+        }
+        none => {}
+    }
+    unsupported(borrow g, "tasks, which need the standard library", copy span);
+    return new String("null");
+}
+
+// ----- invoke -----
+
+// Before a task is told to write its result to a place: what the place holds
+// now is released, and the place counts as filled from here on.
+void release_for_task(borrow Gen g, ref Module module, ref Expr target, ref Val target_val, copy Span span) {
+    if !droppable(ref g, ref module, ref target_val.ty) || gen_through_ptr(ref g, ref target) {
+        return;
+    }
+    String f = drop_fn(borrow g, ref module, ref target_val.ty, copy span);
+    String pointer = p(ref g);
+    mut String alive = new String("");
+    switch by target.kind {
+        ExprKind::Path segments => {
+            if (ref segments).len() == 1 {
+                alive = local_live(ref g, ref segments[0].name);
+            }
+        }
+        default => {}
+    }
+    List<Arg> release = one_arg(ref pointer, ref target_val.op);
+    if (ref alive).len() > 0 {
+        String still = load(borrow g, "i1", ref alive);
+        String end = when_begin(borrow g, ref still);
+        call(borrow g, "void", ref format "@{f}", ref release);
+        start(borrow g, ref end);
+        store(borrow g, "i1", "true", ref alive);
+    } else {
+        call(borrow g, "void", ref format "@{f}", ref release);
+    }
+    String target_ll = ll(borrow g, ref module, ref target_val.ty, copy span);
+    store(borrow g, ref target_ll, "zeroinitializer", ref target_val.op);
+}
+
+// The size of the stack the routine behind `callee` asks for, in kilobytes, or 0.
+int task_stack_size(ref Gen g, ref Module module, ref str callee) {
+    mut int from = 0;
+    while from < (ref callee).len() && (ref callee).byte(copy from) == '@' {
+        from += 1;
+    }
+    String key = new String(ref callee[from..(ref callee).len()]);
+    if !(ref g.instances).contains(ref key) {
+        return 0;
+    }
+    FnRef at = copy (ref g.instances).at(ref key);
+    ref FnDecl decl = gen_fn_at(ref module, copy at.item, copy at.index);
+    switch by decl.as_routine {
+        some found_routine => {
+            switch by found_routine.stack_size {
+                some size => {
+                    int kilobytes = stack_size_of(ref size);
+                    if kilobytes >= 0 {
+                        return kilobytes;
+                    }
+                }
+                none => {}
+            }
+        }
+        none => {}
+    }
+    return 0;
+}
+
+// `invoke work(1) in tasks`. With `has_dest`, `dest_at` is the place the result goes
+// to and `dest_ty` its type, where the `invoke` is assigned to one.
+Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
+    switch by expr.kind {
+        ExprKind::Invoke (call_expr, tasks) => {
+            Span span = copy expr.span;
+            InvokeKind kind = task_kind(ref g, copy span);
+            String pointer = p(ref g);
+
+            // The arguments are worked out here; the call itself is kept for the task.
+            g.capturing = true;
+            g.capture_span = copy call_expr.span;
+            g.captured = none;
+            gen_expr(borrow g, ref module, ref call_expr, true);
+            g.capturing = false;
+            Captured? taken = replace(borrow g.captured, none);
+            switch by taken {
+                some captured => {
+                    return task_start(borrow g, ref module, ref captured, ref tasks, copy span, copy kind, ref pointer, copy has_dest, ref dest_at, ref dest_ty, copy want);
+                }
+                none => {}
+            }
+            unsupported(borrow g, "starting this as a task: only a routine that is named right there can be started", copy call_expr.span);
+            return nothing();
+        }
+        default => {}
+    }
+    return nothing();
+}
+
+// The rest of `task_invoke`, once the call is captured.
+Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<Expr>? tasks, copy Span span, copy InvokeKind kind, ref str pointer, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
+    Ty ret = deep captured.ret;
+    String ret_ll = ll(borrow g, ref module, ref ret, copy span);
+    int stack_kb = task_stack_size(ref g, ref module, ref captured.callee);
+
+    // Where the result goes.
+    mut String target = new String("null");
+    mut Ty target_ty = deep ret;
+    if kind == InvokeKind::Place && has_dest {
+        target = new String(ref dest_at);
+        target_ty = deep dest_ty;
+    } else if kind == InvokeKind::Handle {
+        String size = size_text(ref g, ref ret_ll);
+        target = call(borrow g, ref pointer, "@hkl_f_hkl_task_block", ref one_arg("i64", ref size));
+    } else if kind == InvokeKind::Sync && !no_value(ref ret) {
+        target = alloca(borrow g, ref ret_ll);
+    }
+
+    // The record: every argument, then where the result goes. A text or a number
+    // that is passed by `ref` is copied in, so the task does not depend on where
+    // the caller kept it.
+    mut List<String> parts = new List<String>();
+    mut List<bool> copied = new List<bool>();
+    for (int i in 0..(ref captured.params).len()) {
+        mut bool is_copied = false;
+        mut Ty inside = Ty::Unknown;
+        switch by captured.params[i] {
+            Ty::Ref inner => {
+                Ty pointee = same(ref inner);
+                bool small = switch by pointee {
+                    Ty::Primitive prim => true,
+                    Ty::Slice element => true,
+                    default => false,
+                };
+                if small {
+                    is_copied = true;
+                    inside = move pointee;
+                }
+            }
+            default => {}
+        }
+        if is_copied {
+            (borrow parts).push(ll(borrow g, ref module, ref inside, copy span));
+        } else {
+            (borrow parts).push(ll(borrow g, ref module, ref captured.params[i], copy span));
+        }
+        (borrow copied).push(copy is_copied);
+    }
+    (borrow parts).push(new String(ref pointer));
+    String parts_text = join_texts(ref parts, ", ");
+    String record_ll = format "{{ {parts_text} }}";
+    String size = size_text(ref g, ref record_ll);
+    String record = call(borrow g, ref pointer, "@hkl_f_hkl_alloc", ref one_arg("i64", ref size));
+    for (int i in 0..(ref captured.ops).len()) {
+        String at = field(borrow g, ref record_ll, ref record, copy i, ref parts[i]);
+        if copied[i] {
+            String value = load(borrow g, ref parts[i], ref captured.ops[i]);
+            store(borrow g, ref parts[i], ref value, ref at);
+        } else {
+            store(borrow g, ref parts[i], ref captured.ops[i], ref at);
+        }
+    }
+    int last = (ref parts).len() - 1;
+    String last_at = field(borrow g, ref record_ll, ref record, copy last, ref pointer);
+    store(borrow g, ref pointer, ref target, ref last_at);
+
+    // The task.
+    g.tasks += 1;
+    int number = copy g.tasks;
+    String name = format "hkl_task_{number}";
+    FnState saved = enter_fn(borrow g, void_ty());
+    call(borrow g, "void", "@hkl_task_start", ref no_args());
+    mut List<Arg> args = new List<Arg>();
+    for (int i in 0..(ref captured.params).len()) {
+        String at = field(borrow g, ref record_ll, "%record", copy i, ref parts[i]);
+        if copied[i] {
+            (borrow args).push(arg(ref pointer, ref at));
+        } else {
+            String loaded = load(borrow g, ref parts[i], ref at);
+            (borrow args).push(arg(ref parts[i], ref loaded));
+        }
+    }
+    String goal_at = field(borrow g, ref record_ll, "%record", copy last, ref pointer);
+    String goal = load(borrow g, ref pointer, ref goal_at);
+    String result = call(borrow g, ref ret_ll, ref captured.callee, ref args);
+    if !no_value(ref ret) {
+        if kind == InvokeKind::Place || kind == InvokeKind::Sync {
+            String op = coerce(borrow g, ref module, immediate(ref result, deep ret), ref target_ty, copy span);
+            String target_ll = ll(borrow g, ref module, ref target_ty, copy span);
+            store(borrow g, ref target_ll, ref op, ref goal);
+        } else if kind == InvokeKind::Handle {
+            String at = element(borrow g, "i8", ref goal, "8");
+            store(borrow g, ref ret_ll, ref result, ref at);
+            call(borrow g, "void", "@hkl_f_hkl_task_done", ref one_arg(ref pointer, ref goal));
+        } else {
+            if droppable(ref g, ref module, ref ret) {
+                String slot = temp(borrow g, ref module, ref result, ref ret, copy span);
+                String f = drop_fn(borrow g, ref module, ref ret, copy span);
+                call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref slot));
+            }
+        }
+    }
+    call(borrow g, "void", "@hkl_f_hkl_dealloc", ref one_arg(ref pointer, "%record"));
+    call(borrow g, "void", "@hkl_task_end", ref no_args());
+    String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pointer} %env, {pointer} %record)", "void");
+    (borrow g.code).push_str(ref text);
+
+    // The start.
+    String pair = format "{{ {pointer}, {pointer} }}";
+    mut List<String> code_params = new List<String>();
+    (borrow code_params).push(new String(ref pointer));
+    (borrow code_params).push(new String(ref pointer));
+    String code = fn_pointer(ref g, ref name, "void", ref code_params);
+    String work = format "{{ {pointer} null, {pointer} {code} }}";
+    String stack_text = format "{stack_kb}";
+    if kind == InvokeKind::Sync {
+        mut List<Arg> run_args = new List<Arg>();
+        (borrow run_args).push(arg(ref pair, ref work));
+        (borrow run_args).push(arg(ref pointer, ref record));
+        (borrow run_args).push(arg("i64", ref stack_text));
+        call(borrow g, "void", "@hkl_f_hkl_run_now", ref run_args);
+        if no_value(ref ret) {
+            return nothing();
+        }
+        own(borrow g, ref module, ref target, ref ret);
+        return place(ref target, move ret);
+    }
+    mut String group_at = new String("");
+    switch by tasks {
+        some group_expr => {
+            Val value = gen_expr(borrow g, ref module, ref group_expr, true);
+            Ty group_ref = ty_ref(ref task_group_ty());
+            group_at = coerce(borrow g, ref module, move value, ref group_ref, copy group_expr.span);
+        }
+        none => {
+            group_at = task_own_group(borrow g, ref module, copy span);
+        }
+    }
+    mut List<Arg> start_args = new List<Arg>();
+    (borrow start_args).push(arg(ref pointer, ref group_at));
+    (borrow start_args).push(arg(ref pair, ref work));
+    (borrow start_args).push(arg(ref pointer, ref record));
+    (borrow start_args).push(arg("i64", ref stack_text));
+    call(borrow g, "void", "@hkl_f_hkl_group_start", ref start_args);
+    if kind != InvokeKind::Handle || !want {
+        if kind == InvokeKind::Handle {
+            // A handle nobody keeps: its result goes when the task is done.
+            unsupported(borrow g, "an `invoke` whose handle is not kept", copy span);
+        }
+        return nothing();
+    }
+    mut List<Ty> task_args = new List<Ty>();
+    (borrow task_args).push(move ret);
+    Ty ty = Ty::Named(new String("Task"), move task_args);
+    String task_ll = ll(borrow g, ref module, ref ty, copy span);
+    String handle = def(borrow g, ref format "insertvalue {task_ll} zeroinitializer, {pointer} {target}, 0");
+    String slot = temp(borrow g, ref module, ref handle, ref ty, copy span);
+    own(borrow g, ref module, ref slot, ref ty);
+    return place(ref slot, move ty);
+}
+
+// ----- wait -----
+
+// `wait tasks`, `wait handle`, `wait invoke work(1)`.
+Val task_wait(borrow Gen g, ref Module module, ref Expr inner, ref Expr expr, copy bool want) {
+    Span span = copy expr.span;
+    bool is_invoke = switch by inner.kind {
+        ExprKind::Invoke (call_expr, tasks) => true,
+        default => false,
+    };
+    if is_invoke {
+        return task_invoke(borrow g, ref module, ref inner, false, "", Ty::Unknown, copy want);
+    }
+    Val waited = gen_expr(borrow g, ref module, ref inner, true);
+    String pointer = p(ref g);
+    Ty waited_ty = deep waited.ty;
+    TyMap nothing_bound = no_types();
+    if is_named(strip(ref waited_ty), "Group") {
+        Ty group_ty = task_group_ty();
+        switch by find_method(borrow g, ref module, ref group_ty, "join", ref nothing_bound, copy span) {
+            some join => {
+                String join_c = new String(ref join.c);
+                Ty group_ref = ty_ref(ref group_ty);
+                String at = coerce(borrow g, ref module, move waited, ref group_ref, copy inner.span);
+                call(borrow g, "void", ref format "@{join_c}", ref one_arg(ref pointer, ref at));
+                return nothing();
+            }
+            none => {}
+        }
+        unsupported(borrow g, "tasks, which need the standard library", copy span);
+        return nothing();
+    }
+    // A handle: it gives the result of its task, and is empty from then on.
+    switch by find_method(borrow g, ref module, ref waited_ty, "join", ref nothing_bound, copy span) {
+        some join => {
+            GenSig sig = signature_of(ref module, ref join);
+            Ty expected = deep sig.params[0];
+            String op = coerce(borrow g, ref module, move waited, ref expected, copy inner.span);
+            String param_ll = ll(borrow g, ref module, ref expected, copy span);
+            List<Arg> typed_args = one_arg(ref param_ll, ref op);
+            String ret_ll = ll(borrow g, ref module, ref sig.ret, copy span);
+            String join_c = new String(ref join.c);
+            String result = call(borrow g, ref ret_ll, ref format "@{join_c}", ref typed_args);
+            if !want || no_value(ref sig.ret) {
+                if !no_value(ref sig.ret) && droppable(ref g, ref module, ref sig.ret) {
+                    String slot = temp(borrow g, ref module, ref result, ref sig.ret, copy span);
+                    String f = drop_fn(borrow g, ref module, ref sig.ret, copy span);
+                    call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref slot));
+                }
+                return nothing();
+            }
+            String slot = temp(borrow g, ref module, ref result, ref sig.ret, copy span);
+            own(borrow g, ref module, ref slot, ref sig.ret);
+            return place(ref slot, deep sig.ret);
+        }
+        none => {}
+    }
+    unsupported(borrow g, ref format "`wait` on a `{waited_ty}`", copy span);
+    return nothing();
 }

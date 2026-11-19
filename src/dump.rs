@@ -232,6 +232,12 @@ impl Dump {
                 at(decl.span)
             ),
         );
+        if let Some(routine) = &decl.routine {
+            self.line(depth + 1, "routine".to_string());
+            if let Some(stack) = &routine.stack {
+                self.expr(depth + 2, stack);
+            }
+        }
         self.ty(depth + 1, &decl.ret);
         self.generics(depth + 1, &decl.generics);
         for param in &decl.params {
@@ -431,6 +437,17 @@ impl Dump {
             }
             ExprKind::Heap(value) => {
                 self.line(depth, format!("heap {span}"));
+                self.expr(inner, value);
+            }
+            ExprKind::Invoke { call, group } => {
+                self.line(depth, format!("invoke group={} {span}", flag(group.is_some())));
+                self.expr(inner, call);
+                if let Some(group) = group {
+                    self.expr(inner, group);
+                }
+            }
+            ExprKind::Wait(value) => {
+                self.line(depth, format!("wait {span}"));
                 self.expr(inner, value);
             }
             ExprKind::Unary { op, expr } => {

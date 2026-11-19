@@ -3,7 +3,7 @@
 
 use crate::ast::*;
 use crate::token::{PrimTy, Span};
-use crate::typeck::{assignable, strip, Naming, Ty};
+use crate::typeck::{assignable, strip, InvokeKind, Naming, Ty};
 
 use super::shared::{is_control, is_void};
 use super::{immediate, nothing, place, Dest, Gen, Local, Root, Val};
@@ -74,7 +74,15 @@ impl<'a> Gen<'a> {
     /// Releases the locals of every scope from the innermost down to `depth`,
     /// without closing the scopes. Used before `return`, `break` and `continue`.
     pub(super) fn drops_down_to(&mut self, depth: usize) {
+        // No task runs on when what it works with is gone: the tasks of the function,
+        // and the ones of every group that dies here, are waited for first.
+        if depth == 0 {
+            self.end_own_tasks();
+        }
         let locals: Vec<Local> = self.scopes[depth..].iter().rev().flat_map(|scope| scope.iter().rev()).cloned().collect();
+        for local in &locals {
+            self.join_group(local);
+        }
         for local in locals {
             self.drop_local(&local, Span::default());
         }
@@ -259,7 +267,9 @@ impl<'a> Gen<'a> {
         let ll = self.ll(&ty, decl.ty.span);
         let heap = decl.storage == Storage::Heap;
 
-        let init = decl.init.as_ref().map(|init| {
+        // `int n = invoke work();`: the task writes `n` when it is done.
+        let task = decl.init.as_ref().filter(|init| self.info.invokes.get(&init.span) == Some(&InvokeKind::Place));
+        let init = decl.init.as_ref().filter(|_| task.is_none()).map(|init| {
             let value = self.expr(init, true);
             self.coerce(value, &ty, init.span)
         });
@@ -276,7 +286,11 @@ impl<'a> Gen<'a> {
         if !heap {
             self.dbg_variable(&decl.name, &c, &ty, decl.span);
         }
-        let live = if self.droppable(&ty) { Some(self.flag(init.is_some())) } else { None };
+        if let Some(init) = task {
+            self.store(&ll, "zeroinitializer", &c);
+            self.invoke(init, Some((c.clone(), ty.clone())), false);
+        }
+        let live = if self.droppable(&ty) { Some(self.flag(init.is_some() || task.is_some())) } else { None };
         // `dynamic<Shape::Circle> c = ...` can only hold that one variant.
         let variant = match &ty {
             Ty::Dynamic(options) => match options.as_slice() {
@@ -322,6 +336,20 @@ impl<'a> Gen<'a> {
                 self.close_scope();
             }
             ExprKind::If { cond, then, els } => {
+                // What depends on the system the program is built for is decided here:
+                // the other side is not generated, so it may call what only exists there.
+                if let Some(holds) = self.platform_test(cond) {
+                    if holds {
+                        self.open_scope();
+                        self.stmts(&then.stmts, dest);
+                        self.close_scope();
+                    } else if let Some(els) = els {
+                        self.open_scope();
+                        self.into(els, dest);
+                        self.close_scope();
+                    }
+                    return;
+                }
                 let cond = self.value(cond);
                 let cond = self.operand(&cond, expr.span);
                 let (yes, no, end) = (self.fresh("then"), self.fresh("else"), self.fresh("end"));
@@ -341,6 +369,26 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Switch { subject, arms } => self.switch(subject, arms, dest),
             _ => unreachable!("not a control expression"),
+        }
+    }
+
+    /// For a condition that is `on_windows()` or `on_macos()`, or `!` in front of one:
+    /// whether it holds.
+    fn platform_test(&self, cond: &Expr) -> Option<bool> {
+        match &cond.kind {
+            ExprKind::Unary { op: UnOp::Not, expr } => self.platform_test(expr).map(|holds| !holds),
+            ExprKind::Call { callee, args } if args.is_empty() => {
+                let ExprKind::Path(segments) = &callee.kind else { return None };
+                if segments.len() != 1 || self.local(&segments[0].name).is_some() {
+                    return None;
+                }
+                match segments[0].name.as_str() {
+                    "on_windows" => Some(cfg!(windows)),
+                    "on_macos" => Some(cfg!(target_os = "macos")),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -741,7 +789,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Records that a value was moved out of `at`, so its old owner no longer releases it.
-    fn moved(&mut self, at: &'a Expr, ty: &Ty, span: Span) {
+    pub(super) fn moved(&mut self, at: &'a Expr, ty: &Ty, span: Span) {
         if !self.droppable(strip(ty)) || matches!(ty, Ty::Ref(_) | Ty::Borrow(_)) || self.through_ptr(at) {
             return;
         }

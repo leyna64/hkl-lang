@@ -176,8 +176,13 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Try(inner) => self.try_value(inner, span),
             ExprKind::Cast { expr: inner, ty } => {
-                let value = self.value(inner);
                 let to = self.lower_here(ty);
+                // `(ref place) as ptr<T>` is the address of the place.
+                if matches!(to, Ty::Ptr(_)) && matches!(inner.kind, ExprKind::Mode { mode: Mode::Ref | Mode::Borrow, .. }) {
+                    let reference = self.expr(inner, true);
+                    return immediate(self.operand(&reference, span), to);
+                }
+                let value = self.value(inner);
                 let op = self.operand(&value, span);
                 let op = self.cast(op, &value.ty, &to, span);
                 immediate(op, to)
@@ -300,6 +305,8 @@ impl<'a> Gen<'a> {
                 never()
             }
             ExprKind::Closure(closure) => self.closure(closure, expr, None),
+            ExprKind::Invoke { .. } => self.invoke(expr, None, want),
+            ExprKind::Wait(inner) => self.wait(inner, expr, want),
             ExprKind::Format(_) | ExprKind::FieldLoop { .. } => {
                 self.unsupported("this", span);
                 nothing()
@@ -1002,6 +1009,7 @@ impl<'a> Gen<'a> {
         let ret_ll = self.ll(&ret, closure.ret.span);
         let saved = self.enter_fn((*ret).clone());
         self.dbg_function("closure", span);
+        self.own_tasks(&closure.body);
         let mut list = vec![format!("{p} %env")];
         let mut types = vec![p.to_string()];
         for (k, (capture_name, ty, ll, owned)) in captured.into_iter().enumerate() {
@@ -1049,6 +1057,16 @@ impl<'a> Gen<'a> {
     #[allow(clippy::too_many_arguments)]
     fn emit_call(&mut self, callee: &str, indirect: bool, params: &[Ty], ret: Ty, ops: Vec<String>, want: bool, span: Span) -> Val {
         self.flush_consumes();
+        // The call an `invoke` starts as a task is not made here: the task makes it.
+        if self.capture_span == Some(span) {
+            self.capture_span = None;
+            if indirect {
+                self.unsupported("starting this as a task: only a routine that is named right there can be started", span);
+                return nothing();
+            }
+            self.captured = Some(super::task::Captured { callee: callee.to_string(), params: params.to_vec(), ret, ops });
+            return nothing();
+        }
         let typed = self.typed(params, ops, span);
         let ret_ll = self.ll(&ret, span);
         let result = if indirect { self.call_pointer(&ret_ll, callee, &typed) } else { self.call(&ret_ll, callee, &typed) };
@@ -1208,6 +1226,27 @@ impl<'a> Gen<'a> {
                         let slot = self.temp(&old, &ret, span);
                         self.own(&slot, &ret);
                         return place(slot, ret);
+                    }
+                    // Reading and changing a whole number that several tasks use at once.
+                    ("atomic_load", 1) | ("atomic_store" | "atomic_add" | "atomic_swap", 2) | ("atomic_replace", 3) => {
+                        let (expected, ret) = self.signature(decl, None, &map);
+                        let ops = self.args(args, &expected);
+                        self.flush_consumes();
+                        let at = self.typed_pointer(&ops[0], "i64");
+                        let pointer = if self.options.opaque_pointers { "ptr" } else { "i64*" };
+                        return match first {
+                            "atomic_load" => immediate(self.def(format!("load atomic i64, {pointer} {at} seq_cst, align 8")), ret),
+                            "atomic_store" => {
+                                self.ins(format!("store atomic i64 {}, {pointer} {at} seq_cst, align 8", ops[1]));
+                                nothing()
+                            }
+                            "atomic_add" => immediate(self.def(format!("atomicrmw add {pointer} {at}, i64 {} seq_cst", ops[1])), ret),
+                            "atomic_swap" => immediate(self.def(format!("atomicrmw xchg {pointer} {at}, i64 {} seq_cst", ops[1])), ret),
+                            _ => {
+                                let both = self.def(format!("cmpxchg {pointer} {at}, i64 {}, i64 {} seq_cst seq_cst", ops[1], ops[2]));
+                                immediate(self.def(format!("extractvalue {{ i64, i1 }} {both}, 1")), ret)
+                            }
+                        };
                     }
                     ("on_windows", 0) => return immediate(cfg!(windows).to_string(), Ty::Prim(PrimTy::Bool)),
                     ("on_macos", 0) => return immediate(cfg!(target_os = "macos").to_string(), Ty::Prim(PrimTy::Bool)),
@@ -1467,6 +1506,12 @@ impl<'a> Gen<'a> {
             return;
         }
         let target_val = self.value(target);
+        // `total = invoke work();`: the task writes `total` when it is done.
+        if op.is_none() && self.info.invokes.get(&value.span) == Some(&crate::typeck::InvokeKind::Place) {
+            self.release_for_task(target, &target_val, span);
+            self.invoke(value, Some((target_val.op.clone(), target_val.ty.clone())), false);
+            return;
+        }
         let ll = self.ll(&target_val.ty, span);
         if let Some(op) = op.filter(|_| num(&target_val.ty).is_none()) {
             // `a += b` on a type of its own: `a = a + b`, through the type's method.

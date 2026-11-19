@@ -1,0 +1,22 @@
+String make(ref str name) { return new String(ref name); }
+
+int main() {
+    mut List<int> sizes = new List<int>();
+    (borrow sizes).push(1);
+    (borrow sizes).push(0);
+    (borrow sizes).push(1);
+    (borrow sizes).push(0);
+    String wanted = new String("x");
+    mut int hits = 0;
+    for (int i in 0..(ref sizes).len()) {
+        if sizes[i] == 1 && make("x") == wanted {
+            hits += 1;
+        }
+        bool either = sizes[i] == 1 || (ref make("yy")).len() == 2;
+        if either { hits += 10; }
+    }
+    println(ref format "{hits}");
+    return 0;
+}
+
+import std::io; import std::list; import std::string;

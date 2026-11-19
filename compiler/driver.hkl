@@ -188,7 +188,7 @@ Checked? check_program(borrow Loaded loaded) {
     if only_warnings(ref diags) {
         add_diags(borrow diags, expand(borrow loaded.module));
     }
-    mut TypeInfo info = new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>());
+    mut TypeInfo info = new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>());
     // Types are only checked once every name is known.
     if only_warnings(ref diags) {
         mut Typed result = check_types(ref loaded.module, ref names.block_modes);
@@ -441,7 +441,7 @@ String? compile(borrow Loaded loaded, copy BuildKind kind) {
             }
             GenOptions options = new GenOptions(opaque_pointers(), kind == BuildKind::Release, move debug, false);
             mut Checked found = move checked;
-            TypeInfo info = replace(borrow found.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>()));
+            TypeInfo info = replace(borrow found.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>()));
             mut Generated made = generate(ref loaded.module, move info, ref found.block_modes, move options);
             if (ref made.diags).len() > 0 {
                 report(ref made.diags, ref loaded);

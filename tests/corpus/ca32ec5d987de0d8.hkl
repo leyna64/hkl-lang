@@ -1,0 +1,41 @@
+
+routine int checksum(ref str text) {
+    mut int sum = 0;
+    for (int i in 0..(ref text).len()) {
+        sum += (ref text).byte(copy i) as int;
+    }
+    return sum;
+}
+routine String label(copy int n) { return format "task {n}"; }
+routine int twice(ref int n) { return n * 2; }
+routine void add(borrow int total, copy int n) { total += n; }
+routine int! risky(copy int n) { if n > 2 { return Error::InvalidArgument; } return n; }
+void show(copy int value) { print_int(copy value); println(""); }
+int main() {
+
+group tasks;
+mut int[4] sums = [0; 4];
+for (int i in 0..4) {
+    sums[i] = invoke checksum("abc") in tasks;
+}
+int one = invoke checksum("hello") in tasks;
+String text = invoke label(7) in tasks;
+Task<String> later = invoke label(8) in tasks;
+mut int total = 0;
+invoke add(borrow total, 5) in tasks;
+int number = 21;
+int doubled = invoke twice(ref number) in tasks;
+wait tasks;
+show(sums[0] + sums[3]);
+show(copy one);
+println(ref text);
+String got = wait later;
+println(ref got);
+show(copy total);
+show(copy doubled);
+show(wait invoke checksum("abc"));
+
+return 0;
+}
+
+import std::io; import std::list; import std::string;

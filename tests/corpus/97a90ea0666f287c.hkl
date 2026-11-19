@@ -1,0 +1,21 @@
+void show(copy int value) { print_int(copy value); println(""); }
+mut int counter = 5;
+mut String name = new String("start");
+routine int peek() {
+    counter += 1;
+    (borrow name).push_str("!");
+    return counter + (ref name).len();
+}
+
+int main() {
+
+counter = 100;
+int seen = wait invoke peek();
+show(copy seen);
+show(copy counter);
+println(ref name);
+
+return 0;
+}
+
+import std::io; import std::list; import std::string;
