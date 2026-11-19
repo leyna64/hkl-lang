@@ -1159,6 +1159,18 @@ List<Loan> moded(borrow Borrows c, ref Module module, ref TypeInfo info, copy Mo
         }
         return narrowed(deep c.vars[id].holds, copy id, copy part);
     }
+    // A group stays where it was declared: its tasks may refer to what is
+    // around it there.
+    mut bool moves_group = false;
+    if (ref info.types).contains(ref place.span) {
+        moves_group = switch by strip((ref info.types).at(ref place.span)) {
+            Ty::Named (type_name, args) => (ref type_name).equals("Group"),
+            default => false,
+        };
+    }
+    if moves_group {
+        fail(borrow c, ref format "`{name}` is a group, and a group is never moved or handed back: pass it with `ref`", copy span);
+    }
     // Moving a value that can be copied is a copy: nothing is taken away.
     bool copies = copies_at(ref info, copy span);
     List<Loan> read_loans = read(borrow c, copy id, copy part, copy span);
@@ -2027,7 +2039,10 @@ bool indexed_by_counter(ref Borrows c, ref Expr target) {
                         return false;
                     }
                     int id = lookup(ref c, ref segments[0].name);
-                    return id >= 0 && c.vars[id].counter;
+                    // Of the loop right around it: a loop further out names the same
+                    // element in every round of this one.
+                    int loops = (ref c.loop_depths).len();
+                    return id >= 0 && c.vars[id].counter && loops > 0 && c.loop_depths[loops - 1] == c.vars[id].depth;
                 }
                 default => {}
             }

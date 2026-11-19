@@ -5,6 +5,12 @@
 
 import std::list;
 
+// Whether the running task was asked to stop: its group was cancelled or has run out
+// of time. A task that computes for long looks here now and then.
+public bool cancelled() {
+    return hkl_cancelled();
+}
+
 // ----- atomic numbers -----
 
 // A whole number that several tasks read and change at once. Every change happens
@@ -119,6 +125,12 @@ type Pipe<T> {
     int count;
     int senders;
     int receivers;
+    // The `Channel` itself, while it is there.
+    int owners;
+    // Whether a sending and a receiving end were handed out. Until then the channel
+    // stands in for the missing end, so that the other one does not find it closed.
+    int gave_sender;
+    int gave_receiver;
 }
 
 // Makes a channel with room for `places` values and gives its two ends. A value that
@@ -140,7 +152,7 @@ public type Receiver<T> {
 }
 
 // One end less. The channel goes when nothing refers to it any more.
-void pipe_release<T>(copy ptr<Pipe<T>> pipe, copy bool sender, copy bool receiver) {
+void pipe_release<T>(copy ptr<Pipe<T>> pipe, copy bool sender, copy bool receiver, copy bool owner) {
     mut bool last = false;
     unsafe {
         hkl_sys_lock(copy pipe[0].sys);
@@ -150,7 +162,10 @@ void pipe_release<T>(copy ptr<Pipe<T>> pipe, copy bool sender, copy bool receive
         if receiver {
             pipe[0].receivers -= 1;
         }
-        last = pipe[0].senders == 0 && pipe[0].receivers == 0;
+        if owner {
+            pipe[0].owners -= 1;
+        }
+        last = pipe[0].senders == 0 && pipe[0].receivers == 0 && pipe[0].owners == 0;
         // Whoever waits finds out that the other side is gone.
         hkl_sys_wake(copy pipe[0].sys);
         hkl_sys_unlock(copy pipe[0].sys);
@@ -184,6 +199,9 @@ extend<T> Channel<T> {
             // The channel itself counts as one of each until both ends were handed out.
             pipe[0].senders = 1;
             pipe[0].receivers = 1;
+            pipe[0].owners = 1;
+            pipe[0].gave_sender = 0;
+            pipe[0].gave_receiver = 0;
         }
         return Channel<T> { pipe = copy pipe; };
     }
@@ -192,7 +210,12 @@ extend<T> Channel<T> {
     public Sender<T> sender(ref self) {
         unsafe {
             hkl_sys_lock(copy self.pipe[0].sys);
-            self.pipe[0].senders += 1;
+            // The first one takes the place the channel kept for it.
+            if self.pipe[0].gave_sender == 0 {
+                self.pipe[0].gave_sender = 1;
+            } else {
+                self.pipe[0].senders += 1;
+            }
             hkl_sys_unlock(copy self.pipe[0].sys);
         }
         return new Sender<T>(copy self.pipe);
@@ -202,7 +225,11 @@ extend<T> Channel<T> {
     public Receiver<T> receiver(ref self) {
         unsafe {
             hkl_sys_lock(copy self.pipe[0].sys);
-            self.pipe[0].receivers += 1;
+            if self.pipe[0].gave_receiver == 0 {
+                self.pipe[0].gave_receiver = 1;
+            } else {
+                self.pipe[0].receivers += 1;
+            }
             hkl_sys_unlock(copy self.pipe[0].sys);
         }
         return new Receiver<T>(copy self.pipe);
@@ -211,7 +238,10 @@ extend<T> Channel<T> {
 
 extend<T> Channel<T> with Drop {
     void drop(borrow self) {
-        pipe_release::<T>(copy self.pipe, true, true);
+        // It lets go of the ends it still stands in for.
+        bool sender = unsafe { self.pipe[0].gave_sender == 0; };
+        bool receiver = unsafe { self.pipe[0].gave_receiver == 0; };
+        pipe_release::<T>(copy self.pipe, copy sender, copy receiver, true);
     }
 }
 
@@ -256,7 +286,7 @@ extend<T> Sender<T> {
 
 extend<T> Sender<T> with Drop {
     void drop(borrow self) {
-        pipe_release::<T>(copy self.pipe, true, false);
+        pipe_release::<T>(copy self.pipe, true, false, false);
     }
 }
 
@@ -318,7 +348,7 @@ extend<T> Receiver<T> {
 
 extend<T> Receiver<T> with Drop {
     void drop(borrow self) {
-        pipe_release::<T>(copy self.pipe, false, true);
+        pipe_release::<T>(copy self.pipe, false, true, false);
     }
 }
 

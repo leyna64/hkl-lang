@@ -712,11 +712,25 @@ void hkl_flush_held() {
 // Writes bytes to the output.
 public void hkl_out(copy ptr<uint8> data, copy int count) {
     hkl_spin_lock(hkl_at(ref hkl_out_lock));
+    hkl_out_held(copy data, copy count);
+    hkl_spin_unlock(hkl_at(ref hkl_out_lock));
+}
+
+// Writes bytes and the end of the line to the output, as one piece: a line that
+// another task writes at the same time comes before it or after it, not in between.
+public void hkl_out_line(copy ptr<uint8> data, copy int count) {
+    hkl_spin_lock(hkl_at(ref hkl_out_lock));
+    hkl_out_held(copy data, copy count);
+    hkl_out_held(str_start("\n"), 1);
+    hkl_spin_unlock(hkl_at(ref hkl_out_lock));
+}
+
+// The same for a task that holds the lock of the output.
+void hkl_out_held(copy ptr<uint8> data, copy int count) {
     if atomic_load(hkl_at(ref hkl_out_buffer)) == 0 {
         ptr<uint8> made = unsafe { malloc(8192); };
         if (made as int) == 0 {
             hkl_write_all(1, copy data, copy count);
-            hkl_spin_unlock(hkl_at(ref hkl_out_lock));
             return;
         }
         atomic_store(hkl_at(ref hkl_out_buffer), made as int);
@@ -739,7 +753,6 @@ public void hkl_out(copy ptr<uint8> data, copy int count) {
         atomic_store(hkl_at(ref hkl_out_used), used + part);
         done += part;
     }
-    hkl_spin_unlock(hkl_at(ref hkl_out_lock));
 }
 
 // Writes bytes to the error output. What was written to the output so far goes out first.
@@ -1209,6 +1222,11 @@ extend Group {
             }
             hkl_dealloc(task as ptr<uint8>);
         }
+        // Every task that was asked to stop is done: the group is as good as new.
+        unsafe {
+            atomic_store((ref state[0].stopped) as ptr<int>, 0);
+            atomic_store((ref state[0].deadline) as ptr<int>, 0);
+        }
     }
 }
 
@@ -1254,7 +1272,9 @@ public void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)
     uint64 stack_bytes = (stack_kb * 1024) as uint64;
     mut ptr<uint8> thread = 0 as ptr<uint8>;
     if on_windows() {
-        thread = unsafe { win_create_thread(0 as ptr<uint8>, copy stack_bytes, hkl_task_run, launch as ptr<uint8>, 0, 0 as ptr<uint8>); };
+        // With this flag the size is how far the stack can grow, not what it starts with.
+        uint32 as_limit = if stack_bytes > 0 { 65536; } else { 0; };
+        thread = unsafe { win_create_thread(0 as ptr<uint8>, copy stack_bytes, hkl_task_run, launch as ptr<uint8>, copy as_limit, 0 as ptr<uint8>); };
         if (thread as int) == 0 {
             hkl_stop("a task could not be started");
         }
@@ -1476,6 +1496,11 @@ void hkl_wake_waiting() {
 }
 
 extend<T> Live<T> {
+    // What it points at, or nothing.
+    ptr<HklLive<T>> block(ref self) {
+        return atomic_load((ref self.state).place()) as ptr<HklLive<T>>;
+    }
+
     // Gives the live value its starting value. An `invoke` that names it does this.
     public void attach(ref self, move T start) {
         ptr<HklLive<T>> made = hkl_alloc(size_of::<HklLive<T>>()) as ptr<HklLive<T>>;
@@ -1520,7 +1545,7 @@ extend<T> Live<T> {
     // The values as they come: every `next` of what this gives waits for a change
     // and gives the value then. It gives `none` once the task is done.
     public Updates<T> update(ref self) {
-        return new Updates<T>(atomic_load((ref self.state).place()) as ptr<HklLive<T>>, 0);
+        return new Updates<T>(ref self, 0);
     }
 }
 
@@ -1553,8 +1578,9 @@ extend<T: Send> Live<T> with Share {
 }
 
 // The changes of a live value, one after the other: what `update()` gives.
+// It refers to the `live<T>` it came from, and cannot outlive it.
 public type Updates<T> {
-    ptr<HklLive<T>> block;
+    ref Live<T> source;
     int seen;
 }
 
@@ -1562,7 +1588,7 @@ extend<T: Deepcopy> Updates<T> {
     // Waits until the value changes and gives the new one. Gives `none` when the
     // task is done, or when the task that waits is asked to stop.
     public T? next(borrow self) {
-        ptr<HklLive<T>> block = copy self.block;
+        ptr<HklLive<T>> block = (ref self.source).block();
         if (block as int) == 0 {
             return none;
         }

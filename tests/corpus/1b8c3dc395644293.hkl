@@ -1,0 +1,5 @@
+routine int later(ref int n) { return n; }
+routine String name(copy int j) { return format "n{j}"; }
+routine<int step = 0> void work() { step = 1; }
+int main() { group g; mut String[2] names = [new String(""), new String("")]; for (int i in 0..2) { for (int j in 0..4) { names[i] = invoke name(copy j) in g; } } wait g; return 0; }
+import std::io; import std::list; import std::string;

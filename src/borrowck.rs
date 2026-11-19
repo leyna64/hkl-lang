@@ -880,6 +880,11 @@ impl<'a> Checker<'a> {
                 }
             }
             Mode::Move => {
+                // A group stays where it was declared: its tasks may refer to what is
+                // around it there.
+                if matches!(self.info.types.get(&place.span).map(strip), Some(Ty::Named(group, _)) if group == "Group") {
+                    self.err(format!("`{name}` is a group, and a group is never moved or handed back: pass it with `ref`"), span);
+                }
                 // Moving a value that can be copied is a copy: nothing is taken away.
                 let copies = self.info.copy_moves.contains(&span);
                 let holds = self.read(id, part, span);
@@ -1407,7 +1412,10 @@ impl<'a> Checker<'a> {
     fn indexed_by_counter(&self, target: &Expr) -> bool {
         let ExprKind::Index { index, .. } = &target.kind else { return false };
         let ExprKind::Path(segments) = &index.kind else { return false };
-        segments.len() == 1 && self.lookup(&segments[0].name).is_some_and(|id| self.vars[id].counter)
+        // Of the loop right around it: a loop further out names the same element in
+        // every round of this one.
+        segments.len() == 1
+            && self.lookup(&segments[0].name).is_some_and(|id| self.vars[id].counter && self.loop_depths.last() == Some(&self.vars[id].depth))
     }
 
     /// The task that the last `invoke` started writes its result to a part of the

@@ -49,8 +49,7 @@ public void print(ref str text) {
 }
 
 public void println(ref str text) {
-    print(ref text);
-    print("\n");
+    hkl_out_line(str_start(ref text), str_length(ref text));
 }
 
 public void print_int(copy int value) {

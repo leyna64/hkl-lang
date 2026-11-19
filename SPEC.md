@@ -744,8 +744,22 @@ How the implementation differs from the text below so far:
   element of an array whose index is the loop variable is a place of its own, as for
   results.
 - A `live<T>` that no `invoke` has named yet stops the program when it is read.
-- The warning about a `mut` module-level variable and the check of one that is not
-  `mut` look at the routine itself, not yet at what it calls.
+- A routine is checked together with every function it calls: none of them may use
+  a module-level variable that cannot be shared. Calls through function values and
+  through values of an interface are not followed. The warning about a `mut`
+  module-level variable looks at the routine itself only.
+- A group is never moved or handed back, as the text below says; the compiler
+  rejects it.
+- An element of an array is a place of its own for a result or a live value only if
+  its index is the variable of the loop right around the `invoke`.
+- After `wait tasks;` a group that was cancelled, or had a time limit, is as good as
+  new.
+- A task that computes for long asks `cancelled()` (`std::sync`) now and then.
+- A `Channel` stands in for the end that was not handed out yet, and for nothing
+  else: a `for` loop over a receiver ends when the last `Sender` is gone, also while
+  the `Channel` is still there.
+- What `update()` gives refers to its `live<T>` and cannot outlive it.
+- A stack size is how far the stack of the task can grow.
 - `(ref place) as ptr<T>` is the address of a place. `Cell<T>` and the `atomic_...`
   functions are in the built-in file. An `if` whose condition is `on_windows()` or
   `on_macos()` generates only the side that holds.

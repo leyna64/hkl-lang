@@ -97,6 +97,10 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         globals: HashMap::new(),
         impls: HashSet::new(),
         marks: HashMap::new(),
+        reach_uses: HashMap::new(),
+        reach_calls: HashMap::new(),
+        routines: Vec::new(),
+        trusted_globals: HashSet::new(),
         called_params: None,
         in_routine: false,
         from_impls: Vec::new(),
@@ -135,6 +139,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         c.item(item);
     }
     c.finish_generics();
+    c.finish_reach();
     c.diags.sort_by_key(|d| d.span.start);
     (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations, switches: c.switches, invokes: c.invokes, live_reads: c.live_reads })
 }
@@ -652,6 +657,16 @@ struct Checker<'a> {
     /// or shared between tasks (`Share`). For each generic argument of the type:
     /// what the `extend` asks of it.
     marks: HashMap<(String, String), Vec<Vec<String>>>,
+    /// For every function: the module-level variables it uses that cannot be shared
+    /// between tasks, each with its type.
+    reach_uses: HashMap<usize, Vec<(String, Ty)>>,
+    /// For every function: the functions it calls, each with how the call names it.
+    reach_calls: HashMap<usize, Vec<(usize, String)>>,
+    /// Every routine: what identifies it, its name, and where it is declared.
+    routines: Vec<(usize, String, Span)>,
+    /// The module-level variables of the built-in file. The runtime keeps its own
+    /// state in them and changes it in ways that are safe for tasks.
+    trusted_globals: HashSet<String>,
     /// What the function that was called last takes, with the generic parameters put
     /// in: its receiver first, if it has one. And whether it is generic.
     called_params: Option<(Vec<Ty>, bool)>,
@@ -846,6 +861,9 @@ impl<'a> Checker<'a> {
                     }
                 }
                 ItemKind::Global(v) => {
+                    if module.builtin_file == Some(file_index(&module.file_starts, item.span)) {
+                        self.trusted_globals.insert(v.name.clone());
+                    }
                     let ty = self.lower(&v.ty, &[], None);
                     self.globals.insert(&v.name, Local { ty, mutable: v.mutable });
                 }
@@ -1005,6 +1023,9 @@ impl<'a> Checker<'a> {
     fn function(&mut self, info: &FnInfo<'a>) {
         let sig = self.sig(info, None);
         self.in_routine = info.decl.routine.is_some();
+        if self.in_routine {
+            self.routines.push((sig.id, info.decl.name.clone(), info.decl.span));
+        }
         // What a routine takes and gives goes from one task to another.
         if self.in_routine {
             let receiver = info.decl.params.iter().find(|param| matches!(param.kind, ParamKind::SelfParam));
@@ -1874,11 +1895,21 @@ impl<'a> Checker<'a> {
                 let ty = local.ty.clone();
                 // A module-level variable that is not `mut` is one value for all tasks.
                 let global = !self.scopes.iter().any(|scope| scope.contains_key(first));
-                if self.in_routine && global && !local.mutable && !self.fits_task(&ty, true, &mut HashSet::new()) {
+                let unshared = global
+                    && !local.mutable
+                    && !self.trusted_globals.contains(first)
+                    && !self.fits_task(&ty, true, &mut HashSet::new());
+                if unshared && self.in_routine {
                     self.err(
                         format!("the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it"),
                         span,
                     );
+                } else if unshared {
+                    // A routine may get here through a call.
+                    let uses = self.reach_uses.entry(self.current_fn).or_default();
+                    if !uses.iter().any(|(name, _)| name == first) {
+                        uses.push((first.to_string(), ty.clone()));
+                    }
                 }
                 return ty;
             }
@@ -2035,6 +2066,7 @@ impl<'a> Checker<'a> {
         }
         // For an `invoke`: what was called. Set last, after the arguments, which may
         // be calls themselves.
+        self.reach_calls.entry(self.current_fn).or_default().push((sig.id, what.to_string()));
         self.called_routine = Some(sig.routine && !sig.is_extern);
         self.called_lives = sig.lives.iter().map(|live| subst(live, &map)).collect();
         self.called_params = Some((sig.params.iter().map(|param| subst(param, &map)).collect(), !sig.tparams.is_empty()));
@@ -2702,6 +2734,36 @@ impl<'a> Checker<'a> {
         params_in(ty, &mut params);
         for param in params {
             self.copy_needs.insert((self.current_fn, param));
+        }
+    }
+
+    /// What a routine does, it does in a task, also in the functions it calls: none of
+    /// them may use a module-level variable that cannot be shared between tasks.
+    fn finish_reach(&mut self) {
+        let routines = std::mem::take(&mut self.routines);
+        for (id, name, span) in routines {
+            let mut seen: HashSet<usize> = HashSet::from([id]);
+            let mut said: HashSet<String> = HashSet::new();
+            // What is still to look at: a function, and the call in the routine that led to it.
+            let mut open: Vec<(usize, String)> = self.reach_calls.get(&id).cloned().unwrap_or_default();
+            open.reverse();
+            while let Some((callee, through)) = open.pop() {
+                if !seen.insert(callee) {
+                    continue;
+                }
+                for (variable, ty) in self.reach_uses.get(&callee).cloned().unwrap_or_default() {
+                    if said.insert(variable.clone()) {
+                        self.err(
+                            format!("the routine `{name}` calls {through}, which gets to the module-level variable `{variable}`: that is a `{ty}`, which cannot be shared between tasks"),
+                            span,
+                        );
+                    }
+                }
+                let mut further: Vec<(usize, String)> =
+                    self.reach_calls.get(&callee).map(|calls| calls.iter().map(|(next, _)| (*next, through.clone())).collect()).unwrap_or_default();
+                further.reverse();
+                open.extend(further);
+            }
         }
     }
 

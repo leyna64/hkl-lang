@@ -1,0 +1,5 @@
+routine int later(ref int n) { return n; }
+routine String name(copy int j) { return format "n{j}"; }
+routine<int step = 0> void work() { step = 1; }
+int main() { group a; group b = move a; return 0; }
+import std::io; import std::list; import std::string;

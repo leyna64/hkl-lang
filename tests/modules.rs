@@ -465,7 +465,7 @@ fn a_program_is_one_file_of_llvm_ir() {
     let defined = |name: &str| ir.lines().any(|line| line.starts_with("define ") && line.contains(&format!("@{name}(")));
     // The runtime is hkl code in the same file, and what it needs from the system are
     // functions of the C library.
-    assert!(defined("hkl_f_println") && defined("hkl_f_hkl_out") && defined("hkl_f_hkl_flush"), "the runtime is not part of the program");
+    assert!(defined("hkl_f_println") && defined("hkl_f_hkl_out_line") && defined("hkl_f_hkl_flush"), "the runtime is not part of the program");
     assert!(ir.contains("@malloc(") && ir.contains("@memcpy("));
     assert!(ir.lines().filter(|line| line.starts_with("declare ")).all(|line| !line.contains("@hkl_")), "a function is left to C");
     // Only what `main` reaches is there.

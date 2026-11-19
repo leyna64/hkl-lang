@@ -1,0 +1,6 @@
+Cell<int> counter = new Cell<int>(0);
+void bump() { (ref counter).set(1); }
+void indirect() { bump(); }
+routine void racer() { indirect(); }
+int main() { return 0; }
+import std::io; import std::list; import std::string;

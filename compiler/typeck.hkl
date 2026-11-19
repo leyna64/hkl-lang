@@ -126,6 +126,27 @@ type CallRecord {
     Span span;
 }
 
+// A function uses a module-level variable that cannot be shared between tasks.
+type ReachUse {
+    int user;
+    String name;
+    Ty ty;
+}
+
+// A function calls another one, and how the call names it.
+type ReachCall {
+    int caller;
+    int callee;
+    String what;
+}
+
+// A routine: what identifies it, its name, and where it is declared.
+type RoutineAt {
+    int id;
+    String name;
+    Span span;
+}
+
 // The parts of a method signature that an implementation must repeat exactly.
 type Shape {
     bool has_self;
@@ -229,6 +250,16 @@ type Checker {
     // For each function: whether it implements a method of an interface. Such a one
     // is reachable wherever the interface is.
     List<bool> impl_methods;
+    // For every function: the module-level variables it uses that cannot be shared
+    // between tasks, each with its type.
+    List<ReachUse> reach_uses;
+    // For every function: the functions it calls, each with how the call names it.
+    List<ReachCall> reach_calls;
+    // Every routine, in the order they were checked.
+    List<RoutineAt> routines;
+    // The module-level variables of the built-in file. The runtime keeps its own
+    // state in them and changes it in ways that are safe for tasks.
+    List<String> trusted_globals;
 }
 
 // Checks the types of a module. `block_modes` are the modes that `mode` blocks give
@@ -251,12 +282,14 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         new List<List<Local>>(), 0, 0, Ty::Unknown, false, 0,
         new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1, false, new List<Ty>(),
         false, new List<Ty>(), false, false, new Map<String, int>(), new List<List<List<String>>>(), Naming::View,
-        new Map<Span, char>(), move file_starts, 0, new List<bool>());
+        new Map<Span, char>(), move file_starts, 0, new List<bool>(),
+        new List<ReachUse>(), new List<ReachCall>(), new List<RoutineAt>(), new List<String>());
     collect(borrow c, ref module);
     for (int i in 0..(ref module.items).len()) {
         check_item(borrow c, ref module, copy i);
     }
     finish_generics(borrow c, ref module);
+    finish_reach(borrow c);
     // By where they are; messages at the same place stay in the order they were found.
     for (int i in 1..(ref c.diags).len()) {
         mut int at = copy i;
@@ -637,6 +670,11 @@ void collect(borrow Checker c, ref Module module) {
                 }
             }
             ItemKind::Global decl => {
+                if module.builtin_file >= 0 && module.builtin_file == file_index(ref c, copy module.items[i].span) {
+                    if !has_text(ref c.trusted_globals, ref decl.name) {
+                        (borrow c.trusted_globals).push(new String(ref decl.name));
+                    }
+                }
                 Ty ty = lower_plain(ref decl.ty);
                 // A later variable with the same name counts.
                 mut int old = -1;
@@ -809,7 +847,8 @@ void check_item(borrow Checker c, ref Module module, copy int index) {
 void check_unkept(borrow Checker c, ref Module module, ref ExtendDecl decl, move List<String> generics, move Ty self_ty) {
     Owner owner = new Owner(move generics, bounds_of(ref decl.generics), move self_ty);
     for (int k in 0..(ref decl.methods).len()) {
-        Sig sig = sig_of(ref decl.methods[k], 0, false, true, ref owner);
+        // Known by a number below zero, one of its own: where it is declared.
+        Sig sig = sig_of(ref decl.methods[k], -1 - decl.methods[k].span.start, false, true, ref owner);
         check_body(borrow c, ref module, ref decl.methods[k], move sig, true, deep owner.self_ty);
     }
 }
@@ -922,6 +961,9 @@ void check_function(borrow Checker c, ref Module module, copy int id) {
 // declared in, if `owned`.
 void check_body(borrow Checker c, ref Module module, ref FnDecl decl, move Sig sig, copy bool owned, move Ty self_ty) {
     c.in_routine = switch by decl.as_routine { some r => true, none => false, };
+    if c.in_routine {
+        (borrow c.routines).push(new RoutineAt(copy sig.id, new String(ref decl.name), copy decl.span));
+    }
     // What a routine takes and gives goes from one task to another.
     if c.in_routine {
         mut bool receiver_seen = false;
@@ -2325,10 +2367,23 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
             Ty ty = local_type(ref c, ref first);
             // A module-level variable that is not `mut` is one value for all tasks.
             bool global = local_scope(ref c, ref first) == -1;
-            if c.in_routine && global && !local_mutable(ref c, ref first) {
+            mut bool unshared = global && !local_mutable(ref c, ref first) && !has_text(ref c.trusted_globals, ref first);
+            if unshared {
                 mut List<String> seen = new List<String>();
-                if !fits_task(ref c, ref module, ref ty, true, borrow seen) {
-                    fail(borrow c, ref format "the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it", copy span);
+                unshared = !fits_task(ref c, ref module, ref ty, true, borrow seen);
+            }
+            if unshared && c.in_routine {
+                fail(borrow c, ref format "the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it", copy span);
+            } else if unshared {
+                // A routine may get here through a call.
+                mut bool known = false;
+                for (int i in 0..(ref c.reach_uses).len()) {
+                    if c.reach_uses[i].user == c.current_fn && (ref c.reach_uses[i].name).equals(ref first) {
+                        known = true;
+                    }
+                }
+                if !known {
+                    (borrow c.reach_uses).push(new ReachUse(copy c.current_fn, new String(ref first), deep ty));
                 }
             }
             return ty;
@@ -2549,6 +2604,7 @@ Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref 
     }
     // For an `invoke`: what was called. Set last, after the arguments, which may
     // be calls themselves.
+    (borrow c.reach_calls).push(new ReachCall(copy c.current_fn, copy sig.id, new String(ref what)));
     c.called_routine = if sig.is_routine && !sig.is_extern { 1; } else { 0; };
     mut List<Ty> called_lives = new List<Ty>();
     for (int i in 0..(ref sig.lives).len()) {
@@ -3472,6 +3528,72 @@ void needs_copy(borrow Checker c, ref Ty ty) {
     params_in(ref ty, borrow params);
     for (int i in 0..(ref params).len()) {
         note_copies(borrow c, copy c.current_fn, ref params[i]);
+    }
+}
+
+// What a routine does, it does in a task, also in the functions it calls: none of
+// them may use a module-level variable that cannot be shared between tasks.
+void finish_reach(borrow Checker c) {
+    List<RoutineAt> routines = replace(borrow c.routines, new List<RoutineAt>());
+    for (int r in 0..(ref routines).len()) {
+        ref RoutineAt one = ref routines[r];
+        ref String name = ref one.name;
+        mut List<int> seen = new List<int>();
+        (borrow seen).push(copy one.id);
+        mut List<String> said = new List<String>();
+        mut List<String> messages = new List<String>();
+        // What is still to look at: a function, and the call in the routine that led
+        // to it. Taken from the end.
+        mut List<int> open = new List<int>();
+        mut List<String> open_through = new List<String>();
+        reach_push(ref c, copy one.id, "", true, borrow open, borrow open_through);
+        while (ref open).len() > 0 {
+            int last = (ref open).len() - 1;
+            int callee = copy open[last];
+            String through = new String(ref open_through[last]);
+            (borrow open).remove(copy last);
+            (borrow open_through).remove(copy last);
+            if (ref seen).contains(ref callee) {
+                continue;
+            }
+            (borrow seen).push(copy callee);
+            for (int i in 0..(ref c.reach_uses).len()) {
+                ref ReachUse used = ref c.reach_uses[i];
+                if used.user == callee && see(borrow said, ref used.name) {
+                    ref String variable = ref used.name;
+                    ref Ty ty = ref used.ty;
+                    (borrow messages).push(format "the routine `{name}` calls {through}, which gets to the module-level variable `{variable}`: that is a `{ty}`, which cannot be shared between tasks");
+                }
+            }
+            reach_push(ref c, copy callee, ref through, false, borrow open, borrow open_through);
+        }
+        for (int i in 0..(ref messages).len()) {
+            fail(borrow c, ref messages[i], copy one.span);
+        }
+    }
+}
+
+// Puts the calls of the function `caller` on top of `open`, so that the first one is
+// taken first. Each with how the routine's call named it: as the call itself does
+// if `own`, else `through`.
+void reach_push(ref Checker c, copy int caller, ref str through, copy bool own, borrow List<int> open, borrow List<String> open_through) {
+    mut List<int> callees = new List<int>();
+    mut List<String> names = new List<String>();
+    for (int i in 0..(ref c.reach_calls).len()) {
+        if c.reach_calls[i].caller == caller {
+            (borrow callees).push(copy c.reach_calls[i].callee);
+            if own {
+                (borrow names).push(new String(ref c.reach_calls[i].what));
+            } else {
+                (borrow names).push(new String(ref through));
+            }
+        }
+    }
+    mut int k = (ref callees).len();
+    while k > 0 {
+        k -= 1;
+        (borrow open).push(copy callees[k]);
+        (borrow open_through).push(new String(ref names[k]));
     }
 }
 

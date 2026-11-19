@@ -63,11 +63,9 @@ int main() {
         // loops of the workers end when the channel is empty.
     }
     mut int sum = 0;
-    for (int i in 0..10) {
-        switch by (borrow results).next() {
-            some value => { sum += value; }
-            none => {}
-        }
+    // The workers let go of their sending ends when they are done: the loop ends then.
+    for (int value in borrow results) {
+        sum += value;
     }
     println(ref format "sum of squares: {sum}");
     wait tasks;

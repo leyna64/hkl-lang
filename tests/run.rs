@@ -2506,3 +2506,75 @@ int plain_one(copy int n) { return n + 1; }
         "`invoke` starts a routine that is named right there",
     );
 }
+
+#[test]
+fn tasks_cannot_outlive_what_they_use() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let decls = "routine int later(ref int n) { return n; }\nroutine String name(copy int j) { return format \"n{j}\"; }\nroutine<int step = 0> void work() { step = 1; }\n";
+    // A group stays where it was declared.
+    fails(
+        &format!("{decls}Group make() {{ group g; int x = 5; invoke later(ref x) in g; return g; }}\nint main() {{ return 0; }}"),
+        "`g` is a group, and a group is never moved or handed back: pass it with `ref`",
+    );
+    fails(&format!("{decls}int main() {{ group a; group b = move a; return 0; }}"), "`a` is a group, and a group is never moved or handed back");
+    // Only the variable of the loop right around the `invoke` names a new element every round.
+    fails(
+        &format!("{decls}int main() {{ group g; mut String[2] names = [new String(\"\"), new String(\"\")]; for (int i in 0..2) {{ for (int j in 0..4) {{ names[i] = invoke name(copy j) in g; }} }} wait g; return 0; }}"),
+        "two tasks would write `names`: the result of each task needs a place of its own",
+    );
+    // What `update()` gives refers to the live value.
+    fails(
+        &format!("{decls}Updates<int> leak() {{ group g; live<int> step; invoke<step> work() in g; return (ref step).update(); }}\nint main() {{ return 0; }}"),
+        "this returns a reference to `step`, which is gone when the function returns",
+    );
+    // A routine is checked together with what it calls.
+    fails(
+        "Cell<int> counter = new Cell<int>(0);\nvoid bump() { (ref counter).set(1); }\nvoid indirect() { bump(); }\nroutine void racer() { indirect(); }\nint main() { return 0; }",
+        "the routine `racer` calls `indirect`, which gets to the module-level variable `counter`: that is a `Cell<int>`, which cannot be shared between tasks",
+    );
+}
+
+#[test]
+fn a_group_is_as_good_as_new_after_its_wait() {
+    let decls = format!(
+        "{SHOW}
+import std::sync;
+import std::time;
+routine void! tick(copy int times) {{
+    for (int i in 0..times) {{
+        if cancelled() {{ return Error::Cancelled; }}
+        pause(5)?;
+    }}
+    return;
+}}
+"
+    );
+    let body = "
+group tasks;
+void! slow = invoke tick(1000) in tasks;
+cancel tasks;
+wait tasks;
+void! quick = invoke tick(1) in tasks;
+wait tasks;
+switch by slow { ok => { show(1); } error e => { show(0); } }
+switch by quick { ok => { show(1); } error e => { show(0); } }
+Channel<int> pipe = new Channel<int>(2);
+mut Receiver<int> values = (ref pipe).receiver();
+{
+    Sender<int> feed = (ref pipe).sender();
+    switch by (ref feed).send(4) { ok => {} error e => {} }
+    switch by (ref feed).send(5) { ok => {} error e => {} }
+}
+mut int sum = 0;
+for (int value in borrow values) {
+    sum += value;
+}
+show(copy sum);
+";
+    let Some(text) = output("tasks_group_reuse", &decls, body) else { return };
+    assert_eq!(text, "0\n1\n9\n");
+}

@@ -1,0 +1,6 @@
+routine int later(ref int n) { return n; }
+routine String name(copy int j) { return format "n{j}"; }
+routine<int step = 0> void work() { step = 1; }
+Updates<int> leak() { group g; live<int> step; invoke<step> work() in g; return (ref step).update(); }
+int main() { return 0; }
+import std::io; import std::list; import std::string;

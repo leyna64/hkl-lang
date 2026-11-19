@@ -1,0 +1,38 @@
+void show(copy int value) { print_int(copy value); println(""); }
+import std::sync;
+import std::time;
+routine void! tick(copy int times) {
+    for (int i in 0..times) {
+        if cancelled() { return Error::Cancelled; }
+        pause(5)?;
+    }
+    return;
+}
+
+int main() {
+
+group tasks;
+void! slow = invoke tick(1000) in tasks;
+cancel tasks;
+wait tasks;
+void! quick = invoke tick(1) in tasks;
+wait tasks;
+switch by slow { ok => { show(1); } error e => { show(0); } }
+switch by quick { ok => { show(1); } error e => { show(0); } }
+Channel<int> pipe = new Channel<int>(2);
+mut Receiver<int> values = (ref pipe).receiver();
+{
+    Sender<int> feed = (ref pipe).sender();
+    switch by (ref feed).send(4) { ok => {} error e => {} }
+    switch by (ref feed).send(5) { ok => {} error e => {} }
+}
+mut int sum = 0;
+for (int value in borrow values) {
+    sum += value;
+}
+show(copy sum);
+
+return 0;
+}
+
+import std::io; import std::list; import std::string;
