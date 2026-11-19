@@ -1,0 +1,1834 @@
+// The borrow checker. It runs after the type checker and rejects programs that would
+// use memory wrongly. It never changes the generated code.
+//
+// Checked, one function at a time:
+//
+// - a variable is not used before it has a value, or after it was moved away;
+// - while a `borrow` of a variable is alive, the variable is not used otherwise;
+// - while a `ref` of a variable is alive, the variable is not changed or moved;
+// - a reference does not outlive what it points at: it is not returned from the
+//   function that owns the value, and not stored in something that lives longer;
+// - only whole variables are moved, not parts of them and not views.
+//
+// How it works. Every reference value carries "loans": which variables it points
+// into, and whether it may change them. A loan stays alive as long as some variable
+// holds it and that variable is still going to be used ("until its last use").
+// Inside one call, the borrows of all arguments start together, after the arguments
+// themselves have been computed.
+//
+// Limits: the elements of an array or a list are not told apart. What is behind a
+// `ptr<T>` is not tracked at all.
+
+import std::list;
+import std::map;
+import std::string;
+import ast;
+import resolve;
+import token;
+import typeck;
+import types;
+
+// A reference into a variable.
+type Loan {
+    // The variable that is borrowed.
+    int on;
+    // Whether the reference may change the variable (`borrow`) or only read it (`ref`).
+    bool mutable;
+    // The part of the variable that is borrowed: an index into the list of paths.
+    // 0 is the whole variable.
+    int part;
+}
+
+extend Loan with Deepcopy auto;
+
+enum State {
+    // Declared without a value, on at least one path to this point.
+    Unset,
+    Set,
+    Moved,
+    // Moved on some path to this point, but not on all.
+    MaybeMoved,
+}
+
+extend State with Deepcopy auto;
+
+enum Kind {
+    // The variable owns its value.
+    Value,
+    // The variable is a `ref` to a value owned elsewhere.
+    Shared,
+    // The variable is a `borrow` of a value owned elsewhere.
+    Mut,
+}
+
+type Var {
+    String name;
+    // How deeply nested the block is that declares it. Parameters are at 0.
+    int depth;
+    State state;
+    Kind kind;
+    // A reference or view handed in by the caller. It may be returned.
+    bool from_caller;
+    // A name for a part of another value: a loop variable or a name in a `switch by` arm.
+    bool view;
+    // The loans this variable keeps alive.
+    List<Loan> holds;
+    // Its block has ended.
+    bool dead;
+    // Keeps the loans alive up to this position even without a later use.
+    int alive_until;
+    // Stands for a value that is not stored in a variable. It is gone at the end of
+    // the statement that made it.
+    bool temp;
+    // Stands for the place where a closure keeps what it captures.
+    bool env;
+}
+
+// The state of one variable at one point of the function.
+type Snap {
+    State state;
+    List<Loan> holds;
+}
+
+extend Snap with Deepcopy auto;
+
+type LoopCtx {
+    List<List<Snap>> breaks;
+    List<List<Snap>> continues;
+}
+
+// Deeper than every block: where a value lives that is not stored in a variable.
+const int nowhere = 1000000000;
+
+type Borrows {
+    // For each name: the declaration of the module that declares it.
+    Map<String, int> structs;
+    Map<String, int> enums;
+    Map<Span, Mode> block_modes;
+    List<Diag> diags;
+    // Messages already given, so a loop body checked twice reports each problem once.
+    Map<String, bool> reported;
+
+    // The function being checked.
+    List<Var> vars;
+    List<List<int>> scopes;
+    // For every variable name, the position of its last mention. A mention inside a
+    // loop counts as the end of that loop, because the loop may run again.
+    Map<String, int> last_use;
+    List<LoopCtx> loops;
+    // Control cannot reach the current point: after `return`, `break` or `continue`.
+    bool diverged;
+    // The function hands back a reference or a view.
+    bool returns_view;
+    // The function is declared `ref T f(...)` or `borrow T f(...)`: what it returns is
+    // a reference to the returned place, not the value in it.
+    bool returns_ref;
+    // The module-level variables. They live for the whole program.
+    Map<String, bool> globals;
+    // The value of the expression checked next is not used by anything.
+    bool discard;
+    // For every loop around the current point: how deep its body is nested.
+    List<int> loop_depths;
+    // The parts of variables that loans are on: each is the fields that lead to it.
+    // The first one is empty and stands for a whole variable.
+    List<List<String>> parts;
+}
+
+// Checks the borrows of a module whose types are right.
+public List<Diag> check_borrows(ref Module module, ref TypeInfo info, ref List<BlockMode> block_modes) {
+    mut Map<Span, Mode> modes = new Map<Span, Mode>();
+    for (int i in 0..(ref block_modes).len()) {
+        (borrow modes).insert(copy block_modes[i].span, copy block_modes[i].passing);
+    }
+    mut List<List<String>> parts = new List<List<String>>();
+    (borrow parts).push(new List<String>());
+    mut Borrows c = new Borrows(
+        new Map<String, int>(), new Map<String, int>(), move modes, new List<Diag>(), new Map<String, bool>(),
+        new List<Var>(), new List<List<int>>(), new Map<String, int>(), new List<LoopCtx>(),
+        false, false, false, new Map<String, bool>(), false, new List<int>(), move parts);
+    for (int i in 0..(ref module.items).len()) {
+        switch by module.items[i].kind {
+            ItemKind::Type decl => { (borrow c.structs).insert(new String(ref decl.name), copy i); }
+            ItemKind::Enum decl => { (borrow c.enums).insert(new String(ref decl.name), copy i); }
+            ItemKind::Global decl => { (borrow c.globals).insert(new String(ref decl.name), true); }
+            default => {}
+        }
+    }
+    for (int i in 0..(ref module.items).len()) {
+        switch by module.items[i].kind {
+            ItemKind::Fn decl => { check_function(borrow c, ref module, ref info, ref decl); }
+            ItemKind::Extend decl => {
+                for (int k in 0..(ref decl.methods).len()) {
+                    check_function(borrow c, ref module, ref info, ref decl.methods[k]);
+                }
+            }
+            ItemKind::Interface decl => {
+                for (int k in 0..(ref decl.methods).len()) {
+                    check_function(borrow c, ref module, ref info, ref decl.methods[k]);
+                }
+            }
+            default => {}
+        }
+    }
+    // By where they are; messages at the same place stay in the order they were found.
+    for (int i in 1..(ref c.diags).len()) {
+        mut int at = copy i;
+        while at > 0 && c.diags[at - 1].span.start > c.diags[at].span.start {
+            (borrow c.diags).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    return replace(borrow c.diags, new List<Diag>());
+}
+
+// The names a pattern gives to parts of the value it matches.
+void pattern_names(ref Pattern pattern, borrow List<String> out) {
+    switch by pattern.kind {
+        PatternKind::Binding name => {
+            if !(ref name).equals("_") {
+                (borrow out).push(new String(ref name));
+            }
+        }
+        PatternKind::Variant (path, parts) => {
+            for (int i in 0..(ref parts).len()) {
+                pattern_names(ref parts[i], borrow out);
+            }
+        }
+        PatternKind::Case (outcome, held) => {
+            switch by held {
+                some inner => { pattern_names(ref inner, borrow out); }
+                none => {}
+            }
+        }
+        default => {}
+    }
+}
+
+// An expression without the modes in front of it.
+ref Expr peel(ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Passed (passing, inner) => { return peel(ref inner); }
+        default => {}
+    }
+    return expr;
+}
+
+bool is_range_expr(ref Expr expr) {
+    return switch by expr.kind {
+        ExprKind::Range (lo, hi) => true,
+        default => false,
+    };
+}
+
+// The variable a place starts from: `a` in `a.b[0]`. An empty text if it is no place.
+String root_name(ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::SelfValue => { return new String("self"); }
+        ExprKind::Path segments => {
+            if (ref segments).len() == 1 {
+                return new String(ref segments[0].name);
+            }
+        }
+        ExprKind::Field (receiver, name) => { return root_name(ref receiver); }
+        ExprKind::TupleField (receiver, index) => { return root_name(ref receiver); }
+        ExprKind::Index (receiver, index) => {
+            if !is_range_expr(ref index) {
+                return root_name(ref receiver);
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+bool has_root(ref Expr expr) {
+    return (ref root_name(ref expr)).len() > 0;
+}
+
+bool is_whole_variable(ref Expr expr) {
+    return switch by expr.kind {
+        ExprKind::SelfValue => true,
+        ExprKind::Path segments => (ref segments).len() == 1,
+        default => false,
+    };
+}
+
+void fail(borrow Borrows c, ref str message, copy Span span) {
+    int start = copy span.start;
+    String key = format "{start} {message}";
+    if (ref c.reported).contains(ref key) {
+        return;
+    }
+    (borrow c.reported).insert(move key, true);
+    (borrow c.diags).push(problem(ref message, copy span));
+}
+
+// Where a name is in a table, or -1.
+int table_index(ref Map<String, int> table, ref str name) {
+    String key = new String(ref name);
+    if !(ref table).contains(ref key) {
+        return -1;
+    }
+    int index = (ref table).at(ref key);
+    return index;
+}
+
+// Adds a name to a list of names seen. False if it was there already.
+bool see_name(borrow List<String> seen, ref str name) {
+    for (int i in 0..(ref seen).len()) {
+        if (ref seen[i]).equals(ref name) {
+            return false;
+        }
+    }
+    (borrow seen).push(new String(ref name));
+    return true;
+}
+
+// ----- types -----
+
+bool any_syntax_view(ref Borrows c, ref Module module, ref List<Type> types, borrow List<String> seen) {
+    for (int i in 0..(ref types).len()) {
+        if syntax_view(ref c, ref module, ref types[i], borrow seen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a written type is a reference or contains one: a `ref`, a `borrow`, a
+// slice, a `str`, or a type with such a field.
+bool syntax_view(ref Borrows c, ref Module module, ref Type ty, borrow List<String> seen) {
+    switch by ty.kind {
+        TypeKind::Ref (lifetime, inner) => { return true; }
+        TypeKind::Borrow (lifetime, inner) => { return true; }
+        TypeKind::Slice inner => { return true; }
+        TypeKind::Function function_type => { return true; }
+        TypeKind::Primitive prim => { return prim == Prim::Str; }
+        TypeKind::Path path => {
+            return any_syntax_view(ref c, ref module, ref path.generics, borrow seen) || named_view(ref c, ref module, ref path.segments[0], borrow seen);
+        }
+        TypeKind::Failable inner => { return syntax_view(ref c, ref module, ref inner, borrow seen); }
+        TypeKind::Heap inner => { return syntax_view(ref c, ref module, ref inner, borrow seen); }
+        TypeKind::Array (inner, length) => { return syntax_view(ref c, ref module, ref inner, borrow seen); }
+        TypeKind::Errorable (value, wrong) => {
+            if syntax_view(ref c, ref module, ref value, borrow seen) {
+                return true;
+            }
+            switch by wrong {
+                some error_type => { return syntax_view(ref c, ref module, ref error_type, borrow seen); }
+                none => {}
+            }
+            return false;
+        }
+        TypeKind::Tuple items => { return any_syntax_view(ref c, ref module, ref items, borrow seen); }
+        default => {}
+    }
+    return false;
+}
+
+bool written_view(ref Borrows c, ref Module module, ref Type ty) {
+    mut List<String> seen = new List<String>();
+    return syntax_view(ref c, ref module, ref ty, borrow seen);
+}
+
+// Whether a `type` or `enum` has a field that is a reference.
+bool named_view(ref Borrows c, ref Module module, ref str name, borrow List<String> seen) {
+    if !see_name(borrow seen, ref name) {
+        return false;
+    }
+    int struct_item = table_index(ref c.structs, ref name);
+    if struct_item >= 0 {
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        for (int i in 0..(ref decl.fields).len()) {
+            if syntax_view(ref c, ref module, ref decl.fields[i].ty, borrow seen) {
+                return true;
+            }
+        }
+        return false;
+    }
+    int enum_item = table_index(ref c.enums, ref name);
+    if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        for (int i in 0..(ref decl.variants).len()) {
+            if any_syntax_view(ref c, ref module, ref decl.variants[i].payload, borrow seen) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool named_is_view(ref Borrows c, ref Module module, ref str name) {
+    mut List<String> seen = new List<String>();
+    return named_view(ref c, ref module, ref name, borrow seen);
+}
+
+bool any_ty_view(ref Borrows c, ref Module module, ref List<Ty> items) {
+    for (int i in 0..(ref items).len()) {
+        if ty_view(ref c, ref module, ref items[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ty_view(ref Borrows c, ref Module module, ref Ty ty) {
+    switch by ty {
+        // A function value may be a closure, which refers to what it captures.
+        Ty::Ref inner => { return true; }
+        Ty::Borrow inner => { return true; }
+        Ty::Slice inner => { return true; }
+        Ty::Function (params, ret) => { return true; }
+        Ty::Primitive prim => { return prim == Prim::Str; }
+        Ty::Named (name, args) => { return any_ty_view(ref c, ref module, ref args) || named_is_view(ref c, ref module, ref name); }
+        Ty::Variant (name, variant) => { return named_is_view(ref c, ref module, ref name); }
+        Ty::Failable inner => { return ty_view(ref c, ref module, ref inner); }
+        Ty::Heap inner => { return ty_view(ref c, ref module, ref inner); }
+        Ty::Array (inner, length) => { return ty_view(ref c, ref module, ref inner); }
+        Ty::Errorable (value, wrong) => { return ty_view(ref c, ref module, ref value) || ty_view(ref c, ref module, ref wrong); }
+        Ty::Tuple items => { return any_ty_view(ref c, ref module, ref items); }
+        default => {}
+    }
+    return false;
+}
+
+// Whether the value of an expression is a reference or contains one.
+bool is_view(ref Borrows c, ref Module module, ref TypeInfo info, ref Expr expr) {
+    if !(ref info.types).contains(ref expr.span) {
+        return false;
+    }
+    return ty_view(ref c, ref module, (ref info.types).at(ref expr.span));
+}
+
+// The loans a value read from a place carries on. A value that is not a reference
+// carries none: an `int` copied out of a list has nothing to do with the list.
+List<Loan> carried(ref Borrows c, ref Module module, ref TypeInfo info, ref Expr place, move List<Loan> loans) {
+    if is_view(ref c, ref module, ref info, ref place) {
+        return loans;
+    }
+    return new List<Loan>();
+}
+
+// Whether a place is reached through a raw pointer, which is not tracked.
+bool through_ptr(ref TypeInfo info, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Unary (op, inner) => { return op == UnOp::Deref; }
+        ExprKind::Index (receiver, index) => {
+            if (ref info.types).contains(ref receiver.span) {
+                bool is_ptr = switch by strip((ref info.types).at(ref receiver.span)) {
+                    Ty::Ptr inner => true,
+                    default => false,
+                };
+                if is_ptr {
+                    return true;
+                }
+            }
+            return through_ptr(ref info, ref receiver);
+        }
+        ExprKind::Field (receiver, name) => { return through_ptr(ref info, ref receiver); }
+        ExprKind::TupleField (receiver, index) => { return through_ptr(ref info, ref receiver); }
+        ExprKind::Passed (passing, inner) => { return through_ptr(ref info, ref inner); }
+        default => {}
+    }
+    return false;
+}
+
+bool copies_at(ref TypeInfo info, copy Span span) {
+    return (ref info.copy_moves).contains(ref span);
+}
+
+// ----- variables -----
+
+// The variable with a name, as seen from here: the innermost one. -1 if there is none.
+int lookup(ref Borrows c, ref str name) {
+    mut int scope = (ref c.scopes).len() - 1;
+    while scope >= 0 {
+        mut int at = (ref c.scopes[scope]).len() - 1;
+        while at >= 0 {
+            int id = copy c.scopes[scope][at];
+            if (ref c.vars[id].name).equals(ref name) {
+                return id;
+            }
+            at -= 1;
+        }
+        scope -= 1;
+    }
+    return -1;
+}
+
+int declare(borrow Borrows c, ref str name, copy State state, copy Kind kind, move List<Loan> holds) {
+    int id = (ref c.vars).len();
+    mut int depth = (ref c.scopes).len() - 1;
+    if depth < 0 {
+        depth = 0;
+    }
+    (borrow c.vars).push(new Var(new String(ref name), copy depth, copy state, copy kind, false, false, move holds, false, 0, false, false));
+    int last = (ref c.scopes).len() - 1;
+    if last >= 0 {
+        (borrow c.scopes[last]).push(copy id);
+    }
+    return id;
+}
+
+// A stand-in for a value that is not stored in a variable. It is deeper than every
+// block, so nothing that outlives the statement may refer to it.
+int temp_var(borrow Borrows c) {
+    (borrow c.vars).push(new Var(new String("a temporary value"), copy nowhere, State::Set, Kind::Value, false, false, new List<Loan>(), false, 0, true, false));
+    return (ref c.vars).len() - 1;
+}
+
+// A stand-in for the place where a closure keeps what it captures. That place belongs
+// to the function, and is filled again each time a loop comes round: so the closure
+// may not leave the function, nor the loop it is made in.
+int env_var(borrow Borrows c) {
+    mut int depth = 0;
+    if (ref c.loop_depths).len() > 0 {
+        depth = copy c.loop_depths[(ref c.loop_depths).len() - 1];
+    }
+    (borrow c.vars).push(new Var(new String("what the closure captures"), copy depth, State::Set, Kind::Value, false, false, new List<Loan>(), false, 0, false, true));
+    return (ref c.vars).len() - 1;
+}
+
+// How a variable is named in a message.
+String shown(ref Borrows c, copy int id) {
+    if c.vars[id].temp {
+        return new String("a temporary value");
+    }
+    if c.vars[id].env {
+        return new String("what a closure captures");
+    }
+    ref String name = ref c.vars[id].name;
+    return format "`{name}`";
+}
+
+// Reports a value that leaves a block or an arm while it still refers to a temporary
+// made inside it.
+void leaving(borrow Borrows c, ref List<Loan> loans, copy int first_new, copy Span span) {
+    for (int i in 0..(ref loans).len()) {
+        if loans[i].on >= first_new && c.vars[loans[i].on].temp {
+            fail(borrow c, "this value refers to a temporary value, which is gone at the end of its statement: store it in a variable first", copy span);
+            return;
+        }
+    }
+}
+
+void open_scope(borrow Borrows c) {
+    (borrow c.scopes).push(new List<int>());
+}
+
+void close_scope(borrow Borrows c) {
+    if (ref c.scopes).len() == 0 {
+        return;
+    }
+    List<int> ids = (borrow c.scopes).remove((ref c.scopes).len() - 1);
+    for (int i in 0..(ref ids).len()) {
+        c.vars[ids[i]].dead = true;
+        c.vars[ids[i]].holds = new List<Loan>();
+    }
+}
+
+void steps_of(ref Expr place, borrow List<String> out) {
+    switch by place.kind {
+        ExprKind::Field (receiver, name) => {
+            steps_of(ref receiver, borrow out);
+            (borrow out).push(new String(ref name));
+        }
+        ExprKind::TupleField (receiver, index) => {
+            steps_of(ref receiver, borrow out);
+            (borrow out).push(format "{index}");
+        }
+        ExprKind::Index (receiver, index) => { steps_of(ref receiver, borrow out); }
+        ExprKind::Passed (passing, inner) => { steps_of(ref inner, borrow out); }
+        default => {}
+    }
+}
+
+// The part of its variable that a place is: the fields that lead to it. An element of
+// an array or a list counts as the whole array or list.
+int part_of(borrow Borrows c, ref Expr place) {
+    mut List<String> path = new List<String>();
+    steps_of(ref place, borrow path);
+    for (int i in 0..(ref c.parts).len()) {
+        if c.parts[i] == path {
+            return i;
+        }
+    }
+    (borrow c.parts).push(move path);
+    return (ref c.parts).len() - 1;
+}
+
+// Whether two parts of one variable have something in common: one is inside the
+// other, or they are the same.
+bool overlap(ref Borrows c, copy int a, copy int b) {
+    ref List<String> first = ref c.parts[a];
+    ref List<String> second = ref c.parts[b];
+    for (int i in 0..(ref first).len()) {
+        if i < (ref second).len() && first[i] != second[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether the loans a variable holds still matter at `pos`: it is in scope and will
+// be used again.
+bool alive(ref Borrows c, copy int id, copy int pos) {
+    mut int last = table_index(ref c.last_use, ref c.vars[id].name);
+    if last < 0 {
+        last = 0;
+    }
+    if c.vars[id].alive_until > last {
+        last = copy c.vars[id].alive_until;
+    }
+    return !c.vars[id].dead && pos <= last;
+}
+
+// Finds a variable that holds a loan on `on` which forbids the intended use: its
+// place among the variables, or -1. With `exclusive`, any loan is in the way;
+// otherwise only a `borrow`.
+int blocker(ref Borrows c, copy int on, copy int part, copy bool exclusive, copy int pos) {
+    for (int holder in 0..(ref c.vars).len()) {
+        // A reference handed in by the caller holds a loan on itself: that marks where
+        // it comes from, and is not a borrow of the variable.
+        if holder == on || !alive(ref c, copy holder, copy pos) {
+            continue;
+        }
+        for (int i in 0..(ref c.vars[holder].holds).len()) {
+            Loan loan = copy c.vars[holder].holds[i];
+            if loan.on == on && overlap(ref c, copy loan.part, copy part) && (exclusive || loan.mutable) {
+                return holder;
+            }
+        }
+    }
+    return -1;
+}
+
+void check_set(borrow Borrows c, copy int id, copy Span span) {
+    String name = new String(ref c.vars[id].name);
+    if c.vars[id].state == State::Set {
+        return;
+    }
+    if c.vars[id].state == State::Unset {
+        fail(borrow c, ref format "`{name}` is used here, but it may not have a value yet", copy span);
+    } else if c.vars[id].state == State::Moved {
+        fail(borrow c, ref format "`{name}` was moved away and cannot be used any more", copy span);
+    } else {
+        fail(borrow c, ref format "`{name}` may have been moved away before this point", copy span);
+    }
+    // Report each variable once.
+    c.vars[id].state = State::Set;
+}
+
+// Reads a part of a variable and returns the loans its value carries.
+List<Loan> read(borrow Borrows c, copy int id, copy int part, copy Span span) {
+    check_set(borrow c, copy id, copy span);
+    int holder = blocker(ref c, copy id, copy part, false, copy span.start);
+    if holder >= 0 {
+        String name = new String(ref c.vars[id].name);
+        String other = new String(ref c.vars[holder].name);
+        fail(borrow c, ref format "`{name}` cannot be used here: `{other}` has borrowed it for changing and is still in use", copy span);
+    }
+    return deep c.vars[id].holds;
+}
+
+// Checks that storing `loans` in `holder` does not let a reference outlive its value.
+void store(borrow Borrows c, copy int holder, ref List<Loan> loans, copy Span span) {
+    for (int i in 0..(ref loans).len()) {
+        int target = copy loans[i].on;
+        if c.vars[target].depth > c.vars[holder].depth && !c.vars[target].from_caller {
+            String keeper = new String(ref c.vars[holder].name);
+            if c.vars[target].env {
+                fail(borrow c, ref format "`{keeper}` would keep a closure made inside this loop, but what the closure captures is replaced when the loop comes round again: use the closure inside the loop", copy span);
+            } else if c.vars[target].temp {
+                fail(borrow c, ref format "`{keeper}` would keep a reference to a temporary value, which is gone at the end of the statement", copy span);
+            } else {
+                String kept = new String(ref c.vars[target].name);
+                fail(borrow c, ref format "`{keeper}` would keep a reference to `{kept}`, but `{kept}` does not live as long", copy span);
+            }
+        }
+    }
+}
+
+bool has_loan(ref List<Loan> loans, copy Loan wanted) {
+    for (int i in 0..(ref loans).len()) {
+        if loans[i].on == wanted.on && loans[i].mutable == wanted.mutable && loans[i].part == wanted.part {
+            return true;
+        }
+    }
+    return false;
+}
+
+void add_loans(borrow List<Loan> into, ref List<Loan> more) {
+    for (int i in 0..(ref more).len()) {
+        (borrow into).push(copy more[i]);
+    }
+}
+
+// ----- flow -----
+
+List<Snap> snapshot(ref Borrows c) {
+    mut List<Snap> out = new List<Snap>();
+    for (int i in 0..(ref c.vars).len()) {
+        (borrow out).push(new Snap(copy c.vars[i].state, deep c.vars[i].holds));
+    }
+    return out;
+}
+
+void restore(borrow Borrows c, ref List<Snap> saved) {
+    for (int i in 0..(ref c.vars).len()) {
+        if i < (ref saved).len() {
+            c.vars[i].state = copy saved[i].state;
+            c.vars[i].holds = deep saved[i].holds;
+        }
+    }
+}
+
+// Sets every variable to what is known when control arrives from any of `paths`.
+void join(borrow Borrows c, ref List<List<Snap>> paths) {
+    if (ref paths).len() == 0 {
+        return;
+    }
+    mut int count = (ref paths[0]).len();
+    if (ref c.vars).len() < count {
+        count = (ref c.vars).len();
+    }
+    for (int i in 0..count) {
+        mut bool all_set = true;
+        mut bool all_moved = true;
+        mut bool any_moved = false;
+        mut List<Loan> holds = new List<Loan>();
+        for (int k in 0..(ref paths).len()) {
+            if i >= (ref paths[k]).len() {
+                continue;
+            }
+            State state = copy paths[k][i].state;
+            if state != State::Set {
+                all_set = false;
+            }
+            if state != State::Moved {
+                all_moved = false;
+            }
+            if state == State::Moved || state == State::MaybeMoved {
+                any_moved = true;
+            }
+            for (int n in 0..(ref paths[k][i].holds).len()) {
+                if !has_loan(ref holds, copy paths[k][i].holds[n]) {
+                    (borrow holds).push(copy paths[k][i].holds[n]);
+                }
+            }
+        }
+        if all_set {
+            c.vars[i].state = State::Set;
+        } else if all_moved {
+            c.vars[i].state = State::Moved;
+        } else if any_moved {
+            c.vars[i].state = State::MaybeMoved;
+        } else {
+            c.vars[i].state = State::Unset;
+        }
+        c.vars[i].holds = move holds;
+    }
+}
+
+// ----- functions -----
+
+// Makes something that comes into a function a variable of it: a parameter, or what
+// a closure captures.
+int incoming(borrow Borrows c, ref str name, copy Mode passing, copy bool is_a_view) {
+    mut Kind kind = Kind::Value;
+    if passing == Mode::Ref {
+        kind = Kind::Shared;
+    } else if passing == Mode::Borrow {
+        kind = Kind::Mut;
+    } else if is_a_view {
+        // A view passed by value (a `str`, a slice) points at the caller's data too.
+        kind = Kind::Shared;
+    }
+    int id = declare(borrow c, ref name, State::Set, copy kind, new List<Loan>());
+    if kind != Kind::Value {
+        c.vars[id].from_caller = true;
+        (borrow c.vars[id].holds).push(new Loan(copy id, kind == Kind::Mut, 0));
+    }
+    return id;
+}
+
+void check_function(borrow Borrows c, ref Module module, ref TypeInfo info, ref FnDecl decl) {
+    switch by decl.body {
+        some body => {
+            c.vars = new List<Var>();
+            c.scopes = new List<List<int>>();
+            c.loops = new List<LoopCtx>();
+            c.last_use = new Map<String, int>();
+            c.diverged = false;
+            c.returns_ref = decl.ret.passing == Mode::Ref || decl.ret.passing == Mode::Borrow;
+            c.returns_view = c.returns_ref || written_view(ref c, ref module, ref decl.ret.ty);
+            mentions_block(borrow c, ref body, -1);
+
+            open_scope(borrow c);
+            for (int i in 0..(ref decl.params).len()) {
+                switch by decl.params[i].kind {
+                    ParamKind::SelfParam => { incoming(borrow c, "self", copy decl.params[i].passing, false); }
+                    ParamKind::Named (ty, name) => {
+                        incoming(borrow c, ref name, copy decl.params[i].passing, written_view(ref c, ref module, ref ty));
+                    }
+                }
+            }
+            c.discard = true;
+            check_block(borrow c, ref module, ref info, ref body);
+            close_scope(borrow c);
+        }
+        none => {}
+    }
+}
+
+// Records the last mention of every variable. `loop_end` is the end of the outermost
+// loop around the current position, or -1.
+void mentions_block(borrow Borrows c, ref Block block, copy int loop_end) {
+    for (int i in 0..(ref block.stmts).len()) {
+        switch by block.stmts[i] {
+            Stmt::Let decl => {
+                switch by decl.init {
+                    some init => { mentions(borrow c, ref init, copy loop_end); }
+                    none => {}
+                }
+            }
+            Stmt::Run value => { mentions(borrow c, ref value, copy loop_end); }
+        }
+    }
+}
+
+void mention(borrow Borrows c, ref str name, copy int pos, copy int loop_end) {
+    mut int at = copy pos;
+    if loop_end > at {
+        at = copy loop_end;
+    }
+    int known = table_index(ref c.last_use, ref name);
+    if known > at {
+        at = copy known;
+    }
+    (borrow c.last_use).insert(new String(ref name), copy at);
+}
+
+void mentions_each(borrow Borrows c, ref List<Expr> items, copy int loop_end) {
+    for (int i in 0..(ref items).len()) {
+        mentions(borrow c, ref items[i], copy loop_end);
+    }
+}
+
+void mentions(borrow Borrows c, ref Expr expr, copy int loop_end) {
+    switch by expr.kind {
+        ExprKind::Path segments => {
+            if (ref segments).len() == 1 {
+                mention(borrow c, ref segments[0].name, copy expr.span.start, copy loop_end);
+            }
+        }
+        ExprKind::SelfValue => { mention(borrow c, "self", copy expr.span.start, copy loop_end); }
+        ExprKind::New (ty, args) => { mentions_each(borrow c, ref args, copy loop_end); }
+        ExprKind::Tuple items => { mentions_each(borrow c, ref items, copy loop_end); }
+        ExprKind::Array items => { mentions_each(borrow c, ref items, copy loop_end); }
+        ExprKind::Repeat (value, count) => { mentions(borrow c, ref value, copy loop_end); }
+        ExprKind::Init (ty, fields) => {
+            for (int i in 0..(ref fields).len()) {
+                mentions(borrow c, ref fields[i].value, copy loop_end);
+            }
+        }
+        ExprKind::Call (callee, args) => {
+            mentions(borrow c, ref callee, copy loop_end);
+            mentions_each(borrow c, ref args, copy loop_end);
+        }
+        ExprKind::MethodCall (receiver, name, args) => {
+            mentions(borrow c, ref receiver, copy loop_end);
+            mentions_each(borrow c, ref args, copy loop_end);
+        }
+        ExprKind::Field (receiver, name) => { mentions(borrow c, ref receiver, copy loop_end); }
+        ExprKind::TupleField (receiver, index) => { mentions(borrow c, ref receiver, copy loop_end); }
+        ExprKind::Try inner => { mentions(borrow c, ref inner, copy loop_end); }
+        ExprKind::Cast (inner, ty) => { mentions(borrow c, ref inner, copy loop_end); }
+        ExprKind::Passed (passing, inner) => { mentions(borrow c, ref inner, copy loop_end); }
+        ExprKind::Heap inner => { mentions(borrow c, ref inner, copy loop_end); }
+        ExprKind::Unary (op, inner) => { mentions(borrow c, ref inner, copy loop_end); }
+        ExprKind::Index (receiver, index) => {
+            mentions(borrow c, ref receiver, copy loop_end);
+            mentions(borrow c, ref index, copy loop_end);
+        }
+        ExprKind::Binary (op, left, right) => {
+            mentions(borrow c, ref left, copy loop_end);
+            mentions(borrow c, ref right, copy loop_end);
+        }
+        ExprKind::Assign (op, target, value) => {
+            mentions(borrow c, ref target, copy loop_end);
+            mentions(borrow c, ref value, copy loop_end);
+        }
+        ExprKind::Range (lo, hi) => {
+            mentions(borrow c, ref lo, copy loop_end);
+            mentions(borrow c, ref hi, copy loop_end);
+        }
+        ExprKind::Nested block => { mentions_block(borrow c, ref block, copy loop_end); }
+        ExprKind::Unsafe block => { mentions_block(borrow c, ref block, copy loop_end); }
+        ExprKind::ModeBlock (passing, vars, body) => { mentions_block(borrow c, ref body, copy loop_end); }
+        ExprKind::If (cond, then, otherwise) => {
+            mentions(borrow c, ref cond, copy loop_end);
+            mentions_block(borrow c, ref then, copy loop_end);
+            switch by otherwise {
+                some value => { mentions(borrow c, ref value, copy loop_end); }
+                none => {}
+            }
+        }
+        ExprKind::While (cond, body) => {
+            int end = if loop_end >= 0 { copy loop_end; } else { copy expr.span.end; };
+            mentions(borrow c, ref cond, copy end);
+            mentions_block(borrow c, ref body, copy end);
+        }
+        ExprKind::For loop => {
+            mentions(borrow c, ref loop.iter, copy loop_end);
+            int end = if loop_end >= 0 { copy loop_end; } else { copy expr.span.end; };
+            mentions_block(borrow c, ref loop.body, copy end);
+        }
+        ExprKind::Switch (subject, arms) => {
+            mentions(borrow c, ref subject, copy loop_end);
+            for (int i in 0..(ref arms).len()) {
+                switch by arms[i].pattern.kind {
+                    PatternKind::Literal literal => { mentions(borrow c, ref literal, copy loop_end); }
+                    default => {}
+                }
+                mentions(borrow c, ref arms[i].body, copy loop_end);
+            }
+        }
+        ExprKind::Return value => {
+            switch by value {
+                some found => { mentions(borrow c, ref found, copy loop_end); }
+                none => {}
+            }
+        }
+        // Only what it captures; its body is a function of its own.
+        ExprKind::Closure closure => { mentions_each(borrow c, ref closure.captures, copy loop_end); }
+        default => {}
+    }
+}
+
+// ----- statements -----
+
+// Checks a block and returns the loans its value carries.
+List<Loan> check_block(borrow Borrows c, ref Module module, ref TypeInfo info, ref Block block) {
+    open_scope(borrow c);
+    int first_new = (ref c.vars).len();
+    mut List<Loan> loans = new List<Loan>();
+    bool discard = copy c.discard;
+    c.discard = false;
+    int count = (ref block.stmts).len();
+    for (int i in 0..count) {
+        if c.diverged {
+            break;
+        }
+        switch by block.stmts[i] {
+            Stmt::Let decl => {
+                mut Kind kind = Kind::Value;
+                switch by decl.ty.kind {
+                    TypeKind::Ref (lifetime, inner) => { kind = Kind::Shared; }
+                    TypeKind::Borrow (lifetime, inner) => { kind = Kind::Mut; }
+                    default => {}
+                }
+                switch by decl.init {
+                    some init => {
+                        List<Loan> holds = check_expr(borrow c, ref module, ref info, ref init, false);
+                        declare(borrow c, ref decl.name, State::Set, copy kind, move holds);
+                    }
+                    none => { declare(borrow c, ref decl.name, State::Unset, copy kind, new List<Loan>()); }
+                }
+                loans = new List<Loan>();
+            }
+            Stmt::Run value => {
+                // The last statement gives the block its value, if anything uses it.
+                if i + 1 == count && !discard {
+                    loans = tail(borrow c, ref module, ref info, ref value);
+                } else {
+                    c.discard = true;
+                    loans = check_expr(borrow c, ref module, ref info, ref value, false);
+                }
+            }
+        }
+    }
+    // A value that leaves the block must not point at the block's own variables.
+    leaving(borrow c, ref loans, copy first_new, copy block.span);
+    mut List<Loan> kept = new List<Loan>();
+    int last = (ref c.scopes).len() - 1;
+    for (int i in 0..(ref loans).len()) {
+        if !(ref c.scopes[last]).contains(ref loans[i].on) && !c.vars[loans[i].on].temp {
+            (borrow kept).push(copy loans[i]);
+        }
+    }
+    close_scope(borrow c);
+    return kept;
+}
+
+// ----- places -----
+
+// Checks the index expressions inside a place, and anything a place hangs off that
+// is not a variable.
+void place_parts(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr place) {
+    switch by place.kind {
+        ExprKind::Field (receiver, name) => { place_parts(borrow c, ref module, ref info, ref receiver); }
+        ExprKind::TupleField (receiver, index) => { place_parts(borrow c, ref module, ref info, ref receiver); }
+        ExprKind::Index (receiver, index) => {
+            check_expr(borrow c, ref module, ref info, ref index, false);
+            place_parts(borrow c, ref module, ref info, ref receiver);
+        }
+        ExprKind::Unary (op, inner) => {
+            if op == UnOp::Deref {
+                check_expr(borrow c, ref module, ref info, ref inner, false);
+            } else {
+                check_expr(borrow c, ref module, ref info, ref place, false);
+            }
+        }
+        ExprKind::Path segments => {}
+        ExprKind::SelfValue => {}
+        default => { check_expr(borrow c, ref module, ref info, ref place, false); }
+    }
+}
+
+// The variable a place belongs to, unless the place is behind a raw pointer. -1 if
+// there is none.
+int root(ref Borrows c, ref TypeInfo info, ref Expr place) {
+    if through_ptr(ref info, ref place) {
+        return -1;
+    }
+    String name = root_name(ref place);
+    if (ref name).len() == 0 {
+        return -1;
+    }
+    return lookup(ref c, ref name);
+}
+
+// For a place reached through a reference: the loan that stands for what the
+// reference points at is narrowed to the part that is used, so that `self.a` and
+// `self.b` can be borrowed side by side.
+List<Loan> narrowed(move List<Loan> given, copy int id, copy int part) {
+    mut List<Loan> loans = move given;
+    for (int i in 0..(ref loans).len()) {
+        if loans[i].on == id && loans[i].part == 0 {
+            loans[i].part = copy part;
+        }
+    }
+    return loans;
+}
+
+// What a reference to `place` points at.
+List<Loan> origin(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr place, copy Span span) {
+    place_parts(borrow c, ref module, ref info, ref place);
+    int id = root(ref c, ref info, ref place);
+    if id < 0 {
+        return new List<Loan>();
+    }
+    int part = part_of(borrow c, ref place);
+    List<Loan> holds = read(borrow c, copy id, copy part, copy span);
+    // A reference to something reached through a reference points where that one does.
+    if c.vars[id].kind != Kind::Value {
+        return narrowed(move holds, copy id, copy part);
+    }
+    mut List<Loan> loans = new List<Loan>();
+    (borrow loans).push(new Loan(copy id, false, copy part));
+    return loans;
+}
+
+// `mode place`: applies a passing mode and returns the loans the result carries.
+List<Loan> moded(borrow Borrows c, ref Module module, ref TypeInfo info, copy Mode passing, ref Expr place, copy Span span) {
+    place_parts(borrow c, ref module, ref info, ref place);
+    int id = root(ref c, ref info, ref place);
+    if id < 0 {
+        // A module-level variable is there for the whole program and for every
+        // function: nothing may take its value away.
+        String global = root_name(ref place);
+        if (ref global).len() > 0 && (ref c.globals).contains(ref global) {
+            if passing == Mode::Move && !copies_at(ref info, copy span) {
+                fail(borrow c, ref format "the module-level variable `{global}` cannot be moved: use `deep` or `ref`", copy span);
+            }
+            return new List<Loan>();
+        }
+        // Something behind a raw pointer is not tracked.
+        if (ref global).len() > 0 || through_ptr(ref info, ref place) {
+            return new List<Loan>();
+        }
+        // A reference to a value that is not stored in a variable.
+        mut List<Loan> loans = check_expr(borrow c, ref module, ref info, ref place, false);
+        if (passing == Mode::Ref || passing == Mode::Borrow) && !is_view(ref c, ref module, ref info, ref place) {
+            int temp = temp_var(borrow c);
+            (borrow loans).push(new Loan(copy temp, passing == Mode::Borrow, 0));
+        }
+        return loans;
+    }
+    String name = new String(ref c.vars[id].name);
+    int part = part_of(borrow c, ref place);
+    if passing == Mode::Copy {
+        List<Loan> loans = read(borrow c, copy id, copy part, copy span);
+        return carried(ref c, ref module, ref info, ref place, move loans);
+    }
+    if passing == Mode::Deep {
+        read(borrow c, copy id, copy part, copy span);
+        return new List<Loan>();
+    }
+    if passing == Mode::Ref {
+        List<Loan> holds = read(borrow c, copy id, copy part, copy span);
+        if c.vars[id].kind == Kind::Value {
+            mut List<Loan> loans = new List<Loan>();
+            (borrow loans).push(new Loan(copy id, false, copy part));
+            add_loans(borrow loans, ref holds);
+            return loans;
+        }
+        // A `ref` made from a `borrow` only reads.
+        mut List<Loan> loans = narrowed(move holds, copy id, copy part);
+        for (int i in 0..(ref loans).len()) {
+            loans[i].mutable = false;
+        }
+        return loans;
+    }
+    if passing == Mode::Borrow {
+        check_set(borrow c, copy id, copy span);
+        int holder = blocker(ref c, copy id, copy part, true, copy span.start);
+        if holder >= 0 {
+            String other = new String(ref c.vars[holder].name);
+            fail(borrow c, ref format "`{name}` cannot be borrowed for changing: `{other}` still refers to it", copy span);
+        }
+        if c.vars[id].kind == Kind::Value {
+            mut List<Loan> loans = new List<Loan>();
+            (borrow loans).push(new Loan(copy id, true, copy part));
+            add_loans(borrow loans, ref c.vars[id].holds);
+            return loans;
+        }
+        return narrowed(deep c.vars[id].holds, copy id, copy part);
+    }
+    // Moving a value that can be copied is a copy: nothing is taken away.
+    bool copies = copies_at(ref info, copy span);
+    List<Loan> read_loans = read(borrow c, copy id, copy part, copy span);
+    List<Loan> holds = carried(ref c, ref module, ref info, ref place, move read_loans);
+    if !is_whole_variable(ref place) {
+        if !copies {
+            fail(borrow c, ref format "only a whole variable can be moved, not a part of `{name}`: use `deep`, `ref`, or move `{name}` itself", copy span);
+        }
+        return holds;
+    }
+    if c.vars[id].view {
+        if !copies {
+            fail(borrow c, ref format "`{name}` is only a view of a value that something else owns, so it cannot be moved: use `deep` or `ref`", copy span);
+        }
+        return holds;
+    }
+    int holder = blocker(ref c, copy id, 0, true, copy span.start);
+    if holder >= 0 {
+        String other = new String(ref c.vars[holder].name);
+        fail(borrow c, ref format "`{name}` cannot be moved: `{other}` still refers to it", copy span);
+    }
+    // A `ref` is copied when it is passed on; everything else is gone afterwards.
+    if c.vars[id].kind != Kind::Shared {
+        c.vars[id].state = State::Moved;
+    }
+    return holds;
+}
+
+// Whether an expression is passed with a mode: written out, or given by a `mode` block.
+bool has_mode(ref Borrows c, ref Expr expr) {
+    return switch by expr.kind {
+        ExprKind::Passed (passing, inner) => true,
+        default => (ref c.block_modes).contains(ref expr.span),
+    };
+}
+
+// The mode an expression is passed with. Asked only where it has one.
+Mode mode_given(ref Borrows c, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Passed (passing, inner) => { return passing; }
+        default => {}
+    }
+    Mode given = (ref c.block_modes).at(ref expr.span);
+    return given;
+}
+
+// What the mode of an expression is applied to.
+ref Expr moded_place(ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Passed (passing, inner) => { return inner; }
+        default => {}
+    }
+    return expr;
+}
+
+// ----- expressions -----
+
+// The value of a block, an arm or a `return`. A variable used as such a value is
+// handed on: it is moved, unless its value can simply be copied.
+List<Loan> tail(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr expr) {
+    bool named = !has_mode(ref c, ref expr) && has_root(ref expr) && !through_ptr(ref info, ref expr);
+    if named && !copies_at(ref info, copy expr.span) {
+        return moded(borrow c, ref module, ref info, Mode::Move, ref expr, copy expr.span);
+    }
+    return check_expr(borrow c, ref module, ref info, ref expr, false);
+}
+
+// The loans a value read from a place carries: a variable, or a part of one.
+List<Loan> read_place(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr expr) {
+    place_parts(borrow c, ref module, ref info, ref expr);
+    int id = root(ref c, ref info, ref expr);
+    if id < 0 {
+        return new List<Loan>();
+    }
+    int part = part_of(borrow c, ref expr);
+    List<Loan> loans = read(borrow c, copy id, copy part, copy expr.span);
+    return carried(ref c, ref module, ref info, ref expr, move loans);
+}
+
+// The values a call takes, as far as they have been looked at.
+type CallArgs {
+    // For each argument, the loans its value carries.
+    List<List<Loan>> groups;
+    List<Span> spans;
+    // For each argument: the variable it borrows for changing, if that variable can
+    // hold references; otherwise -1.
+    List<int> keepers;
+}
+
+CallArgs no_args() {
+    return new CallArgs(new List<List<Loan>>(), new List<Span>(), new List<int>());
+}
+
+// Looks at one of the values a call takes. `under_heap` says that the value stands
+// directly after `heap`.
+void add_arg(borrow Borrows c, ref Module module, ref TypeInfo info, borrow CallArgs call, ref Expr arg, copy bool result_is_view, copy bool under_heap) {
+    mut List<Loan> loans = check_expr(borrow c, ref module, ref info, ref arg, copy under_heap);
+    // A value made right here, of a type the result could point into: if the result
+    // is a view, it may be a view of this temporary.
+    bool made_here = !has_mode(ref c, ref arg) && !has_root(ref arg) && !is_view(ref c, ref module, ref info, ref arg);
+    mut bool could_be_viewed = false;
+    if (ref info.types).contains(ref arg.span) {
+        could_be_viewed = switch by (ref info.types).at(ref arg.span) {
+            Ty::Primitive prim => false,
+            Ty::IntLit => false,
+            Ty::FloatLit => false,
+            default => true,
+        };
+    }
+    if result_is_view && made_here && could_be_viewed {
+        int temp = temp_var(borrow c);
+        (borrow loans).push(new Loan(copy temp, false, 0));
+    }
+    // A reference handed to something that is changed and can hold references
+    // (`(borrow views).push(ref x)`) may be kept by it. What counts is the value being
+    // changed, not the reference to it: a `String` behind a `borrow` still cannot
+    // hold a reference.
+    mut int keeper = -1;
+    if has_mode(ref c, ref arg) && mode_given(ref c, ref arg) == Mode::Borrow {
+        ref Expr place = moded_place(ref arg);
+        int holder = root(ref c, ref info, ref place);
+        if holder >= 0 && (ref info.types).contains(ref place.span) && ty_view(ref c, ref module, strip((ref info.types).at(ref place.span))) {
+            keeper = copy holder;
+        }
+    }
+    (borrow call.groups).push(move loans);
+    (borrow call.spans).push(copy arg.span);
+    (borrow call.keepers).push(copy keeper);
+}
+
+// A call, or anything else that takes several values at once. The borrows of all
+// arguments start together, once every argument has been computed.
+List<Loan> finish_call(borrow Borrows c, ref Module module, ref TypeInfo info, copy bool has_receiver, move CallArgs given, ref Expr expr) {
+    mut CallArgs call = move given;
+    for (int j in 0..(ref call.groups).len()) {
+        for (int i in 0..j) {
+            mut int clash = -1;
+            for (int a in 0..(ref call.groups[i]).len()) {
+                Loan first = copy call.groups[i][a];
+                for (int b in 0..(ref call.groups[j]).len()) {
+                    Loan second = copy call.groups[j][b];
+                    if clash < 0 && first.on == second.on && overlap(ref c, copy first.part, copy second.part) && (first.mutable || second.mutable) {
+                        clash = copy first.on;
+                    }
+                }
+            }
+            if clash >= 0 {
+                String name = new String(ref c.vars[clash].name);
+                fail(borrow c, ref format "`{name}` is used twice in one call, and one of the uses changes it", copy call.spans[j]);
+            }
+        }
+    }
+
+    for (int i in 0..(ref call.groups).len()) {
+        int holder = copy call.keepers[i];
+        if holder < 0 {
+            continue;
+        }
+        mut List<Loan> kept = new List<Loan>();
+        for (int j in 0..(ref call.groups).len()) {
+            if j == i {
+                continue;
+            }
+            for (int k in 0..(ref call.groups[j]).len()) {
+                if call.groups[j][k].on != holder {
+                    (borrow kept).push(copy call.groups[j][k]);
+                }
+            }
+        }
+        store(borrow c, copy holder, ref kept, copy call.spans[i]);
+        for (int k in 0..(ref kept).len()) {
+            if !has_loan(ref c.vars[holder].holds, copy kept[k]) {
+                (borrow c.vars[holder].holds).push(copy kept[k]);
+            }
+        }
+    }
+
+    mut List<Loan> result = new List<Loan>();
+    if !is_view(ref c, ref module, ref info, ref expr) {
+        return result;
+    }
+    // A method's result refers to its receiver; a function's result may refer to any
+    // of its arguments.
+    for (int i in 0..(ref call.groups).len()) {
+        if has_receiver && i > 0 {
+            break;
+        }
+        add_loans(borrow result, ref call.groups[i]);
+    }
+    return result;
+}
+
+// A call whose values are a list of expressions.
+List<Loan> call_with(borrow Borrows c, ref Module module, ref TypeInfo info, ref List<Expr> args, ref Expr expr) {
+    mut CallArgs call = no_args();
+    bool result_is_view = is_view(ref c, ref module, ref info, ref expr);
+    for (int i in 0..(ref args).len()) {
+        add_arg(borrow c, ref module, ref info, borrow call, ref args[i], copy result_is_view, false);
+    }
+    return finish_call(borrow c, ref module, ref info, false, move call, ref expr);
+}
+
+// A call that takes one value.
+List<Loan> call_one(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr arg, ref Expr expr, copy bool under_heap) {
+    mut CallArgs call = no_args();
+    add_arg(borrow c, ref module, ref info, borrow call, ref arg, is_view(ref c, ref module, ref info, ref expr), copy under_heap);
+    return finish_call(borrow c, ref module, ref info, false, move call, ref expr);
+}
+
+// Checks an expression and returns the loans its value carries. `under_heap` says
+// that the expression stands directly after `heap`: a closure there keeps what it
+// captures in the allocation.
+List<Loan> check_expr(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr expr, copy bool under_heap) {
+    // Whether the value of this expression is used. What it is made of always is.
+    bool discard = copy c.discard;
+    c.discard = false;
+    if has_mode(ref c, ref expr) {
+        return moded(borrow c, ref module, ref info, mode_given(ref c, ref expr), moded_place(ref expr), copy expr.span);
+    }
+    Span span = copy expr.span;
+    switch by expr.kind {
+        ExprKind::Path segments => { return read_place(borrow c, ref module, ref info, ref expr); }
+        ExprKind::SelfValue => { return read_place(borrow c, ref module, ref info, ref expr); }
+        ExprKind::Field (receiver, name) => { return read_place(borrow c, ref module, ref info, ref expr); }
+        ExprKind::TupleField (receiver, index) => { return read_place(borrow c, ref module, ref info, ref expr); }
+        ExprKind::Index (receiver, index) => {
+            if is_range_expr(ref index) {
+                // A range makes a view of the indexed value.
+                check_expr(borrow c, ref module, ref info, ref index, false);
+                return origin(borrow c, ref module, ref info, ref receiver, copy span);
+            }
+            return read_place(borrow c, ref module, ref info, ref expr);
+        }
+        ExprKind::Call (callee, args) => {
+            List<Loan> held = check_callee(borrow c, ref module, ref info, ref callee, ref args);
+            mut List<Loan> loans = call_with(borrow c, ref module, ref info, ref args, ref expr);
+            // What a closure hands back may point at what it captured.
+            if is_view(ref c, ref module, ref info, ref expr) {
+                add_loans(borrow loans, ref held);
+            }
+            return loans;
+        }
+        ExprKind::Repeat (value, count) => { return call_one(borrow c, ref module, ref info, ref value, ref expr, false); }
+        ExprKind::Closure closure => {
+            mut List<Loan> loans = call_with(borrow c, ref module, ref info, ref closure.captures, ref expr);
+            // A closure made with `heap` owns the place where its captures are kept.
+            if (ref closure.captures).len() > 0 && !under_heap {
+                int env = env_var(borrow c);
+                (borrow loans).push(new Loan(copy env, false, 0));
+            }
+            closure_body(borrow c, ref module, ref info, ref closure, copy under_heap);
+            return loans;
+        }
+        ExprKind::MethodCall (receiver, name, args) => {
+            mut CallArgs call = no_args();
+            bool result_is_view = is_view(ref c, ref module, ref info, ref expr);
+            add_arg(borrow c, ref module, ref info, borrow call, ref receiver, copy result_is_view, false);
+            for (int i in 0..(ref args).len()) {
+                add_arg(borrow c, ref module, ref info, borrow call, ref args[i], copy result_is_view, false);
+            }
+            return finish_call(borrow c, ref module, ref info, true, move call, ref expr);
+        }
+        ExprKind::New (ty, args) => { return call_with(borrow c, ref module, ref info, ref args, ref expr); }
+        ExprKind::Tuple items => { return call_with(borrow c, ref module, ref info, ref items, ref expr); }
+        ExprKind::Array items => { return call_with(borrow c, ref module, ref info, ref items, ref expr); }
+        ExprKind::Init (ty, fields) => {
+            mut CallArgs call = no_args();
+            bool result_is_view = is_view(ref c, ref module, ref info, ref expr);
+            for (int i in 0..(ref fields).len()) {
+                add_arg(borrow c, ref module, ref info, borrow call, ref fields[i].value, copy result_is_view, false);
+            }
+            return finish_call(borrow c, ref module, ref info, false, move call, ref expr);
+        }
+        ExprKind::Heap inner => { return call_one(borrow c, ref module, ref info, ref inner, ref expr, true); }
+        ExprKind::Try inner => {
+            // `x?` takes the value out of `x`, unless it can simply be copied.
+            bool takes = !has_mode(ref c, ref inner) && has_root(ref inner) && !through_ptr(ref info, ref inner) && !copies_at(ref info, copy span);
+            if takes {
+                return moded(borrow c, ref module, ref info, Mode::Move, ref inner, copy span);
+            }
+            return check_expr(borrow c, ref module, ref info, ref inner, false);
+        }
+        ExprKind::Cast (inner, ty) => { return check_expr(borrow c, ref module, ref info, ref inner, false); }
+        ExprKind::Unary (op, inner) => {
+            // What is read out of a `heap` value may refer to it: `*boxed` of a closure
+            // is only good while `boxed` is.
+            if op == UnOp::Deref && is_view(ref c, ref module, ref info, ref expr) && root(ref c, ref info, ref inner) >= 0 {
+                List<Loan> loans = origin(borrow c, ref module, ref info, ref inner, copy span);
+                return carried(ref c, ref module, ref info, ref expr, move loans);
+            }
+            check_expr(borrow c, ref module, ref info, ref inner, false);
+        }
+        ExprKind::Binary (op, left, right) => {
+            check_expr(borrow c, ref module, ref info, ref left, false);
+            check_expr(borrow c, ref module, ref info, ref right, false);
+        }
+        ExprKind::Range (lo, hi) => {
+            check_expr(borrow c, ref module, ref info, ref lo, false);
+            check_expr(borrow c, ref module, ref info, ref hi, false);
+        }
+        ExprKind::Assign (op, target, value) => {
+            bool compound = switch by op {
+                some found => true,
+                none => false,
+            };
+            assign(borrow c, ref module, ref info, copy compound, ref target, ref value, copy span);
+        }
+        ExprKind::Nested block => {
+            c.discard = copy discard;
+            return check_block(borrow c, ref module, ref info, ref block);
+        }
+        ExprKind::Unsafe block => {
+            c.discard = copy discard;
+            return check_block(borrow c, ref module, ref info, ref block);
+        }
+        ExprKind::ModeBlock (passing, vars, body) => {
+            c.discard = copy discard;
+            return check_block(borrow c, ref module, ref info, ref body);
+        }
+        ExprKind::If (cond, then, otherwise) => {
+            check_expr(borrow c, ref module, ref info, ref cond, false);
+            List<Snap> before = snapshot(ref c);
+            mut List<List<Snap>> paths = new List<List<Snap>>();
+            c.discard = copy discard;
+            mut List<Loan> loans = check_block(borrow c, ref module, ref info, ref then);
+            if !c.diverged {
+                (borrow paths).push(snapshot(ref c));
+            }
+            c.diverged = false;
+            restore(borrow c, ref before);
+            switch by otherwise {
+                some other => {
+                    c.discard = copy discard;
+                    List<Loan> more = check_expr(borrow c, ref module, ref info, ref other, false);
+                    add_loans(borrow loans, ref more);
+                }
+                none => {}
+            }
+            if !c.diverged {
+                (borrow paths).push(snapshot(ref c));
+            }
+            c.diverged = (ref paths).len() == 0;
+            join(borrow c, ref paths);
+            return loans;
+        }
+        ExprKind::While (cond, body) => { repeat(borrow c, ref module, ref info, ref expr, new List<Loan>()); }
+        ExprKind::For loop => {
+            List<Loan> loans = check_expr(borrow c, ref module, ref info, ref loop.iter, false);
+            repeat(borrow c, ref module, ref info, ref expr, ref loans);
+        }
+        ExprKind::Switch (subject, arms) => { return check_switch(borrow c, ref module, ref info, ref subject, ref arms, copy discard); }
+        ExprKind::Return value => {
+            switch by value {
+                some found => { check_return(borrow c, ref module, ref info, ref found); }
+                none => {}
+            }
+            c.diverged = true;
+        }
+        ExprKind::Break => {
+            List<Snap> now = snapshot(ref c);
+            int last = (ref c.loops).len() - 1;
+            if last >= 0 {
+                (borrow c.loops[last].breaks).push(move now);
+            }
+            c.diverged = true;
+        }
+        ExprKind::Continue => {
+            List<Snap> now = snapshot(ref c);
+            int last = (ref c.loops).len() - 1;
+            if last >= 0 {
+                (borrow c.loops[last].continues).push(move now);
+            }
+            c.diverged = true;
+        }
+        default => {}
+    }
+    return new List<Loan>();
+}
+
+// The value a function hands back.
+void check_return(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr value) {
+    bool plain = !has_mode(ref c, ref value);
+    mut List<Loan> loans = new List<Loan>();
+    // Returning a place from a function that returns a reference refers to that place.
+    if c.returns_ref && plain && has_root(ref value) {
+        loans = origin(borrow c, ref module, ref info, ref value, copy value.span);
+    } else if c.returns_ref {
+        loans = check_expr(borrow c, ref module, ref info, ref value, false);
+    } else {
+        loans = tail(borrow c, ref module, ref info, ref value);
+    }
+    // A reference to a value that only exists inside this `return`.
+    mut bool is_a_reference = false;
+    if (ref info.types).contains(ref value.span) {
+        is_a_reference = is_reference((ref info.types).at(ref value.span));
+    }
+    if c.returns_ref && plain && !has_root(ref value) && !is_a_reference {
+        fail(borrow c, "this returns a reference to a temporary value, which is gone when the function returns", copy value.span);
+    }
+    if c.returns_view {
+        for (int i in 0..(ref loans).len()) {
+            if !c.vars[loans[i].on].from_caller {
+                String what = shown(ref c, copy loans[i].on);
+                fail(borrow c, ref format "this returns a reference to {what}, which is gone when the function returns", copy value.span);
+            }
+        }
+    }
+}
+
+// Checks a loop: a `while`, or a `for` over a collection whose value carries `loans`.
+// The body is checked twice, the second time with what the first run left behind, so
+// that a value moved in one round is missed in the next.
+void repeat(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr loop_expr, ref List<Loan> loans) {
+    List<Snap> before = snapshot(ref c);
+    mut List<List<Snap>> exits = new List<List<Snap>>();
+    mut List<List<Snap>> entries = new List<List<Snap>>();
+    (borrow exits).push(deep before);
+    (borrow entries).push(move before);
+    (borrow c.loop_depths).push((ref c.scopes).len());
+    for (int round in 0..2) {
+        join(borrow c, ref entries);
+        c.diverged = false;
+        (borrow c.loops).push(new LoopCtx(new List<List<Snap>>(), new List<List<Snap>>()));
+        switch by loop_expr.kind {
+            ExprKind::While (cond, body) => {
+                check_expr(borrow c, ref module, ref info, ref cond, false);
+                c.discard = true;
+                check_block(borrow c, ref module, ref info, ref body);
+            }
+            ExprKind::For loop => {
+                open_scope(borrow c);
+                int id = declare(borrow c, ref loop.name, State::Set, Kind::Value, deep loans);
+                // The collection stays borrowed for the whole loop. What a `next`
+                // method hands out belongs to the loop; anything else is a view.
+                c.vars[id].view = (ref loans).len() > 0 && !(ref info.iterations).contains(ref loop.iter.span);
+                c.vars[id].alive_until = copy loop_expr.span.end;
+                c.discard = true;
+                check_block(borrow c, ref module, ref info, ref loop.body);
+                close_scope(borrow c);
+            }
+            default => {}
+        }
+        mut LoopCtx ctx = (borrow c.loops).remove((ref c.loops).len() - 1);
+        if !c.diverged {
+            List<Snap> end = snapshot(ref c);
+            (borrow entries).push(deep end);
+            (borrow exits).push(move end);
+        }
+        for (int i in 0..(ref ctx.continues).len()) {
+            (borrow entries).push(deep ctx.continues[i]);
+        }
+        while (ref ctx.continues).len() > 0 {
+            (borrow exits).push((borrow ctx.continues).remove(0));
+        }
+        while (ref ctx.breaks).len() > 0 {
+            (borrow exits).push((borrow ctx.breaks).remove(0));
+        }
+    }
+    (borrow c.loop_depths).remove((ref c.loop_depths).len() - 1);
+    c.diverged = false;
+    join(borrow c, ref exits);
+}
+
+// The function of a call. Calling a function kept in a variable uses whatever that
+// function captured: returns the loans it carries.
+List<Loan> check_callee(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr callee, ref List<Expr> args) {
+    mut String variable = new String("");
+    mut bool is_path = false;
+    switch by callee.kind {
+        ExprKind::Path segments => {
+            is_path = true;
+            if (ref segments).len() == 1 {
+                variable = new String(ref segments[0].name);
+            }
+        }
+        default => {}
+    }
+    if !is_path {
+        return check_expr(borrow c, ref module, ref info, ref callee, false);
+    }
+    int id = if (ref variable).len() > 0 { lookup(ref c, ref variable); } else { -1; };
+    if id < 0 {
+        return new List<Loan>();
+    }
+    String name = new String(ref c.vars[id].name);
+    List<Loan> held = read(borrow c, copy id, 0, copy callee.span);
+    int pos = copy callee.span.start;
+    for (int i in 0..(ref held).len()) {
+        Loan loan = copy held[i];
+        if loan.on == id {
+            continue;
+        }
+        String target = new String(ref c.vars[loan.on].name);
+        // Something else that refers to a captured variable is in the way, just as if
+        // the variable were used here directly.
+        mut int other = -1;
+        for (int holder in 0..(ref c.vars).len()) {
+            if other >= 0 || holder == id || holder == loan.on || !alive(ref c, copy holder, copy pos) {
+                continue;
+            }
+            for (int k in 0..(ref c.vars[holder].holds).len()) {
+                Loan theirs = copy c.vars[holder].holds[k];
+                if theirs.on == loan.on && overlap(ref c, copy theirs.part, copy loan.part) && (loan.mutable || theirs.mutable) {
+                    other = copy holder;
+                }
+            }
+        }
+        if other >= 0 {
+            String holder_name = new String(ref c.vars[other].name);
+            str what = if loan.mutable { "changes"; } else { "reads"; };
+            fail(borrow c, ref format "calling `{name}` {what} `{target}`, but `{holder_name}` still refers to it", copy callee.span);
+        }
+        // An argument that hands over the same variable.
+        for (int k in 0..(ref args).len()) {
+            if !has_mode(ref c, ref args[k]) {
+                continue;
+            }
+            Mode passing = mode_given(ref c, ref args[k]);
+            if root(ref c, ref info, moded_place(ref args[k])) != loan.on {
+                continue;
+            }
+            if passing == Mode::Borrow || (loan.mutable && passing == Mode::Ref) {
+                fail(borrow c, ref format "`{target}` is passed to `{name}`, which has captured it already, and one of the two changes it", copy args[k].span);
+            }
+        }
+    }
+    return held;
+}
+
+// The name of the variable a capture of a closure names, or an empty text.
+String captured_name(ref Expr capture) {
+    switch by capture.kind {
+        ExprKind::Passed (passing, inner) => {
+            switch by inner.kind {
+                ExprKind::SelfValue => { return new String("self"); }
+                ExprKind::Path segments => {
+                    if (ref segments).len() == 1 {
+                        return new String(ref segments[0].name);
+                    }
+                }
+                default => {}
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+Mode captured_mode(ref Expr capture) {
+    switch by capture.kind {
+        ExprKind::Passed (passing, inner) => { return passing; }
+        default => {}
+    }
+    return Mode::Copy;
+}
+
+// Checks the body of a closure. It is a function of its own: what it captures comes
+// in like a parameter passed with that mode.
+void closure_body(borrow Borrows c, ref Module module, ref TypeInfo info, ref Closure closure, copy bool owning) {
+    List<Var> vars = replace(borrow c.vars, new List<Var>());
+    List<List<int>> scopes = replace(borrow c.scopes, new List<List<int>>());
+    List<LoopCtx> loops = replace(borrow c.loops, new List<LoopCtx>());
+    List<int> loop_depths = replace(borrow c.loop_depths, new List<int>());
+    Map<String, int> last_use = replace(borrow c.last_use, new Map<String, int>());
+    bool outer_diverged = copy c.diverged;
+    bool outer_view = copy c.returns_view;
+    bool outer_ref = copy c.returns_ref;
+    bool outer_discard = copy c.discard;
+
+    c.diverged = false;
+    c.returns_ref = closure.ret.passing == Mode::Ref || closure.ret.passing == Mode::Borrow;
+    c.returns_view = c.returns_ref || written_view(ref c, ref module, ref closure.ret.ty);
+    mentions_block(borrow c, ref closure.body, -1);
+    open_scope(borrow c);
+    for (int i in 0..(ref closure.captures).len()) {
+        String name = captured_name(ref closure.captures[i]);
+        if (ref name).len() == 0 {
+            continue;
+        }
+        Mode passing = captured_mode(ref closure.captures[i]);
+        int id = incoming(borrow c, ref name, copy passing, is_view(ref c, ref module, ref info, ref closure.captures[i]));
+        // What the closure took over stays in it: the body may run again.
+        if passing == Mode::Move {
+            c.vars[id].view = true;
+        }
+    }
+    for (int i in 0..(ref closure.params).len()) {
+        switch by closure.params[i].kind {
+            ParamKind::Named (ty, name) => {
+                int id = incoming(borrow c, ref name, copy closure.params[i].passing, written_view(ref c, ref module, ref ty));
+                // A parameter with the name of something the closure took over.
+                if closure.params[i].passing == Mode::Move && takes_over(ref closure, ref name) {
+                    c.vars[id].view = true;
+                }
+            }
+            default => {}
+        }
+    }
+    c.discard = true;
+    check_block(borrow c, ref module, ref info, ref closure.body);
+    close_scope(borrow c);
+
+    c.vars = move vars;
+    c.scopes = move scopes;
+    c.loops = move loops;
+    c.loop_depths = move loop_depths;
+    c.last_use = move last_use;
+    c.diverged = copy outer_diverged;
+    c.returns_view = copy outer_view;
+    c.returns_ref = copy outer_ref;
+    c.discard = copy outer_discard;
+}
+
+// Whether a closure takes the variable with a name over.
+bool takes_over(ref Closure closure, ref str name) {
+    for (int i in 0..(ref closure.captures).len()) {
+        if captured_mode(ref closure.captures[i]) == Mode::Move && (ref captured_name(ref closure.captures[i])).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void assign(borrow Borrows c, ref Module module, ref TypeInfo info, copy bool compound, ref Expr written, ref Expr value, copy Span span) {
+    List<Loan> loans = check_expr(borrow c, ref module, ref info, ref value, false);
+    // Assigning to a copy changes nothing.
+    bool to_copy = switch by written.kind {
+        ExprKind::Passed (passing, inner) => passing == Mode::Copy || passing == Mode::Deep,
+        default => false,
+    };
+    if to_copy {
+        return;
+    }
+    ref Expr target = peel(ref written);
+    place_parts(borrow c, ref module, ref info, ref target);
+    int id = root(ref c, ref info, ref target);
+    if id < 0 {
+        return;
+    }
+    String name = new String(ref c.vars[id].name);
+
+    // Writing through a `borrow` changes the value it points at, not the variable.
+    bool rebinds = is_whole_variable(ref target) && !compound && c.vars[id].kind != Kind::Mut;
+    if !rebinds {
+        check_set(borrow c, copy id, copy span);
+    }
+    int part = part_of(borrow c, ref target);
+    int holder = blocker(ref c, copy id, copy part, true, copy span.start);
+    if holder >= 0 {
+        String other = new String(ref c.vars[holder].name);
+        fail(borrow c, ref format "`{name}` cannot be changed here: `{other}` still refers to it", copy target.span);
+    }
+    store(borrow c, copy id, ref loans, copy span);
+    if rebinds {
+        c.vars[id].state = State::Set;
+        c.vars[id].holds = move loans;
+    } else {
+        for (int i in 0..(ref loans).len()) {
+            if !has_loan(ref c.vars[id].holds, copy loans[i]) {
+                (borrow c.vars[id].holds).push(copy loans[i]);
+            }
+        }
+    }
+}
+
+List<Loan> check_switch(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr subject, ref List<Arm> arms, copy bool discard) {
+    // The names in an arm are views into the value being switched over; under
+    // `switch by borrow` what they name can be changed through them. Where the value
+    // is handed over to the `switch by`, the names own what they name.
+    mut Naming naming = Naming::View;
+    if (ref info.switches).contains(ref subject.span) {
+        naming = naming_at(ref info, copy subject.span);
+    }
+    ref Expr place = peel(ref subject);
+    mut List<Loan> views = check_expr(borrow c, ref module, ref info, ref subject, false);
+    if naming != Naming::Own && has_root(ref place) && !through_ptr(ref info, ref place) {
+        int id = root(ref c, ref info, ref place);
+        if id >= 0 && c.vars[id].kind == Kind::Value {
+            int part = part_of(borrow c, ref place);
+            mut List<Loan> all = new List<Loan>();
+            (borrow all).push(new Loan(copy id, naming == Naming::Change, copy part));
+            add_loans(borrow all, ref views);
+            views = move all;
+        }
+    }
+
+    List<Snap> before = snapshot(ref c);
+    mut List<List<Snap>> paths = new List<List<Snap>>();
+    mut List<Loan> loans = new List<Loan>();
+    for (int i in 0..(ref arms).len()) {
+        restore(borrow c, ref before);
+        c.diverged = false;
+        open_scope(borrow c);
+        mut List<String> names = new List<String>();
+        pattern_names(ref arms[i].pattern, borrow names);
+        for (int k in 0..(ref names).len()) {
+            mut Kind kind = Kind::Shared;
+            if naming == Naming::Change {
+                kind = Kind::Mut;
+            } else if naming == Naming::Own {
+                kind = Kind::Value;
+            }
+            int id = declare(borrow c, ref names[k], State::Set, copy kind, deep views);
+            c.vars[id].view = naming != Naming::Own;
+        }
+        int first_new = (ref c.vars).len();
+        c.discard = copy discard;
+        mut List<Loan> arm_loans = new List<Loan>();
+        if discard {
+            arm_loans = check_expr(borrow c, ref module, ref info, ref arms[i].body, false);
+        } else {
+            arm_loans = tail(borrow c, ref module, ref info, ref arms[i].body);
+        }
+        leaving(borrow c, ref arm_loans, copy first_new, copy arms[i].body.span);
+        int last = (ref c.scopes).len() - 1;
+        for (int k in 0..(ref arm_loans).len()) {
+            Loan loan = copy arm_loans[k];
+            if !(ref c.scopes[last]).contains(ref loan.on) && !(loan.on >= first_new && c.vars[loan.on].temp) {
+                (borrow loans).push(copy loan);
+            }
+        }
+        close_scope(borrow c);
+        if !c.diverged {
+            (borrow paths).push(snapshot(ref c));
+        }
+    }
+    c.diverged = (ref arms).len() > 0 && (ref paths).len() == 0;
+    join(borrow c, ref paths);
+    return loans;
+}
+
+// How the names of the `switch by` over the value at a place have what they name.
+Naming naming_at(ref TypeInfo info, copy Span span) {
+    Naming found = (ref info.switches).at(ref span);
+    return found;
+}

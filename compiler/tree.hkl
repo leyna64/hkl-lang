@@ -8,6 +8,7 @@ import ast;
 import hex;
 import expand;
 import load;
+import borrowck;
 import resolve;
 import std::map;
 import typeck;
@@ -135,6 +136,36 @@ Finding finding(ref str word, copy Span span, copy int kind, ref str rest) {
         put(borrow line, ref rest);
     }
     return new Finding(copy span.start, copy span.end, copy kind, move line);
+}
+
+// What the borrow checker says about a program. If the program does not get as far,
+// what is wrong with it before is printed.
+public void borrowed(borrow Loaded loaded, borrow String out) {
+    if put_errors(ref loaded.errors, borrow out) {
+        return;
+    }
+    Resolved names = resolve(ref loaded.module);
+    if put_errors(ref names.diags, borrow out) {
+        return;
+    }
+    List<Diag> wrong_here = expand(borrow loaded.module);
+    if put_errors(ref wrong_here, borrow out) {
+        return;
+    }
+    mut Typed result = check_types(ref loaded.module, ref names.block_modes);
+    mut List<Diag> diags = replace(borrow result.diags, new List<Diag>());
+    if (ref diags).len() == 0 {
+        diags = check_borrows(ref loaded.module, ref result.info, ref names.block_modes);
+    }
+    relocate(ref loaded.module, borrow diags);
+    for (int i in 1..(ref diags).len()) {
+        mut int at = copy i;
+        while at > 0 && diags[at - 1].span.start > diags[at].span.start {
+            (borrow diags).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    put_errors(ref diags, borrow out);
 }
 
 // What the type checker says about a program: what is wrong, and what it found out

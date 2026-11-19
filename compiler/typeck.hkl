@@ -326,7 +326,7 @@ ref FnDecl fn_at(ref Module module, copy int item, copy int index) {
     return fn_at(ref module, copy item, copy index);
 }
 
-ref TypeDecl struct_at(ref Module module, copy int item) {
+public ref TypeDecl struct_at(ref Module module, copy int item) {
     switch by module.items[item].kind {
         ItemKind::Type decl => { return decl; }
         default => {}
@@ -335,7 +335,7 @@ ref TypeDecl struct_at(ref Module module, copy int item) {
     return struct_at(ref module, copy item);
 }
 
-ref EnumDecl enum_at(ref Module module, copy int item) {
+public ref EnumDecl enum_at(ref Module module, copy int item) {
     switch by module.items[item].kind {
         ItemKind::Enum decl => { return decl; }
         default => {}

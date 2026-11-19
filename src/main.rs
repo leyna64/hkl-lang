@@ -16,6 +16,7 @@ const USAGE: &str = "usage:
   hklc resolved <file.hkl>          print what name resolution says about a program
   hklc expanded <file.hkl>          print the tree with constants, aliases, `format` and `auto` put in
   hklc typed <file.hkl>             print what the type checker says about a program
+  hklc borrowed <file.hkl>          print what the borrow checker says about a program
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -325,6 +326,38 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            print!("{out}");
+            true
+        }
+        ("borrowed", []) => {
+            let (_, result) = driver::link_files(Path::new(file));
+            let say = |diags: &[hklc::diag::Diag]| {
+                let mut text = String::new();
+                for diag in diags.iter().filter(|d| !d.is_warning) {
+                    text.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                }
+                text
+            };
+            let out = match result {
+                Ok(mut module) => {
+                    let (diags, modes) = hklc::resolve::resolve_modes(&module);
+                    let mut wrong = say(&diags);
+                    if wrong.is_empty() {
+                        wrong = say(&hklc::expand::expand(&mut module));
+                    }
+                    if wrong.is_empty() {
+                        let (mut diags, info) = hklc::typeck::check_types(&module, &modes);
+                        if diags.is_empty() {
+                            diags = hklc::borrowck::check(&module, &info, &modes);
+                        }
+                        hklc::expand::relocate(&module, &mut diags);
+                        diags.sort_by_key(|d| d.span.start);
+                        wrong = say(&diags);
+                    }
+                    wrong
+                }
+                Err(diags) => say(&diags),
+            };
             print!("{out}");
             true
         }

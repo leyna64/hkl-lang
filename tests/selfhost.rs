@@ -799,7 +799,7 @@ fn every_stage_agrees_on_the_corpus() {
         for command in ["tree", "linked"] {
             agree(command, &file);
         }
-        for command in ["resolved", "expanded", "typed"] {
+        for command in ["resolved", "expanded", "typed", "borrowed"] {
             agree_or_silent(command, &file);
         }
     }
@@ -971,5 +971,75 @@ fn both_compilers_embed_files() {
             }
             agree_or_silent("typed", &dir.join(path));
         }
+    }
+}
+
+#[test]
+fn the_borrow_checkers_agree_on_every_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler"] {
+        hkl_files(&root.join(dir), &mut files);
+    }
+    for file in &files {
+        agree_or_silent("borrowed", file);
+    }
+}
+
+#[test]
+fn the_borrow_checkers_agree_on_hard_cases() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "captured_and_borrowed",
+            &[(
+                "main.hkl",
+                "import std::list;
+import std::string;
+enum Kind { String Name, (int, List<String>) Call, None }
+void take(move String s) { }
+String make() { return new String(\"x\"); }
+int main() {
+    mut int total = 0;
+    function<int()> read = function int() with (ref total) { return total; };
+    borrow int change = borrow total;
+    int a = read();
+    change = 5;
+    mut Kind k = Kind::Name(make());
+    switch by borrow k {
+        Kind::Name text => { ref Kind other = ref k; text = make(); }
+        default => {}
+    }
+    switch by k {
+        Kind::Name text => { k = Kind::None; }
+        default => {}
+    }
+    switch by move k {
+        Kind::Name text => { take(move text); take(move text); }
+        Kind::Call (n, args) => { List<String> mine = move args; }
+        Kind::None => {}
+    }
+    switch by k { default => {} }
+    for (int i in 0..3) {
+        switch by make_kind() { Kind::Name text => { take(move text); } default => {} }
+    }
+    return a;
+}
+Kind make_kind() { return Kind::None; }
+ref String first(ref Kind k, ref String other) {
+    Kind local = Kind::Name(make());
+    switch by local { Kind::Name text => { return text; } default => {} }
+    switch by k { Kind::Name text => { return text; } default => {} }
+    return other;
+}
+",
+            )],
+        ),
+    ];
+    for (name, files) in cases {
+        let dir = program_files(name, files);
+        agree_or_silent("borrowed", &dir.join(files[0].0));
+        let rust = said(Path::new(env!("CARGO_BIN_EXE_hklc")), "borrowed", &dir.join(files[0].0));
+        assert!(rust.contains("still refers to it") && rust.contains("moved away"), "{name} says too little:
+{rust}");
     }
 }
