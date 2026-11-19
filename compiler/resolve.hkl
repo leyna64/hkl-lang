@@ -838,6 +838,10 @@ void resolve_function(borrow Resolver r, ref FnDecl decl) {
             }
             ParamKind::Named (ty, name) => {
                 resolve_moded_type(borrow r, copy param.passing, ref ty);
+                if value_of(ref r, ref name) == is_const && (ref out_of_reach(ref r, ref name)).len() == 0 {
+                    str constant = (ref name).as_str();
+                    fail(borrow r, ref format "`{constant}` is a constant: a parameter cannot have its name", copy param.span);
+                }
                 if has_name(ref scope, ref name) {
                     str twice = (ref name).as_str();
                     fail(borrow r, ref format "the parameter `{twice}` is declared twice", copy param.span);
@@ -1123,7 +1127,8 @@ void declare_local(borrow Resolver r, ref str name, copy Span span) {
     if name == "_" {
         return;
     }
-    if value_of(ref r, ref name) == is_const {
+    // A constant this file cannot see is no obstacle: the variable is all the name means here.
+    if value_of(ref r, ref name) == is_const && (ref out_of_reach(ref r, ref name)).len() == 0 {
         fail(borrow r, ref format "`{name}` is a constant: a variable cannot have its name", copy span);
         return;
     }
@@ -1613,6 +1618,10 @@ void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
         switch by param.kind {
             ParamKind::Named (ty, name) => {
                 resolve_moded_type(borrow r, copy param.passing, ref ty);
+                if value_of(ref r, ref name) == is_const && (ref out_of_reach(ref r, ref name)).len() == 0 {
+                    str constant = (ref name).as_str();
+                    fail(borrow r, ref format "`{constant}` is a constant: a parameter cannot have its name", copy param.span);
+                }
                 if has_name(ref scope, ref name) {
                     str twice = (ref name).as_str();
                     fail(borrow r, ref format "`{twice}` is already a parameter or a captured variable of this closure", copy param.span);

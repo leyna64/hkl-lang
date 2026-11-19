@@ -106,7 +106,9 @@ type Pair<T> = (T, T);
   of literals, other constants, arithmetic, comparisons and `as`; anything else, like a
   call, is an error. A value that does not fit the declared type is an error too.
 - A constant is a value, not a place: it is used without a passing mode, cannot be
-  assigned to, and a local variable cannot take its name.
+  assigned to, and a variable or a parameter cannot take its name. That holds where
+  the constant can be seen: a constant that is private to another file, or in a module
+  this file does not import, leaves the name free.
 - The length of an array type may be a constant: `int[cells]`.
 - `[value; count]` is an array with `count` places that all hold `value`:
   `int[cells] grid = [0; cells];`. The count is a whole number, a constant, or
@@ -1287,7 +1289,10 @@ The built-in declarations and the standard library are described under "Modules 
    linking them into one module (`hklc linked file.hkl`), and name resolution
    (`hklc resolved file.hkl`), and putting constants, aliases, `format` and `auto` in
    (`hklc expanded file.hkl`), the type checker (`hklc typed file.hkl`) and the borrow checker
-   (`hklc borrowed file.hkl`). Next: code generation. `tests/corpus` holds every program the
+   (`hklc borrowed file.hkl`), and code generation (`hklc ir file.hkl`: the LLVM IR of both
+   compilers is the same text). The compiler written in hkl has `check`, `emit-llvm`,
+   `build` and `run` like the one written in Rust, and it compiles itself: the compiler
+   it builds writes the same code for its own source again. `tests/corpus` holds every program the
    tests of the Rust compiler check; both compilers must agree on all of them.
    The compiler written in hkl carries the standard library in itself, with
    `embed`; if `HKL_STD` names a directory, it reads the library from there instead. The stages that change the tree (linking, and putting in

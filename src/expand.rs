@@ -3,7 +3,7 @@
 //! constant is used (also as the length of an array type), and replaces every use of a
 //! type alias by the type it stands for. The stages after it never see either.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diag::Diag;
@@ -33,7 +33,7 @@ pub fn expand(module: &mut Module) -> Vec<Diag> {
             _ => {}
         }
     }
-    let mut expander = Expander { aliases, consts, values: HashMap::new(), working: Vec::new(), diags: Vec::new() };
+    let mut expander = Expander { aliases, consts, values: HashMap::new(), working: Vec::new(), locals: HashSet::new(), diags: Vec::new() };
     write_autos(module, &mut expander.diags);
     let mut names: Vec<(String, Span)> = expander.consts.values().map(|decl| (decl.name.clone(), decl.span)).collect();
     names.sort_by_key(|(_, span)| span.start);
@@ -58,6 +58,10 @@ struct Expander {
     values: HashMap<String, Option<Value>>,
     /// The constants being worked out, to notice one that needs itself.
     working: Vec<String>,
+    /// The names of the parameters and variables of the function being gone through.
+    /// Such a name is the variable, even if a constant in a file that this one
+    /// cannot see has the same name.
+    locals: HashSet<String>,
     diags: Vec<Diag>,
 }
 
@@ -289,7 +293,9 @@ impl Expander {
 
     fn is_const(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
-            ExprKind::Path(segments) if segments.len() == 1 && self.consts.contains_key(&segments[0].name) => Some(segments[0].name.clone()),
+            ExprKind::Path(segments) if segments.len() == 1 && self.consts.contains_key(&segments[0].name) && !self.locals.contains(&segments[0].name) => {
+                Some(segments[0].name.clone())
+            }
             _ => None,
         }
     }
@@ -367,10 +373,12 @@ impl Expander {
     }
 
     fn function(&mut self, f: &mut FnDecl) {
+        self.locals.clear();
         self.ty(&mut f.ret);
         for param in &mut f.params {
-            if let ParamKind::Named { ty, .. } = &mut param.kind {
+            if let ParamKind::Named { ty, name } = &mut param.kind {
                 self.ty(ty);
+                self.locals.insert(name.clone());
             }
         }
         if let Some(body) = &mut f.body {
@@ -471,6 +479,7 @@ impl Expander {
                     if let Some(init) = &mut decl.init {
                         self.expr(init);
                     }
+                    self.locals.insert(decl.name.clone());
                 }
                 Stmt::Expr(expr) => self.expr(expr),
             }
@@ -594,15 +603,17 @@ impl Expander {
                 self.expr(cond);
                 self.block(body);
             }
-            ExprKind::For { ty, iter, body, .. } => {
+            ExprKind::For { ty, var, iter, body, .. } => {
                 self.ty(ty);
                 self.expr(iter);
+                self.locals.insert(var.clone());
                 self.block(body);
             }
             ExprKind::Switch { subject, arms } => {
                 self.expr(subject);
                 for arm in arms {
                     self.pattern(&mut arm.pattern);
+                    pattern_names(&arm.pattern, &mut self.locals);
                     self.expr(&mut arm.body);
                 }
             }
@@ -619,8 +630,9 @@ impl Expander {
             ExprKind::Closure(closure) => {
                 self.ty(&mut closure.ret);
                 for param in &mut closure.params {
-                    if let ParamKind::Named { ty, .. } = &mut param.kind {
+                    if let ParamKind::Named { ty, name } = &mut param.kind {
                         self.ty(ty);
+                        self.locals.insert(name.clone());
                     }
                 }
                 self.exprs(&mut closure.captures);
@@ -1074,5 +1086,21 @@ fn in_expr(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
                 }
             }
         }
+    }
+}
+
+/// The names a pattern gives to parts of the value it matches.
+fn pattern_names(pattern: &Pattern, out: &mut HashSet<String>) {
+    match &pattern.kind {
+        PatternKind::Binding(name) => {
+            out.insert(name.clone());
+        }
+        PatternKind::Variant { parts, .. } => {
+            for part in parts {
+                pattern_names(part, out);
+            }
+        }
+        PatternKind::Outcome { inner: Some(inner), .. } => pattern_names(inner, out),
+        _ => {}
     }
 }

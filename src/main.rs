@@ -17,6 +17,7 @@ const USAGE: &str = "usage:
   hklc expanded <file.hkl>          print the tree with constants, aliases, `format` and `auto` put in
   hklc typed <file.hkl>             print what the type checker says about a program
   hklc borrowed <file.hkl>          print what the borrow checker says about a program
+  hklc ir <file.hkl>                print the LLVM IR of a program in a fixed form
   hklc parse <file.hkl>             print the syntax tree
   hklc check <file.hkl>             report syntax, name and type errors
   hklc emit-llvm <file.hkl>         print the generated LLVM IR
@@ -353,6 +354,60 @@ fn main() -> ExitCode {
                         hklc::expand::relocate(&module, &mut diags);
                         diags.sort_by_key(|d| d.span.start);
                         wrong = say(&diags);
+                    }
+                    wrong
+                }
+                Err(diags) => say(&diags),
+            };
+            print!("{out}");
+            true
+        }
+        ("ir" | "ir-all" | "ir-typed" | "ir-release" | "ir-debug", []) => {
+            let (map, result) = driver::link_files(Path::new(file));
+            let say = |diags: &[hklc::diag::Diag]| {
+                let mut text = String::new();
+                for diag in diags.iter().filter(|d| !d.is_warning) {
+                    text.push_str(&format!("error {}..{} {}\n", diag.span.start, diag.span.end, diag.msg));
+                }
+                text
+            };
+            let out = match result {
+                Ok(mut module) => {
+                    let (diags, modes) = hklc::resolve::resolve_modes(&module);
+                    let mut wrong = say(&diags);
+                    if wrong.is_empty() {
+                        wrong = say(&hklc::expand::expand(&mut module));
+                    }
+                    if wrong.is_empty() {
+                        let (mut diags, info) = hklc::typeck::check_types(&module, &modes);
+                        if diags.is_empty() {
+                            diags = hklc::borrowck::check(&module, &info, &modes);
+                        }
+                        let mut text = String::new();
+                        if diags.is_empty() {
+                            // The same on every machine: nothing here asks the clang that is installed.
+                            let mut options = hklc::codegen::Options { opaque_pointers: true, release: false, debug: Vec::new(), everything: false };
+                            match command {
+                                "ir-all" => options.everything = true,
+                                "ir-typed" => options.opaque_pointers = false,
+                                "ir-release" => options.release = true,
+                                "ir-debug" => {
+                                    for file in &map.files {
+                                        let mut line_starts = vec![file.start];
+                                        line_starts.extend(file.text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| file.start + i as u32 + 1));
+                                        options.debug.push(hklc::codegen::DebugFile { start: file.start, path: file.name.replace('\\', "/"), line_starts });
+                                    }
+                                }
+                                _ => {}
+                            }
+                            match hklc::codegen::generate_with(&module, &info, &modes, options) {
+                                Ok(ir) => text = ir,
+                                Err(found) => diags = found,
+                            }
+                        }
+                        hklc::expand::relocate(&module, &mut diags);
+                        diags.sort_by_key(|d| d.span.start);
+                        wrong = say(&diags) + &text;
                     }
                     wrong
                 }

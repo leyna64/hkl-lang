@@ -9,6 +9,7 @@ import hex;
 import expand;
 import load;
 import borrowck;
+import codegen;
 import resolve;
 import std::map;
 import typeck;
@@ -166,6 +167,79 @@ public void borrowed(borrow Loaded loaded, borrow String out) {
         }
     }
     put_errors(ref diags, borrow out);
+}
+
+// The LLVM IR of a program, built the way `how` says: `ir` is a plain build, `ir-all`
+// generates every function, `ir-typed` writes pointers the old way, `ir-release`
+// leaves the checks out, `ir-debug` adds what a debugger needs. If the program does
+// not get as far, what is wrong with it is printed.
+public void ir(borrow Loaded loaded, ref str how, borrow String out) {
+    if put_errors(ref loaded.errors, borrow out) {
+        return;
+    }
+    Resolved names = resolve(ref loaded.module);
+    if put_errors(ref names.diags, borrow out) {
+        return;
+    }
+    List<Diag> wrong_here = expand(borrow loaded.module);
+    if put_errors(ref wrong_here, borrow out) {
+        return;
+    }
+    mut Typed result = check_types(ref loaded.module, ref names.block_modes);
+    mut List<Diag> diags = replace(borrow result.diags, new List<Diag>());
+    if (ref diags).len() == 0 {
+        diags = check_borrows(ref loaded.module, ref result.info, ref names.block_modes);
+    }
+    mut String text = new String("");
+    if (ref diags).len() == 0 {
+        mut GenOptions options = plain_options();
+        if how == "ir-all" {
+            options.everything = true;
+        } else if how == "ir-typed" {
+            options.opaque_pointers = false;
+        } else if how == "ir-release" {
+            options.release = true;
+        } else if how == "ir-debug" {
+            for (int i in 0..(ref loaded.files).len()) {
+                (borrow options.debug).push(debug_file(ref loaded.files[i].name, copy loaded.files[i].start, ref loaded.files[i].text));
+            }
+        }
+        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>()));
+        mut Generated made = generate(ref loaded.module, move info, ref names.block_modes, move options);
+        diags = replace(borrow made.diags, new List<Diag>());
+        text = replace(borrow made.text, new String(""));
+    }
+    relocate(ref loaded.module, borrow diags);
+    for (int i in 1..(ref diags).len()) {
+        mut int at = copy i;
+        while at > 0 && diags[at - 1].span.start > diags[at].span.start {
+            (borrow diags).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    put_errors(ref diags, borrow out);
+    (borrow out).push_str(ref text);
+}
+
+// One source file as a debugger needs it: its path with `/`, and where its lines start.
+public DebugFile debug_file(ref str name, copy int start, ref str text) {
+    mut String path = new String("");
+    for (int i in 0..(ref name).len()) {
+        uint8 b = (ref name).byte(copy i);
+        if b == '\\' {
+            (borrow path).push_byte('/');
+        } else {
+            (borrow path).push_byte(copy b);
+        }
+    }
+    mut List<int> line_starts = new List<int>();
+    (borrow line_starts).push(copy start);
+    for (int i in 0..(ref text).len()) {
+        if (ref text).byte(copy i) == '\n' {
+            (borrow line_starts).push(start + i + 1);
+        }
+    }
+    return new DebugFile(copy start, move path, move line_starts);
 }
 
 // What the type checker says about a program: what is wrong, and what it found out

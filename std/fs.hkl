@@ -10,6 +10,7 @@ extern "C" {
     uint64 fread(copy ptr<uint8> buffer, copy uint64 size, copy uint64 count, copy ptr<uint8> file);
     uint64 fwrite(copy ptr<uint8> data, copy uint64 size, copy uint64 count, copy ptr<uint8> file);
     int32 ferror(copy ptr<uint8> file);
+    int32 remove(copy ptr<uint8> name);
 }
 
 // Opens a file the way the C library does. `how` is a text written in the program,
@@ -82,4 +83,12 @@ public void! write_file(ref str path, ref str content) {
         return Error::Io;
     }
     return;
+}
+
+// Removes a file. False if that did not work.
+public bool remove_file(ref str path) {
+    ptr<uint8> name = hkl_c_string(ref path);
+    int32 result = unsafe { remove(copy name); };
+    hkl_c_string_free(copy name);
+    return result == 0;
 }

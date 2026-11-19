@@ -666,7 +666,7 @@ OptInt wrap_again(copy int n) { return OptInt::Just(copy n); }
 int unwrap(ref OptInt value) {
     return switch by value { OptInt::Just n => n, Opt::Nil => 0, };
 }
-bool less(ref Point a, ref Point b) { return a.x < b.x; }
+bool less(ref Point a, ref Point other) { return a.x < other.x; }
 extend Vec2 { int sum(ref self) { return self.x + self.y; } }
 int main() {
     Point p = origin();
@@ -1042,4 +1042,126 @@ ref String first(ref Kind k, ref String other) {
         assert!(rust.contains("still refers to it") && rust.contains("moved away"), "{name} says too little:
 {rust}");
     }
+}
+
+#[test]
+fn the_code_generators_agree_on_every_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler"] {
+        hkl_files(&root.join(dir), &mut files);
+    }
+    for file in &files {
+        agree_or_silent("ir", file);
+    }
+}
+
+#[test]
+fn the_code_generators_agree_on_the_corpus() {
+    for (i, file) in corpus().iter().enumerate() {
+        agree_or_silent("ir", file);
+        agree_or_silent("ir-all", file);
+        // The other ways to build, on a part of the programs.
+        if i % 4 == 0 {
+            for command in ["ir-typed", "ir-release", "ir-debug"] {
+                agree_or_silent(command, file);
+            }
+        }
+    }
+}
+
+/// Everything a compiler says for `check` on a file: what it prints, the messages,
+/// and whether it was content.
+fn checked(compiler: &Path, file: &Path) -> String {
+    let output = Command::new(compiler).arg("check").arg(file).env_remove("HKL_STD").output().unwrap();
+    format!(
+        "{}\n--- messages\n{}\n--- {}",
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n"),
+        output.status.code().unwrap_or(-1)
+    )
+}
+
+#[test]
+fn both_compilers_check_alike() {
+    let Some(hklc2) = hklc2() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = corpus();
+    hkl_files(&root.join("examples"), &mut files);
+    for file in &files {
+        let rust = checked(Path::new(env!("CARGO_BIN_EXE_hklc")), file);
+        let hkl = checked(hklc2, file);
+        assert_eq!(rust, hkl, "`check` differs for {}", file.display());
+    }
+}
+
+#[test]
+fn the_compiler_written_in_hkl_compiles_itself() {
+    let Some(hklc2) = hklc2() else { return };
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("selfhost");
+    let main = Path::new(env!("CARGO_MANIFEST_DIR")).join("compiler/main.hkl");
+    let hklc3 = dir.join(format!("hklc3{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(hklc2).arg("build").arg(&main).arg("-o").arg(&hklc3).env_remove("HKL_STD").output().unwrap();
+    assert!(output.status.success(), "it does not build itself:\n{}", String::from_utf8_lossy(&output.stderr));
+
+    // What it built is the same compiler: both write the same code for its source,
+    // and that is the code the compiler written in Rust writes too.
+    let ir = |compiler: &Path| {
+        let output = Command::new(compiler).arg("ir").arg(&main).env_remove("HKL_STD").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    };
+    let second = ir(hklc2);
+    assert!(second.contains("define i32 @main("), "no code was written");
+    assert!(second == ir(&hklc3), "the compiler it built writes other code than it does");
+    assert!(second == ir(Path::new(env!("CARGO_BIN_EXE_hklc"))), "the compiler written in Rust writes other code");
+
+    // And it builds and runs programs.
+    let hello = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.hkl");
+    let output = Command::new(&hklc3).arg("run").arg(&hello).env_remove("HKL_STD").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let expected = Command::new(env!("CARGO_BIN_EXE_hklc")).arg("run").arg(&hello).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&expected.stdout));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("hello from hkl"));
+}
+
+#[test]
+fn a_constant_out_of_sight_does_not_take_a_name() {
+    // `limit` is a constant of another file, and private to it. In this file the name
+    // is free: a parameter or variable called `limit` is just that.
+    let dir = program_files(
+        "constant_out_of_sight",
+        &[
+            (
+                "main.hkl",
+                "import other;
+int twice(copy int limit) {
+    int size = limit * 2;
+    return size;
+}
+int main() {
+    int limit = 1;
+    return twice(3 + limit) + capped(50);
+}
+",
+            ),
+            (
+                "other.hkl",
+                "const int limit = 20;
+const int size = 7;
+public int capped(copy int n) {
+    if n > limit { return limit; }
+    return n;
+}
+",
+            ),
+        ],
+    );
+    let main = dir.join("main.hkl");
+    agree_or_silent("ir", &main);
+    if hklc2().is_none() {
+        return;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_hklc")).arg("run").arg(&main).output().unwrap();
+    assert_eq!(output.status.code(), Some(28), "{}", String::from_utf8_lossy(&output.stderr));
 }

@@ -1,0 +1,658 @@
+// The commands that work on a whole program: checking it, printing its LLVM IR,
+// building it with clang, and running it.
+
+import std::env;
+import std::fs;
+import std::io;
+import std::list;
+import std::map;
+import std::process;
+import std::string;
+import std::time;
+import ast;
+import borrowck;
+import codegen;
+import expand;
+import load;
+import resolve;
+import token;
+import typeck;
+import types;
+
+// How a program is built.
+public enum BuildKind {
+    Plain,
+    Release,
+    Debug,
+}
+
+extend BuildKind with Deepcopy auto;
+
+// What the checks of a program found out, for code generation.
+type Checked {
+    TypeInfo info;
+    List<BlockMode> block_modes;
+}
+
+// ----- messages -----
+
+// The file a position is in.
+int file_of(ref Loaded loaded, copy int position) {
+    mut int found = 0;
+    for (int i in 0..(ref loaded.files).len()) {
+        if loaded.files[i].start <= position {
+            found = copy i;
+        }
+    }
+    return found;
+}
+
+// How many characters a piece of text has: every byte that does not continue one.
+int char_count(ref str text) {
+    mut int count = 0;
+    for (int i in 0..(ref text).len()) {
+        int b = (ref text).byte(copy i) as int;
+        if b < 128 || b >= 192 {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+// A message with the name and the source line of the file it points into, and a
+// marker under what it is about.
+String render(ref Loaded loaded, ref Diag diag) {
+    ref String message = ref diag.message;
+    if (ref loaded.files).len() == 0 {
+        return format "error: {message}";
+    }
+    int file = file_of(ref loaded, copy diag.span.start);
+    ref String name = ref loaded.files[file].name;
+    str src = (ref loaded.files[file].text).as_str();
+    int size = (ref src).len();
+    mut int start = diag.span.start - loaded.files[file].start;
+    mut int end = diag.span.end - loaded.files[file].start;
+    if start < 0 {
+        start = 0;
+    }
+    if end < 0 {
+        end = 0;
+    }
+    if start > size {
+        start = copy size;
+    }
+    mut int line = 1;
+    mut int line_start = 0;
+    for (int i in 0..start) {
+        if (ref src).byte(copy i) == '\n' {
+            line += 1;
+            line_start = i + 1;
+        }
+    }
+    mut int line_end = copy start;
+    while line_end < size && (ref src).byte(copy line_end) != '\n' {
+        line_end += 1;
+    }
+    mut int text_end = copy line_end;
+    while text_end > line_start && (ref src).byte(text_end - 1) == '\r' {
+        text_end -= 1;
+    }
+    str text = src[line_start..text_end];
+    if end < start {
+        end = copy start;
+    }
+    if end > line_end {
+        end = copy line_end;
+    }
+    int col = char_count(ref src[line_start..start]) + 1;
+    mut int width = char_count(ref src[start..end]);
+    if width < 1 {
+        width = 1;
+    }
+    String gutter = format "{line}";
+    mut String pad = new String("");
+    for (int i in 0..(ref gutter).len()) {
+        (borrow pad).push_str(" ");
+    }
+    // Keep tabs in the indent so the marker lines up with the source line.
+    mut String indent = new String("");
+    for (int i in line_start..start) {
+        int b = (ref src).byte(copy i) as int;
+        if b == '\t' {
+            (borrow indent).push_str("\t");
+        } else if b < 128 || b >= 192 {
+            (borrow indent).push_str(" ");
+        }
+    }
+    mut String marks = new String("");
+    for (int i in 0..width) {
+        (borrow marks).push_str("^");
+    }
+    str kind = if diag.is_warning { "warning"; } else { "error"; };
+    return format "{name}:{line}:{col}: {kind}: {message}\n {pad} |\n {gutter} | {text}\n {pad} | {indent}{marks}";
+}
+
+void report(ref List<Diag> diags, ref Loaded loaded) {
+    mut int errors = 0;
+    for (int i in 0..(ref diags).len()) {
+        eprintln(ref render(ref loaded, ref diags[i]));
+        eprintln("");
+        if !diags[i].is_warning {
+            errors += 1;
+        }
+    }
+    if errors > 1 {
+        eprintln(ref format "{errors} errors");
+    }
+}
+
+bool only_warnings(ref List<Diag> diags) {
+    for (int i in 0..(ref diags).len()) {
+        if !diags[i].is_warning {
+            return false;
+        }
+    }
+    return true;
+}
+
+void add_diags(borrow List<Diag> into, move List<Diag> given) {
+    mut List<Diag> more = move given;
+    (borrow more).reverse();
+    while (ref more).len() > 0 {
+        (borrow into).push((borrow more).remove((ref more).len() - 1));
+    }
+}
+
+void sort_by_start(borrow List<Diag> diags) {
+    for (int i in 1..(ref diags).len()) {
+        mut int at = copy i;
+        while at > 0 && diags[at - 1].span.start > diags[at].span.start {
+            (borrow diags).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+}
+
+// ----- checking -----
+
+// Checks a loaded program: names first, then types, then borrows. Prints every
+// message. Gives nothing if the program is wrong.
+Checked? check_program(borrow Loaded loaded) {
+    if (ref loaded.errors).len() > 0 {
+        report(ref loaded.errors, ref loaded);
+        return none;
+    }
+    mut Resolved names = resolve(ref loaded.module);
+    mut List<Diag> diags = replace(borrow names.diags, new List<Diag>());
+    // With every name known, constants and type aliases are put in where they are used.
+    if only_warnings(ref diags) {
+        add_diags(borrow diags, expand(borrow loaded.module));
+    }
+    mut TypeInfo info = new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>());
+    // Types are only checked once every name is known.
+    if only_warnings(ref diags) {
+        mut Typed result = check_types(ref loaded.module, ref names.block_modes);
+        // Borrows are only checked once every type is right.
+        if (ref result.diags).len() == 0 {
+            add_diags(borrow diags, check_borrows(ref loaded.module, ref result.info, ref names.block_modes));
+        }
+        add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
+        // A message about code that `extend ... auto;` wrote is shown at the `extend`.
+        relocate(ref loaded.module, borrow diags);
+        sort_by_start(borrow diags);
+        info = replace(borrow result.info, move info);
+    }
+    report(ref diags, ref loaded);
+    if !only_warnings(ref diags) {
+        return none;
+    }
+    return new Checked(move info, replace(borrow names.block_modes, new List<BlockMode>()));
+}
+
+// ----- the machine -----
+
+// Where temporary files go.
+String temp_dir() {
+    if on_windows() {
+        switch by env_var("TEMP") {
+            some found => { return found; }
+            none => {}
+        }
+        switch by env_var("TMP") {
+            some found => { return found; }
+            none => {}
+        }
+        return new String(".");
+    }
+    switch by env_var("TMPDIR") {
+        some found => {
+            if (ref found).len() > 0 {
+                return found;
+            }
+        }
+        none => {}
+    }
+    return new String("/tmp");
+}
+
+str path_separator() {
+    if on_windows() {
+        return "\\";
+    }
+    return "/";
+}
+
+// A path for a temporary file whose name ends in `name`. No other run of the
+// compiler that starts at another moment has the same.
+String temp_path(ref str name) {
+    String dir = temp_dir();
+    str between = path_separator();
+    int stamp = now_ms();
+    int more = cpu_ms();
+    return format "{dir}{between}hklc-{stamp}-{more}-{name}";
+}
+
+// One word of a command line, in quotes if it needs them.
+String quoted(ref str word) {
+    mut bool plain = (ref word).len() > 0;
+    for (int i in 0..(ref word).len()) {
+        int b = (ref word).byte(copy i) as int;
+        bool fine = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '/' || b == '\\' || b == ':' || b == '=' || b == '+';
+        if !fine {
+            plain = false;
+        }
+    }
+    if plain {
+        return new String(ref word);
+    }
+    return format "\"{word}\"";
+}
+
+// Runs a program with arguments, waits for it, and gives its exit code. `tail` is
+// put after the arguments as it is: a redirection, for example.
+int run_words(ref List<String> words, ref str tail) {
+    mut String line = new String("");
+    for (int i in 0..(ref words).len()) {
+        if i > 0 {
+            (borrow line).push_str(" ");
+        }
+        (borrow line).push_str(ref quoted(ref words[i]));
+    }
+    (borrow line).push_str(ref tail);
+    if on_windows() {
+        // The shell of Windows takes the outermost quotes away.
+        int code = run(ref format "\"{line}\"");
+        return code;
+    }
+    // Elsewhere the answer of the C library holds the exit code in its second byte.
+    int status = run(ref line);
+    if status >= 256 {
+        return (status / 256) % 256;
+    }
+    return status;
+}
+
+// The program that turns the generated code into an executable: `clang`, or what
+// `HKL_CC` names, for example `zig cc`.
+List<String> c_compiler() {
+    mut List<String> words = new List<String>();
+    switch by env_var("HKL_CC") {
+        some named => {
+            str all = (ref named).as_str();
+            mut int start = 0;
+            for (int i in 0..((ref all).len() + 1)) {
+                bool space = i == (ref all).len() || (ref all).byte(copy i) == ' ' || (ref all).byte(copy i) == '\t';
+                if space {
+                    if i > start {
+                        (borrow words).push(new String(ref all[start..i]));
+                    }
+                    start = i + 1;
+                }
+            }
+        }
+        none => {}
+    }
+    if (ref words).len() == 0 {
+        (borrow words).push(new String("clang"));
+    }
+    return words;
+}
+
+// Whether the clang on this machine wants pointers written as `ptr` (LLVM 15 and
+// later) or as `i8*`. Without a clang to ask, the newer form is assumed.
+bool opaque_pointers() {
+    // `HKL_LLVM_POINTERS=opaque` or `=typed` decides without asking.
+    switch by env_var("HKL_LLVM_POINTERS") {
+        some wanted => {
+            if (ref wanted).equals("opaque") {
+                return true;
+            }
+            if (ref wanted).equals("typed") {
+                return false;
+            }
+        }
+        none => {}
+    }
+    mut List<String> words = c_compiler();
+    (borrow words).push(new String("--version"));
+    String answer = temp_path("version.txt");
+    String to_file = quoted(ref answer);
+    int code = run_words(ref words, ref format " > {to_file}");
+    mut String said = new String("");
+    switch by read_file(ref answer) {
+        ok found => { said = move found; }
+        error problem => {}
+    }
+    remove_file(ref answer);
+    if code != 0 {
+        return true;
+    }
+    str text = (ref said).as_str();
+    str marker = "version ";
+    mut int at = 0;
+    while at + (ref marker).len() <= (ref text).len() {
+        if text[at..(at + (ref marker).len())] == marker {
+            mut int digits = at + (ref marker).len();
+            mut int major = 0;
+            mut bool any = false;
+            while digits < (ref text).len() && (ref text).byte(copy digits) >= '0' && (ref text).byte(copy digits) <= '9' {
+                major = major * 10 + ((ref text).byte(copy digits) as int - '0');
+                digits += 1;
+                any = true;
+            }
+            if !any {
+                return true;
+            }
+            return major >= 15;
+        }
+        at += 1;
+    }
+    return true;
+}
+
+// The directory the compiler was started in.
+String current_dir() {
+    String answer = temp_path("dir.txt");
+    String to_file = quoted(ref answer);
+    str ask = if on_windows() { "cd"; } else { "pwd"; };
+    run(ref format "{ask} > {to_file}");
+    mut String said = new String("");
+    switch by read_file(ref answer) {
+        ok found => { said = move found; }
+        error problem => {}
+    }
+    remove_file(ref answer);
+    str text = (ref said).as_str();
+    mut int end = (ref text).len();
+    while end > 0 && ((ref text).byte(end - 1) == '\n' || (ref text).byte(end - 1) == '\r' || (ref text).byte(end - 1) == ' ') {
+        end -= 1;
+    }
+    return new String(ref text[0..end]);
+}
+
+// The files of a program as a debugger needs them: the full path of each, and where
+// its lines start.
+List<DebugFile> debug_files(ref Loaded loaded) {
+    mut List<DebugFile> out = new List<DebugFile>();
+    String here = current_dir();
+    for (int i in 0..(ref loaded.files).len()) {
+        str name = (ref loaded.files[i].name).as_str();
+        // The full path, so the debugger finds the file wherever it is started.
+        bool rooted = (ref name).len() > 0 && ((ref name).byte(0) == '/' || (ref name).byte(0) == '\\');
+        bool on_drive = (ref name).len() > 1 && (ref name).byte(1) == ':';
+        mut String full = new String(ref name);
+        if !rooted && !on_drive && (ref here).len() > 0 {
+            full = format "{here}/{name}";
+        }
+        mut String path = new String("");
+        str all = (ref full).as_str();
+        for (int k in 0..(ref all).len()) {
+            uint8 b = (ref all).byte(copy k);
+            if b == '\\' {
+                (borrow path).push_byte('/');
+            } else {
+                (borrow path).push_byte(copy b);
+            }
+        }
+        int start = copy loaded.files[i].start;
+        mut List<int> line_starts = new List<int>();
+        (borrow line_starts).push(copy start);
+        str text = (ref loaded.files[i].text).as_str();
+        for (int k in 0..(ref text).len()) {
+            if (ref text).byte(copy k) == '\n' {
+                (borrow line_starts).push(start + k + 1);
+            }
+        }
+        (borrow out).push(new DebugFile(copy start, move path, move line_starts));
+    }
+    return out;
+}
+
+// ----- the commands -----
+
+// Loads and checks a program and generates its LLVM IR. Prints every message.
+// Gives nothing if that did not work.
+String? compile(borrow Loaded loaded, copy BuildKind kind) {
+    switch by check_program(borrow loaded) {
+        some checked => {
+            mut List<DebugFile> debug = new List<DebugFile>();
+            if kind == BuildKind::Debug {
+                debug = debug_files(ref loaded);
+            }
+            GenOptions options = new GenOptions(opaque_pointers(), kind == BuildKind::Release, move debug, false);
+            mut Checked found = move checked;
+            TypeInfo info = replace(borrow found.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>()));
+            mut Generated made = generate(ref loaded.module, move info, ref found.block_modes, move options);
+            if (ref made.diags).len() > 0 {
+                report(ref made.diags, ref loaded);
+                return none;
+            }
+            return replace(borrow made.text, new String(""));
+        }
+        none => {}
+    }
+    return none;
+}
+
+// The directory a path is in, and its last part without what follows the last dot.
+type PathParts {
+    String dir;
+    String stem;
+}
+
+PathParts path_parts(ref str path) {
+    mut int slash = -1;
+    for (int i in 0..(ref path).len()) {
+        if (ref path).byte(copy i) == '/' || (ref path).byte(copy i) == '\\' {
+            slash = copy i;
+        }
+    }
+    str last = path[(slash + 1)..(ref path).len()];
+    mut int dot = (ref last).len();
+    mut int at = (ref last).len() - 1;
+    while at > 0 {
+        if (ref last).byte(copy at) == '.' {
+            dot = copy at;
+            break;
+        }
+        at -= 1;
+    }
+    mut String dir = new String(".");
+    if slash > 0 {
+        dir = new String(ref path[0..slash]);
+    } else if slash == 0 {
+        dir = new String(ref path[0..1]);
+    }
+    mut String stem = new String(ref last[0..dot]);
+    if (ref stem).len() == 0 {
+        stem = new String("program");
+    }
+    return new PathParts(move dir, move stem);
+}
+
+// The name of the program built from a source file: the same path, ending the way
+// programs do on this machine.
+String program_path(ref str file) {
+    PathParts parts = path_parts(ref file);
+    mut int slash = -1;
+    for (int i in 0..(ref file).len()) {
+        if (ref file).byte(copy i) == '/' || (ref file).byte(copy i) == '\\' {
+            slash = copy i;
+        }
+    }
+    str before = file[0..(slash + 1)];
+    ref String stem = ref parts.stem;
+    if on_windows() {
+        return format "{before}{stem}.exe";
+    }
+    return format "{before}{stem}";
+}
+
+// Compiles the generated code with clang. The program is linked with the C library
+// and nothing else. The generated code is an in-between step: it is put where
+// temporary files go and removed again, unless `keep` asks for it next to the program.
+bool build(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc, copy bool keep) {
+    mut Loaded loaded = load(ref file);
+    mut String ir = new String("");
+    switch by compile(borrow loaded, copy kind) {
+        some text => { ir = move text; }
+        none => { return false; }
+    }
+    PathParts parts = path_parts(ref exe);
+    ref String dir = ref parts.dir;
+    ref String stem = ref parts.stem;
+    str between = path_separator();
+    mut String ir_path = temp_path(ref format "{stem}.ll");
+    if keep {
+        ir_path = format "{dir}{between}{stem}.ll";
+    }
+    switch by write_file(ref ir_path, ref ir) {
+        ok => {}
+        error problem => {
+            eprintln(ref format "cannot write {ir_path}");
+            return false;
+        }
+    }
+    mut List<String> words = c_compiler();
+    (borrow words).push(new String("-w"));
+    // A release build optimises harder; its code was generated without overflow checks.
+    // A debug build is not optimised, so every line and variable is there to look at.
+    if kind == BuildKind::Release {
+        (borrow words).push(new String("-O2"));
+    } else if kind == BuildKind::Debug {
+        (borrow words).push(new String("-O0"));
+        (borrow words).push(new String("-g"));
+    } else {
+        (borrow words).push(new String("-O1"));
+    }
+    (borrow words).push(new String(ref ir_path));
+    // What `[link]` in `hkl.toml` asks for.
+    for (int i in 0..(ref loaded.link.sources).len()) {
+        (borrow words).push(new String(ref loaded.link.sources[i]));
+    }
+    for (int i in 0..(ref loaded.link.search).len()) {
+        ref String where = ref loaded.link.search[i];
+        (borrow words).push(format "-L{where}");
+    }
+    for (int i in 0..(ref loaded.link.libraries).len()) {
+        ref String library = ref loaded.link.libraries[i];
+        (borrow words).push(format "-l{library}");
+    }
+    if shared_libc && on_windows() {
+        // What tells Microsoft's linker to use the C library of the machine instead of
+        // putting a copy into the program.
+        add_linker_word(borrow words, "/NODEFAULTLIB:libcmt");
+        add_linker_word(borrow words, "/NODEFAULTLIB:libucrt");
+        add_linker_word(borrow words, "/NODEFAULTLIB:libvcruntime");
+        add_linker_word(borrow words, "/DEFAULTLIB:msvcrt");
+        add_linker_word(borrow words, "/DEFAULTLIB:ucrt");
+        add_linker_word(borrow words, "/DEFAULTLIB:vcruntime");
+        // `snprintf` and its relatives are only in here when the library is shared.
+        add_linker_word(borrow words, "/DEFAULTLIB:legacy_stdio_definitions");
+    }
+    (borrow words).push(new String("-o"));
+    (borrow words).push(new String(ref exe));
+    // The math functions are a separate library everywhere but on Windows.
+    if !on_windows() {
+        (borrow words).push(new String("-lm"));
+    }
+    int code = run_words(ref words, "");
+    // Kept after a failure too: it is what the message is about.
+    if code == 0 {
+        if !keep {
+            remove_file(ref ir_path);
+        }
+        return true;
+    }
+    eprintln(ref format "clang could not compile the generated code in {ir_path}");
+    return false;
+}
+
+void add_linker_word(borrow List<String> words, ref str word) {
+    (borrow words).push(new String("-Xlinker"));
+    (borrow words).push(new String(ref word));
+}
+
+// `check`: says whether the program is right.
+public int check_command(ref str file) {
+    mut Loaded loaded = load(ref file);
+    switch by check_program(borrow loaded) {
+        some checked => {
+            mut int own = 0;
+            for (int i in 0..(ref loaded.module.items).len()) {
+                if (ref loaded.module.file_starts).len() < 2 || loaded.module.items[i].span.start < loaded.module.file_starts[1] {
+                    own += 1;
+                }
+            }
+            println(ref format "{file}: ok, {own} declarations");
+            return 0;
+        }
+        none => {}
+    }
+    return 1;
+}
+
+// `emit-llvm`: prints the generated LLVM IR.
+public int emit_command(ref str file, copy BuildKind kind) {
+    mut Loaded loaded = load(ref file);
+    switch by compile(borrow loaded, copy kind) {
+        some text => {
+            println(ref text);
+            return 0;
+        }
+        none => {}
+    }
+    return 1;
+}
+
+// `build`: compiles to a program. An empty `exe` means: next to the source file.
+public int build_command(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc, copy bool keep) {
+    mut String target = new String(ref exe);
+    if (ref target).len() == 0 {
+        target = program_path(ref file);
+    }
+    if build(ref file, ref target, copy kind, copy shared_libc, copy keep) {
+        return 0;
+    }
+    return 1;
+}
+
+// `run`: compiles the program, runs it, and gives its exit code.
+public int run_command(ref str file, copy BuildKind kind, copy bool shared_libc) {
+    str ending = if on_windows() { "program.exe"; } else { "program"; };
+    String exe = temp_path(ref ending);
+    if !build(ref file, ref exe, copy kind, copy shared_libc, false) {
+        return 1;
+    }
+    mut List<String> words = new List<String>();
+    (borrow words).push(new String(ref exe));
+    mut int code = run_words(ref words, "");
+    remove_file(ref exe);
+    if code < 0 {
+        code = 0;
+    }
+    if code > 255 {
+        code = 255;
+    }
+    return code;
+}

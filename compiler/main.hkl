@@ -7,11 +7,15 @@
 //   hklc2 expanded <file.hkl>  print the tree with constants, aliases, `format` and `auto` put in
 //   hklc2 typed <file.hkl>     print what the type checker says about a program
 //   hklc2 borrowed <file.hkl>  print what the borrow checker says about a program
+//   hklc2 ir <file.hkl>        print the LLVM IR of a program (also ir-all, ir-typed, ir-release, ir-debug)
 //
 // What it prints is the same, line for line, as what the same command of the compiler
 // written in Rust prints, which is how the two are kept in step. The standard library
 // is read from the directory that `HKL_STD` names, or from `std`.
 
+import driver;
+import std::env;
+import codegen;
 import std::fs;
 import std::io;
 import std::list;
@@ -104,15 +108,73 @@ void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out
 }
 
 int! main(copy str[] args) {
-    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked" && args[1] != "resolved" && args[1] != "expanded" && args[1] != "typed" && args[1] != "borrowed") {
-        eprintln("usage: hklc2 tokens <file.hkl>");
+    // The commands that work on a whole program.
+    mut List<String> words = new List<String>();
+    mut BuildKind kind = BuildKind::Plain;
+    mut bool debug = false;
+    mut bool release = false;
+    mut bool shared_libc = false;
+    mut bool keep = false;
+    for (int i in 1..(ref args).len()) {
+        if args[i] == "--debug" {
+            debug = true;
+        } else if args[i] == "--release" {
+            release = true;
+        } else if args[i] == "--shared-libc" {
+            shared_libc = true;
+        } else if args[i] == "--keep-llvm" {
+            keep = true;
+        } else {
+            (borrow words).push(new String(ref args[i]));
+        }
+    }
+    if debug {
+        kind = BuildKind::Debug;
+    } else if release {
+        kind = BuildKind::Release;
+    }
+    // Only clang's own linker setup on Windows knows these libraries by these names.
+    switch by env_var("HKL_CC") {
+        some named => { shared_libc = false; }
+        none => {}
+    }
+    if (ref words).len() == 2 && (ref words[0]).equals("check") {
+        return check_command(ref words[1]);
+    }
+    if (ref words).len() == 2 && (ref words[0]).equals("emit-llvm") {
+        return emit_command(ref words[1], copy kind);
+    }
+    if (ref words).len() == 2 && (ref words[0]).equals("build") {
+        return build_command(ref words[1], "", copy kind, copy shared_libc, copy keep);
+    }
+    if (ref words).len() == 4 && (ref words[0]).equals("build") && (ref words[2]).equals("-o") {
+        return build_command(ref words[1], ref words[3], copy kind, copy shared_libc, copy keep);
+    }
+    if (ref words).len() == 2 && (ref words[0]).equals("run") {
+        return run_command(ref words[1], copy kind, copy shared_libc);
+    }
+    bool is_ir = (ref args).len() == 3 && (args[1] == "ir" || args[1] == "ir-all" || args[1] == "ir-typed" || args[1] == "ir-release" || args[1] == "ir-debug");
+    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked" && args[1] != "resolved" && args[1] != "expanded" && args[1] != "typed" && args[1] != "borrowed" && !is_ir) {
+        eprintln("usage: hklc2 check <file.hkl>");
+        eprintln("       hklc2 emit-llvm <file.hkl>");
+        eprintln("       hklc2 build <file.hkl> [-o <exe>]   (also --release, --debug, --shared-libc, --keep-llvm)");
+        eprintln("       hklc2 run <file.hkl>");
+        eprintln("       hklc2 tokens <file.hkl>");
         eprintln("       hklc2 tree <file.hkl>");
         eprintln("       hklc2 linked <file.hkl>");
         eprintln("       hklc2 resolved <file.hkl>");
         eprintln("       hklc2 expanded <file.hkl>");
         eprintln("       hklc2 typed <file.hkl>");
         eprintln("       hklc2 borrowed <file.hkl>");
+        eprintln("       hklc2 ir <file.hkl>");
         return 2;
+    }
+    if is_ir {
+        mut Loaded loaded = load(ref args[2]);
+        mut String text = new String("");
+        ir(borrow loaded, ref args[1], borrow text);
+        print(ref text);
+        return 0;
     }
     if args[1] == "borrowed" {
         mut Loaded loaded = load(ref args[2]);

@@ -55,6 +55,10 @@ type Expander {
     List<Diag> diags;
     // How many aliases deep the type being looked at is.
     int depth;
+    // The names of the parameters and variables of the function being gone through.
+    // Such a name is the variable, even if a constant in a file that this one
+    // cannot see has the same name.
+    List<String> locals;
 }
 
 // Where a name is in a table, or -1.
@@ -93,7 +97,7 @@ void sort_diags(borrow List<Diag> diags) {
 
 // Puts constants, aliases, `format` and `auto` into a module, and gives what is wrong.
 public List<Diag> expand(borrow Module module) {
-    mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0);
+    mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0, new List<String>());
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
             ItemKind::Alias decl => {
@@ -321,7 +325,7 @@ const str unknown = "a constant must be known when the program is compiled: only
 String const_name(ref Expander x, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Path segments => {
-            if (ref segments).len() == 1 && index_in(ref x.const_at, ref segments[0].name) >= 0 {
+            if (ref segments).len() == 1 && index_in(ref x.const_at, ref segments[0].name) >= 0 && !(ref x.locals).contains(ref segments[0].name) {
                 return new String(ref segments[0].name);
             }
         }
@@ -854,7 +858,10 @@ void head_of_path(borrow Expander x, borrow TypePath path, copy Span span) {
 void expand_block(borrow Expander x, borrow Block block) {
     for (int i in 0..(ref block.stmts).len()) {
         switch by borrow block.stmts[i] {
-            Stmt::Let decl => { expand_var(borrow x, borrow decl); }
+            Stmt::Let decl => {
+                expand_var(borrow x, borrow decl);
+                (borrow x.locals).push(new String(ref decl.name));
+            }
             Stmt::Run value => { expand_expr(borrow x, borrow value); }
         }
     }
@@ -898,7 +905,10 @@ void expand_exprs(borrow Expander x, borrow List<Expr> exprs) {
 void expand_params(borrow Expander x, borrow List<Param> params) {
     for (int i in 0..(ref params).len()) {
         switch by borrow params[i].kind {
-            ParamKind::Named (ty, name) => { expand_type(borrow x, borrow ty); }
+            ParamKind::Named (ty, name) => {
+                expand_type(borrow x, borrow ty);
+                (borrow x.locals).push(new String(ref name));
+            }
             ParamKind::SelfParam => {}
         }
     }
@@ -1020,12 +1030,14 @@ void expand_expr(borrow Expander x, borrow Expr expr) {
         ExprKind::For loop => {
             expand_type(borrow x, borrow loop.ty);
             expand_expr(borrow x, borrow loop.iter);
+            (borrow x.locals).push(new String(ref loop.name));
             expand_block(borrow x, borrow loop.body);
         }
         ExprKind::Switch (subject, arms) => {
             expand_expr(borrow x, borrow subject);
             for (int i in 0..(ref arms).len()) {
                 expand_pattern(borrow x, borrow arms[i].pattern);
+                local_pattern_names(ref arms[i].pattern, borrow x.locals);
                 expand_expr(borrow x, borrow arms[i].body);
             }
         }
@@ -1128,7 +1140,27 @@ Expr borrowed_text(ref str name, copy Span span) {
     return new Expr(ExprKind::Passed(Mode::Borrow, heap text_var(ref name, copy span, 3)), placed(copy span, 4));
 }
 
+// The names a pattern gives to parts of the value it matches.
+void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
+    switch by pattern.kind {
+        PatternKind::Binding name => { (borrow out).push(new String(ref name)); }
+        PatternKind::Variant (path, parts) => {
+            for (int i in 0..(ref parts).len()) {
+                local_pattern_names(ref parts[i], borrow out);
+            }
+        }
+        PatternKind::Case (outcome, held) => {
+            switch by held {
+                some inner => { local_pattern_names(ref inner, borrow out); }
+                none => {}
+            }
+        }
+        default => {}
+    }
+}
+
 void expand_function(borrow Expander x, borrow FnDecl decl) {
+    x.locals = new List<String>();
     expand_type(borrow x, borrow decl.ret.ty);
     expand_params(borrow x, borrow decl.params);
     switch by borrow decl.body {

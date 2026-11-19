@@ -1283,6 +1283,11 @@ fn constants_and_aliases_are_checked() {
     fails("const String a = 1; int main() { return 0; }", "a constant is a number, a `bool`, a `char` or a `str`");
     fails("const int a = 1; int main() { a = 2; return a; }", "`a` is a constant: it cannot be given another value");
     fails("const int a = 1; int main() { int a = 2; return a; }", "`a` is a constant: a variable cannot have its name");
+    fails("const int a = 1; int f(copy int a) { return a; } int main() { return f(2); }", "`a` is a constant: a parameter cannot have its name");
+    fails(
+        "const int a = 1; int main() { function<int(copy int)> f = function int(copy int a) { return a; }; return f(2); }",
+        "`a` is a constant: a parameter cannot have its name",
+    );
     fails("const int a; int main() { return 0; }", "expected `=` and the value of the constant");
     fails("const int8 a = 3; int main() { int8 b = a; bool c = a; return 0; }", "expected `bool`, found `int8`");
     fails("const int negative = -2; int main() { int[negative] xs; return 0; }", "the length of an array is a whole number that is not negative");

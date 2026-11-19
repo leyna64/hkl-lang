@@ -472,6 +472,9 @@ impl<'a> Resolver<'a> {
                 }
                 ParamKind::Named { ty, name } => {
                     self.moded_ty(param.mode, ty);
+                    if matches!(self.values.get(name.as_str()), Some(ValueDef::Const)) && self.out_of_reach(name).is_none() {
+                        self.err(format!("`{name}` is a constant: a parameter cannot have its name"), param.span);
+                    }
                     if !scope.insert(name.as_str()) {
                         self.err(format!("the parameter `{name}` is declared twice"), param.span);
                     }
@@ -694,7 +697,8 @@ impl<'a> Resolver<'a> {
         if name == "_" {
             return;
         }
-        if matches!(self.values.get(name), Some(ValueDef::Const)) {
+        // A constant this file cannot see is no obstacle: the variable is all the name means here.
+        if matches!(self.values.get(name), Some(ValueDef::Const)) && self.out_of_reach(name).is_none() {
             self.err(format!("`{name}` is a constant: a variable cannot have its name"), span);
             return;
         }
@@ -1055,6 +1059,9 @@ impl<'a> Resolver<'a> {
         for param in &closure.params {
             if let ParamKind::Named { ty, name } = &param.kind {
                 self.moded_ty(param.mode, ty);
+                if matches!(self.values.get(name.as_str()), Some(ValueDef::Const)) && self.out_of_reach(name).is_none() {
+                    self.err(format!("`{name}` is a constant: a parameter cannot have its name"), param.span);
+                }
                 if !scope.insert(name.as_str()) {
                     self.err(format!("`{name}` is already a parameter or a captured variable of this closure"), param.span);
                 }
