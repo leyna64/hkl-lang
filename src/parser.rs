@@ -522,9 +522,25 @@ impl Parser {
     fn routine_spec(&mut self) -> PResult<Routine> {
         self.expect_kw(Kw::Routine)?;
         let mut stack = None;
+        let mut lives = Vec::new();
         if self.eat(Tok::Lt) {
             if !self.eat_kw(Kw::NoneValue) {
-                return self.expected("`none`: live values are not part of the language yet");
+                // `routine<float progress = 0.0, int stage = 0>`
+                loop {
+                    let start = self.span();
+                    let ty = self.ty()?;
+                    let name = self.ident("a name for the live value")?;
+                    if !self.eat(Tok::Eq) {
+                        return self.expected("`=` and the value the live value starts with");
+                    }
+                    // `>` ends the list, so a value that is more than a number, a
+                    // call or a name stands in parentheses.
+                    let init = self.unary()?;
+                    lives.push(LiveDecl { ty, name, init, span: start.to(self.prev_span()) });
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                }
             }
             self.expect(Tok::Gt)?;
             if self.eat(Tok::Lt) {
@@ -536,7 +552,7 @@ impl Parser {
                 self.expect(Tok::Gt)?;
             }
         }
-        Ok(Routine { stack })
+        Ok(Routine { lives, stack })
     }
 
     /// The result of a function: an optional passing mode, then the type.
@@ -675,7 +691,7 @@ impl Parser {
     fn can_start_type(&self) -> bool {
         match self.peek() {
             Tok::Prim(_) | Tok::TypeIdent(_) | Tok::LParen => true,
-            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Group) => true,
+            Tok::Kw(Kw::Ref | Kw::Borrow | Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Group | Kw::Live) => true,
             // `function<...>` is a type; `function int(...) { ... }` is a closure.
             Tok::Kw(Kw::Function) => *self.peek_at(1) == Tok::Lt,
             Tok::Ident(_) => *self.peek_at(1) == Tok::ColonColon,
@@ -747,6 +763,18 @@ impl Parser {
             Tok::Kw(Kw::Group) => {
                 self.bump();
                 TypeKind::Path(TypePath { segments: vec!["Group".to_string()], generics: Vec::new() })
+            }
+            // `live<float>` keeps a live value of a task; `live<float, int>` keeps a pair.
+            Tok::Kw(Kw::Live) => {
+                self.bump();
+                self.expect(Tok::Lt)?;
+                let mut shown = self.comma_list(Tok::Gt, |p| p.ty())?;
+                let inner = if shown.len() == 1 {
+                    shown.remove(0)
+                } else {
+                    Type { kind: TypeKind::Tuple(shown), span: start.to(self.prev_span()) }
+                };
+                TypeKind::Path(TypePath { segments: vec!["Live".to_string()], generics: vec![inner] })
             }
             Tok::Kw(kw @ (Kw::Failable | Kw::Heap | Kw::Ptr)) => {
                 self.bump();
@@ -905,7 +933,7 @@ impl Parser {
                     // These tokens can only start a type, so report the declaration error.
                     let only_type = matches!(
                         self.toks[saved].tok,
-                        Tok::Prim(_) | Tok::Kw(Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function | Kw::Group)
+                        Tok::Prim(_) | Tok::Kw(Kw::Failable | Kw::Errorable | Kw::Heap | Kw::Ptr | Kw::Dynamic | Kw::Function | Kw::Group | Kw::Live)
                     );
                     if only_type {
                         result?;
@@ -956,6 +984,13 @@ impl Parser {
         let is_group = matches!(&ty.kind, TypeKind::Path(path) if path.segments.len() == 1 && path.segments[0] == "Group" && path.generics.is_empty());
         if init.is_none() && is_group {
             init = Some(Expr { kind: ExprKind::New { ty: ty.clone(), args: Vec::new() }, span: ty.span });
+        }
+        // `live<float> progress;` and `live<float>[25] all;` are empty until an `invoke`
+        // names them.
+        if init.is_none() && holds_lives(&ty) {
+            let empty = PathSegment { name: "hkl_empty".to_string(), generics: vec![ty.clone()] };
+            let callee = Expr { kind: ExprKind::Path(vec![empty]), span: ty.span };
+            init = Some(Expr { kind: ExprKind::Call { callee: Box::new(callee), args: Vec::new() }, span: ty.span });
         }
         self.expect(Tok::Semi)?;
         Ok(VarDecl { constant: false, mutable, storage, ty, name, init, span: start.to(self.prev_span()) })
@@ -1084,12 +1119,14 @@ impl Parser {
             self.bump();
             ExprKind::Mode { mode, expr: Box::new(self.unary()?) }
         } else if self.eat_kw(Kw::Invoke) {
+            // `invoke<progress, stage> work()`: where the live values of the task are kept.
+            let lives = if self.eat(Tok::Lt) { self.comma_list(Tok::Gt, |p| p.unary())? } else { Vec::new() };
             let call = self.postfix()?;
             if !matches!(call.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
                 return Err(Diag::new("`invoke` starts the call of a routine as a task: `invoke work(1)`", call.span));
             }
             let group = if self.eat_kw(Kw::In) { Some(Box::new(self.unary()?)) } else { None };
-            ExprKind::Invoke { call: Box::new(call), group }
+            ExprKind::Invoke { call: Box::new(call), group, lives }
         } else if self.eat_kw(Kw::Wait) {
             ExprKind::Wait(Box::new(self.unary()?))
         } else if self.eat_kw(Kw::Cancel) {
@@ -1574,5 +1611,14 @@ impl Parser {
                 | Tok::Minus
                 | Tok::Kw(Kw::True | Kw::False | Kw::NoneValue)
         )
+    }
+}
+
+/// Whether a type is `live<T>` or an array of those.
+fn holds_lives(ty: &Type) -> bool {
+    match &ty.kind {
+        TypeKind::Path(path) => path.segments.len() == 1 && path.segments[0] == "Live" && path.generics.len() == 1,
+        TypeKind::Array(inner, _) | TypeKind::ArrayNamed(inner, _) => holds_lives(inner),
+        _ => false,
     }
 }

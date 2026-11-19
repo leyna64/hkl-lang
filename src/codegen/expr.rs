@@ -12,6 +12,10 @@ use super::{float_const, immediate, never, nothing, num, place, Dest, Gen, Insta
 impl<'a> Gen<'a> {
     /// Generates an expression. With `want` false the value is not needed.
     pub(super) fn expr(&mut self, expr: &'a Expr, want: bool) -> Val {
+        // A `live<T>` that is read like a `T`.
+        if self.info.live_reads.contains(&expr.span) {
+            return self.live_read(expr);
+        }
         // A `mode` block gives this variable a mode that was not written out.
         if let Some(mode) = self.block_modes.get(&expr.span).copied() {
             if !matches!(expr.kind, ExprKind::Mode { .. }) {
@@ -51,7 +55,7 @@ impl<'a> Gen<'a> {
         value
     }
 
-    fn expr_inner(&mut self, expr: &'a Expr, want: bool) -> Val {
+    pub(super) fn expr_inner(&mut self, expr: &'a Expr, want: bool) -> Val {
         let span = expr.span;
         match &expr.kind {
             ExprKind::Int(_)
@@ -880,6 +884,10 @@ impl<'a> Gen<'a> {
                             list.push(format!("{ll} %a{i}"));
                             passed.push(format!("{ll} %a{i}"));
                         }
+                        // Called through a function value, nobody looks at its live values.
+                        for _ in 0..decl.routine.as_ref().map_or(0, |routine| routine.lives.len()) {
+                            passed.push(format!("{p} null"));
+                        }
                         let body = if ret_ll == "void" {
                             format!("  call void @{c}({})\n  ret void\n", passed.join(", "))
                         } else {
@@ -1067,7 +1075,14 @@ impl<'a> Gen<'a> {
             self.captured = Some(super::task::Captured { callee: callee.to_string(), params: params.to_vec(), ret, ops });
             return nothing();
         }
-        let typed = self.typed(params, ops, span);
+        let mut typed = self.typed(params, ops, span);
+        // In an ordinary call nobody looks at the live values of a routine.
+        if !indirect {
+            let p = self.p();
+            for _ in 0..self.live_count(callee) {
+                typed.push((p.to_string(), "null".to_string()));
+            }
+        }
         let ret_ll = self.ll(&ret, span);
         let result = if indirect { self.call_pointer(&ret_ll, callee, &typed) } else { self.call(&ret_ll, callee, &typed) };
         self.call_result(result, ret, want, span)
@@ -1247,6 +1262,10 @@ impl<'a> Gen<'a> {
                                 immediate(self.def(format!("extractvalue {{ i64, i1 }} {both}, 1")), ret)
                             }
                         };
+                    }
+                    // A value with nothing in it.
+                    ("hkl_empty", 0) if map.contains_key("T") => {
+                        return immediate("zeroinitializer", map["T"].clone());
                     }
                     ("on_windows", 0) => return immediate(cfg!(windows).to_string(), Ty::Prim(PrimTy::Bool)),
                     ("on_macos", 0) => return immediate(cfg!(target_os = "macos").to_string(), Ty::Prim(PrimTy::Bool)),
@@ -1519,6 +1538,7 @@ impl<'a> Gen<'a> {
             let result = self.operator(op, target_val.clone(), value, span);
             let new_value = self.coerce(result, &target_val.ty, span);
             self.replace(target, &target_val, &new_value, span);
+            self.publish(&target_val.op, span);
             return;
         }
         if let Some(op) = op {
@@ -1528,12 +1548,14 @@ impl<'a> Gen<'a> {
             let left = self.load(&ll, &target_val.op);
             let result = self.arithmetic(op, &target_val.ty, left, right, span);
             self.store(&ll, &result, &target_val.op);
+            self.publish(&target_val.op, span);
             return;
         }
 
         let value_val = self.expr(value, true);
         let new_value = self.coerce(value_val, &target_val.ty, value.span);
         self.replace(target, &target_val, &new_value, span);
+        self.publish(&target_val.op, span);
     }
 
     /// Puts a new value into a place. The old value is released first.

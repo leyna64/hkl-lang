@@ -207,6 +207,7 @@ type FnState {
     List<String> call_consumes;
     String fn_group_slot;
     String fn_group_made;
+    Map<String, LivePublisher> publishers;
     String dbg_scope;
     String dbg_loc;
     int dbg_line;
@@ -347,6 +348,9 @@ type Gen {
     String fn_group_made;
     // How many tasks were written so far.
     int tasks;
+    // The live values of the routine being generated: for the slot of each, the slot
+    // that holds where the caller keeps it, and its type.
+    Map<String, LivePublisher> publishers;
 
     // For a debugger.
     // The metadata nodes, in order: node `i` is `!i`.
@@ -1207,6 +1211,7 @@ FnState enter_fn(borrow Gen g, move Ty ret) {
         replace(borrow g.call_consumes, new List<String>()),
         replace(borrow g.fn_group_slot, new String("")),
         replace(borrow g.fn_group_made, new String("")),
+        replace(borrow g.publishers, new Map<String, LivePublisher>()),
         replace(borrow g.dbg_scope, new String("")),
         replace(borrow g.dbg_loc, new String("")),
         copy g.dbg_line);
@@ -1247,6 +1252,7 @@ String leave_fn(borrow Gen g, move FnState given, ref str head, ref str ret_ll) 
     g.call_consumes = replace(borrow saved.call_consumes, new List<String>());
     g.fn_group_slot = replace(borrow saved.fn_group_slot, new String(""));
     g.fn_group_made = replace(borrow saved.fn_group_made, new String(""));
+    g.publishers = replace(borrow saved.publishers, new Map<String, LivePublisher>());
     g.dbg_scope =replace(borrow saved.dbg_scope, new String(""));
     g.dbg_loc = replace(borrow saved.dbg_loc, new String(""));
     g.dbg_line = copy saved.dbg_line;
@@ -3407,6 +3413,31 @@ void glue_function(borrow Gen g, ref Module module, ref Instance instance) {
                 String param_ll = ll(borrow g, ref module, ref ty, copy param.span);
                 (borrow list).push(parameter(borrow g, ref module, ref name, move ty, ref param_ll, ref variant, copy param.span));
             }
+            // The live values of a routine: after the parameters comes, for each, where
+            // the caller keeps it, or nothing. Inside, each is a variable.
+            switch by f.as_routine {
+                some spec => {
+                    String pointer = p(ref g);
+                    for (int i in 0..(ref spec.lives).len()) {
+                        ref LiveDecl alive = ref spec.lives[i];
+                        Ty ty = lower(ref alive.ty, ref instance.self_ty, ref instance.map);
+                        String live_ll = ll(borrow g, ref module, ref ty, copy alive.span);
+                        String id = fresh(borrow g, "arg");
+                        String arg_name = format "%{id}";
+                        String shown = alloca(borrow g, ref pointer);
+                        store(borrow g, ref pointer, ref arg_name, ref shown);
+                        (borrow list).push(format "{pointer} {arg_name}");
+                        Val value = gen_expr(borrow g, ref module, ref alive.init, true);
+                        String op = coerce(borrow g, ref module, move value, ref ty, copy alive.init.span);
+                        String slot = alloca(borrow g, ref live_ll);
+                        store(borrow g, ref live_ll, ref op, ref slot);
+                        dbg_variable(borrow g, ref module, ref alive.name, ref slot, ref ty, copy alive.span);
+                        (borrow g.scopes[0]).push(new GenLocal(new String(ref alive.name), new String(ref slot), deep ty, new String(""), false, new String("")));
+                        (borrow g.publishers).insert(move slot, new LivePublisher(move shown, move ty));
+                    }
+                }
+                none => {}
+            }
             Dest none_dest = no_dest();
             stmts(borrow g, ref module, ref body.stmts, ref none_dest);
             drops_down_to(borrow g, ref module, 0);
@@ -4686,6 +4717,10 @@ bool expr1_is_array(ref Ty ty) {
 
 // Generates an expression. With `want` false the value is not needed.
 Val gen_expr(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
+    // A `live<T>` that is read like a `T`.
+    if (ref g.info.live_reads).contains(ref expr.span) {
+        return live_read(borrow g, ref module, ref expr);
+    }
     // A `mode` block gives this variable a mode that was not written out.
     if (ref g.block_modes).contains(ref expr.span) {
         Mode passing = expr1_block_mode(ref g, copy expr.span);
@@ -4923,7 +4958,7 @@ Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool w
             return nothing();
         }
         ExprKind::Break => { return expr1_leave_loop(borrow g, ref module, true); }
-        ExprKind::Invoke (call_expr, tasks) => { return task_invoke(borrow g, ref module, ref expr, false, "", Ty::Unknown, copy want); }
+        ExprKind::Invoke (call_expr, tasks, lives) => { return task_invoke(borrow g, ref module, ref expr, false, "", Ty::Unknown, copy want); }
         ExprKind::Wait inner => { return task_wait(borrow g, ref module, ref inner, ref expr, copy want); }
         ExprKind::Continue => { return expr1_leave_loop(borrow g, ref module, false); }
         ExprKind::Range (lo, hi) => {
@@ -5978,6 +6013,14 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                             (borrow list).push(format "{one} %a{i}");
                             (borrow passed).push(format "{one} %a{i}");
                         }
+                        // Called through a function value, nobody looks at its live values.
+                        int live_values = switch by decl.as_routine {
+                            some spec => (ref spec.lives).len(),
+                            none => 0,
+                        };
+                        for (int i in 0..live_values) {
+                            (borrow passed).push(format "{pointer} null");
+                        }
                         String passed_text = join_texts(ref passed, ", ");
                         mut String body = new String("");
                         if (ref ret_ll).equals("void") {
@@ -6235,7 +6278,15 @@ Val emit_call(borrow Gen g, ref Module module, ref str callee, copy bool indirec
         g.captured = new Captured(new String(ref callee), deep params, move ret, move ops);
         return nothing();
     }
-    List<Arg> args = typed(borrow g, ref module, ref params, ref ops, copy span);
+    mut List<Arg> args = typed(borrow g, ref module, ref params, ref ops, copy span);
+    // In an ordinary call nobody looks at the live values of a routine.
+    if !indirect {
+        String pointer = p(ref g);
+        int live_values = live_count(ref g, ref module, ref callee);
+        for (int i in 0..live_values) {
+            (borrow args).push(arg(ref pointer, "null"));
+        }
+    }
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     mut String result = new String("");
     if indirect {
@@ -6467,6 +6518,11 @@ Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> segments, r
                 String both = def(borrow g, ref format "cmpxchg {pointer} {at}, i64 {expected}, i64 {replacement} seq_cst seq_cst");
                 String swapped = def(borrow g, ref format "extractvalue {{ i64, i1 }} {both}, 1");
                 return immediate(ref swapped, deep sig.ret);
+            }
+            // A value with nothing in it.
+            if (ref first).equals("hkl_empty") && count == 0 && map_index(ref map, "T") >= 0 {
+                int k = map_index(ref map, "T");
+                return immediate("zeroinitializer", deep map.types[k]);
             }
             if (ref first).equals("on_windows") && count == 0 {
                 str answer = if on_windows() { "true"; } else { "false"; };
@@ -6905,6 +6961,7 @@ void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref
                 Val result = expr2_operator(borrow g, ref module, copy found, deep target_val, move right_val, copy span);
                 String new_value = coerce(borrow g, ref module, move result, ref target_val.ty, copy span);
                 expr2_replace(borrow g, ref module, ref target, ref target_val, ref new_value, copy span);
+                publish(borrow g, ref module, ref target_val.op, copy span);
                 return;
             }
             Val right_val = value_of(borrow g, ref module, ref value);
@@ -6913,6 +6970,7 @@ void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref
             String left = load(borrow g, ref ll_type, ref target_val.op);
             String result = arithmetic(borrow g, ref module, copy found, ref target_val.ty, ref left, ref right, copy span);
             store(borrow g, ref ll_type, ref result, ref target_val.op);
+            publish(borrow g, ref module, ref target_val.op, copy span);
             return;
         }
         none => {}
@@ -6921,6 +6979,7 @@ void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref
     Val value_val = gen_expr(borrow g, ref module, ref value, true);
     String new_value = coerce(borrow g, ref module, move value_val, ref target_val.ty, copy value.span);
     expr2_replace(borrow g, ref module, ref target, ref target_val, ref new_value, copy span);
+    publish(borrow g, ref module, ref target_val.op, copy span);
 }
 
 // Puts a new value into a place. The old value is released first.
@@ -7292,7 +7351,7 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
         new String(""), new String(""), false, 0, 0,
         new List<List<GenLocal>>(), new List<GenLoop>(), void_ty(), Ty::Unknown, no_types(),
         new Map<String, String>(), false, new List<String>(), new List<String>(),
-        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0,
+        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0, new Map<String, LivePublisher>(),
         new List<String>(), new Map<int, String>(), new Map<String, String>(), new String(""), new String(""), 0);
     collect(borrow g, ref module);
     gen_module(borrow g, ref module);
@@ -7410,19 +7469,19 @@ bool task_own_task_in(ref Expr expr) {
         // `wait invoke ...` waits right there: nothing is left for the function.
         ExprKind::Wait inner => {
             switch by inner.kind {
-                ExprKind::Invoke (call_expr, tasks) => {
-                    return task_own_task_in(ref call_expr) || task_group_own(ref tasks);
+                ExprKind::Invoke (call_expr, tasks, lives) => {
+                    return task_any_own(ref lives) || task_own_task_in(ref call_expr) || task_group_own(ref tasks);
                 }
                 default => {}
             }
             return task_own_task_in(ref inner);
         }
-        ExprKind::Invoke (call_expr, tasks) => {
+        ExprKind::Invoke (call_expr, tasks, lives) => {
             bool no_group = switch by tasks {
                 some found => false,
                 none => true,
             };
-            return no_group || task_own_task_in(ref call_expr) || task_group_own(ref tasks);
+            return no_group || task_any_own(ref lives) || task_own_task_in(ref call_expr) || task_group_own(ref tasks);
         }
         ExprKind::Int v => { return false; }
         ExprKind::Float v => { return false; }
@@ -7640,18 +7699,34 @@ void release_for_task(borrow Gen g, ref Module module, ref Expr target, ref Val 
     store(borrow g, ref target_ll, "zeroinitializer", ref target_val.op);
 }
 
-// The size of the stack the routine behind `callee` asks for, in kilobytes, or 0.
-int task_stack_size(ref Gen g, ref Module module, ref str callee) {
+// The name of a function in the output without the `@` in front.
+String task_callee_key(ref str callee) {
     mut int from = 0;
     while from < (ref callee).len() && (ref callee).byte(copy from) == '@' {
         from += 1;
     }
-    String key = new String(ref callee[from..(ref callee).len()]);
-    if !(ref g.instances).contains(ref key) {
+    return new String(ref callee[from..(ref callee).len()]);
+}
+
+// Whether there is a declaration behind the function with this name in the output.
+bool task_has_instance(ref Gen g, ref str callee) {
+    String key = task_callee_key(ref callee);
+    return (ref g.instances).contains(ref key);
+}
+
+// The declaration behind the function with this name in the output; there must be one.
+ref FnDecl task_instance_decl(ref Gen g, ref Module module, ref str callee) {
+    String key = task_callee_key(ref callee);
+    FnRef at = copy (ref g.instances).at(ref key);
+    return gen_fn_at(ref module, copy at.item, copy at.index);
+}
+
+// The size of the stack the routine behind `callee` asks for, in kilobytes, or 0.
+int task_stack_size(ref Gen g, ref Module module, ref str callee) {
+    if !task_has_instance(ref g, ref callee) {
         return 0;
     }
-    FnRef at = copy (ref g.instances).at(ref key);
-    ref FnDecl decl = gen_fn_at(ref module, copy at.item, copy at.index);
+    ref FnDecl decl = task_instance_decl(ref g, ref module, ref callee);
     switch by decl.as_routine {
         some found_routine => {
             switch by found_routine.stack_size {
@@ -7673,7 +7748,7 @@ int task_stack_size(ref Gen g, ref Module module, ref str callee) {
 // to and `dest_ty` its type, where the `invoke` is assigned to one.
 Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
     switch by expr.kind {
-        ExprKind::Invoke (call_expr, tasks) => {
+        ExprKind::Invoke (call_expr, tasks, lives) => {
             Span span = copy expr.span;
             InvokeKind kind = task_kind(ref g, copy span);
             String pointer = p(ref g);
@@ -7687,7 +7762,7 @@ Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_de
             Captured? taken = replace(borrow g.captured, none);
             switch by taken {
                 some captured => {
-                    return task_start(borrow g, ref module, ref captured, ref tasks, copy span, copy kind, ref pointer, copy has_dest, ref dest_at, ref dest_ty, copy want);
+                    return task_start(borrow g, ref module, ref captured, ref tasks, ref lives, copy span, copy kind, ref pointer, copy has_dest, ref dest_at, ref dest_ty, copy want);
                 }
                 none => {}
             }
@@ -7700,10 +7775,64 @@ Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_de
 }
 
 // The rest of `task_invoke`, once the call is captured.
-Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<Expr>? tasks, copy Span span, copy InvokeKind kind, ref str pointer, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
+Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<Expr>? tasks, ref List<Expr> lives, copy Span span, copy InvokeKind kind, ref str pointer, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
     Ty ret = deep captured.ret;
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     int stack_kb = task_stack_size(ref g, ref module, ref captured.callee);
+
+    // The live values: where the caller keeps each one, or nothing. One that is
+    // named has its starting value from here on. A type that is `Ty::Unknown` stands
+    // for nothing.
+    mut List<String> shown = new List<String>();
+    mut List<Ty> shown_tys = new List<Ty>();
+    if task_has_instance(ref g, ref captured.callee) {
+        ref FnDecl callee_decl = task_instance_decl(ref g, ref module, ref captured.callee);
+        switch by callee_decl.as_routine {
+            some spec => {
+                for (int i in 0..(ref spec.lives).len()) {
+                    ref LiveDecl declared = ref spec.lives[i];
+                    if i >= (ref lives).len() {
+                        (borrow shown).push(new String("null"));
+                        (borrow shown_tys).push(Ty::Unknown);
+                        continue;
+                    }
+                    ref Expr named = ref lives[i];
+                    Val kept = gen_expr(borrow g, ref module, ref named, true);
+                    Ty live_ty = stripped(ref kept.ty);
+                    bool is_named_live = switch by live_ty {
+                        Ty::Named (name, inside) => true,
+                        default => false,
+                    };
+                    if !is_named_live {
+                        unsupported(borrow g, "this place for a live value", copy named.span);
+                        (borrow shown).push(new String("null"));
+                        (borrow shown_tys).push(Ty::Unknown);
+                        continue;
+                    }
+                    Ty value_ty = switch by live_ty {
+                        Ty::Named (name, inside) => if (ref inside).len() > 0 { deep inside[0]; } else { Ty::Unknown; },
+                        default => Ty::Unknown,
+                    };
+                    Ty live_ref = ty_ref(ref live_ty);
+                    String live_at = coerce(borrow g, ref module, move kept, ref live_ref, copy named.span);
+                    Val start_val = gen_expr(borrow g, ref module, ref declared.init, true);
+                    String start_op = coerce(borrow g, ref module, move start_val, ref value_ty, copy declared.init.span);
+                    TyMap nothing_bound = no_types();
+                    switch by find_method(borrow g, ref module, ref live_ty, "attach", ref nothing_bound, copy named.span) {
+                        some attach => {
+                            String attach_c = new String(ref attach.c);
+                            String value_ll = ll(borrow g, ref module, ref value_ty, copy named.span);
+                            call(borrow g, "void", ref format "@{attach_c}", ref two_args(ref pointer, ref live_at, ref value_ll, ref start_op));
+                        }
+                        none => {}
+                    }
+                    (borrow shown).push(move live_at);
+                    (borrow shown_tys).push(move live_ty);
+                }
+            }
+            none => {}
+        }
+    }
 
     // Where the result goes.
     mut String target = new String("null");
@@ -7749,6 +7878,10 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
         (borrow copied).push(copy is_copied);
     }
     (borrow parts).push(new String(ref pointer));
+    int last = (ref parts).len() - 1;
+    for (int i in 0..(ref shown).len()) {
+        (borrow parts).push(new String(ref pointer));
+    }
     String parts_text = join_texts(ref parts, ", ");
     String record_ll = format "{{ {parts_text} }}";
     String size = size_text(ref g, ref record_ll);
@@ -7762,9 +7895,12 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
             store(borrow g, ref parts[i], ref captured.ops[i], ref at);
         }
     }
-    int last = (ref parts).len() - 1;
     String last_at = field(borrow g, ref record_ll, ref record, copy last, ref pointer);
     store(borrow g, ref pointer, ref target, ref last_at);
+    for (int i in 0..(ref shown).len()) {
+        String at = field(borrow g, ref record_ll, ref record, last + 1 + i, ref pointer);
+        store(borrow g, ref pointer, ref shown[i], ref at);
+    }
 
     // The task.
     g.tasks += 1;
@@ -7784,7 +7920,28 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     }
     String goal_at = field(borrow g, ref record_ll, "%record", copy last, ref pointer);
     String goal = load(borrow g, ref pointer, ref goal_at);
+    mut List<String> kept_at = new List<String>();
+    for (int i in 0..(ref shown).len()) {
+        String at = field(borrow g, ref record_ll, "%record", last + 1 + i, ref pointer);
+        String live_at = load(borrow g, ref pointer, ref at);
+        (borrow args).push(arg(ref pointer, ref live_at));
+        (borrow kept_at).push(move live_at);
+    }
     String result = call(borrow g, ref ret_ll, ref captured.callee, ref args);
+    // Whoever waits for the next change of a live value finds out that there is none.
+    for (int i in 0..(ref kept_at).len()) {
+        if is_unknown(ref shown_tys[i]) {
+            continue;
+        }
+        TyMap nothing_bound = no_types();
+        switch by find_method(borrow g, ref module, ref shown_tys[i], "finish", ref nothing_bound, copy span) {
+            some finish => {
+                String finish_c = new String(ref finish.c);
+                call(borrow g, "void", ref format "@{finish_c}", ref one_arg(ref pointer, ref kept_at[i]));
+            }
+            none => {}
+        }
+    }
     if !no_value(ref ret) {
         if kind == InvokeKind::Place || kind == InvokeKind::Sync {
             String op = coerce(borrow g, ref module, immediate(ref result, deep ret), ref target_ty, copy span);
@@ -7861,13 +8018,92 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     return place(ref slot, move ty);
 }
 
+// ----- live values -----
+
+// For the slot of a live value of the routine being generated: the slot that holds
+// where the caller keeps it, and its type.
+type LivePublisher {
+    String shown;
+    Ty ty;
+}
+
+// How many live values the function with this name in the output has.
+int live_count(ref Gen g, ref Module module, ref str callee) {
+    if !task_has_instance(ref g, ref callee) {
+        return 0;
+    }
+    ref FnDecl decl = task_instance_decl(ref g, ref module, ref callee);
+    switch by decl.as_routine {
+        some spec => { return (ref spec.lives).len(); }
+        none => {}
+    }
+    return 0;
+}
+
+// The live value whose slot is `slot`; there must be one.
+LivePublisher task_publisher(ref Gen g, ref String slot) {
+    ref LivePublisher found = (ref g.publishers).at(ref slot);
+    return new LivePublisher(new String(ref found.shown), deep found.ty);
+}
+
+// After a variable was assigned to: if it is a live value of the routine and the
+// caller keeps it somewhere, the new value goes there.
+void publish(borrow Gen g, ref Module module, ref str slot, copy Span span) {
+    String key = new String(ref slot);
+    if !(ref g.publishers).contains(ref key) {
+        return;
+    }
+    LivePublisher found = task_publisher(ref g, ref key);
+    mut List<Ty> live_args = new List<Ty>();
+    (borrow live_args).push(deep found.ty);
+    Ty live_ty = Ty::Named(new String("Live"), move live_args);
+    TyMap nothing_bound = no_types();
+    switch by find_method(borrow g, ref module, ref live_ty, "publish", ref nothing_bound, copy span) {
+        some publisher => {
+            String publish_c = new String(ref publisher.c);
+            String pointer = p(ref g);
+            String value_ll = ll(borrow g, ref module, ref found.ty, copy span);
+            String keeper = load(borrow g, ref pointer, ref found.shown);
+            String named = def(borrow g, ref format "icmp ne {pointer} {keeper}, null");
+            String end = when_begin(borrow g, ref named);
+            String value = load(borrow g, ref value_ll, ref slot);
+            call(borrow g, "void", ref format "@{publish_c}", ref two_args(ref pointer, ref keeper, ref value_ll, ref value));
+            start(borrow g, ref end);
+        }
+        none => {}
+    }
+}
+
+// A place of type `live<T>` that is read like a `T`: a copy of the value as it is now.
+Val live_read(borrow Gen g, ref Module module, ref Expr expr) {
+    Span span = copy expr.span;
+    Val kept = expr1_expr_inner(borrow g, ref module, ref expr, true);
+    Ty live_ty = stripped(ref kept.ty);
+    TyMap nothing_bound = no_types();
+    switch by find_method(borrow g, ref module, ref live_ty, "get", ref nothing_bound, copy span) {
+        some getter => {
+            GenSig sig = signature_of(ref module, ref getter);
+            Ty live_ref = ty_ref(ref live_ty);
+            String live_at = coerce(borrow g, ref module, move kept, ref live_ref, copy span);
+            String pointer = p(ref g);
+            String ret_ll = ll(borrow g, ref module, ref sig.ret, copy span);
+            String getter_c = new String(ref getter.c);
+            String value = call(borrow g, ref ret_ll, ref format "@{getter_c}", ref one_arg(ref pointer, ref live_at));
+            return immediate(ref value, deep sig.ret);
+        }
+        none => {}
+    }
+    unsupported(borrow g, ref format "reading a `{live_ty}`", copy span);
+    return nothing();
+}
+
 // ----- wait -----
 
 // `wait tasks`, `wait handle`, `wait invoke work(1)`.
 Val task_wait(borrow Gen g, ref Module module, ref Expr inner, ref Expr expr, copy bool want) {
     Span span = copy expr.span;
     bool is_invoke = switch by inner.kind {
-        ExprKind::Invoke (call_expr, tasks) => true,
+        ExprKind::Invoke (call_expr, tasks, lives) => true,
         default => false,
     };
     if is_invoke {

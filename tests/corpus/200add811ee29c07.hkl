@@ -1,0 +1,2 @@
+routine<String name = new String("x")> void f() { } int main() { return 0; }
+import std::io; import std::list; import std::string;

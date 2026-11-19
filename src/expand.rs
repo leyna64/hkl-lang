@@ -374,6 +374,16 @@ impl Expander {
 
     fn function(&mut self, f: &mut FnDecl) {
         self.locals.clear();
+        // The live values of a routine are variables of it.
+        if let Some(routine) = &mut f.routine {
+            for live in &mut routine.lives {
+                self.ty(&mut live.ty);
+                self.expr(&mut live.init);
+            }
+            for live in &routine.lives {
+                self.locals.insert(live.name.clone());
+            }
+        }
         // The size of the stack of a routine is a number from here on.
         if let Some(stack) = f.routine.as_mut().and_then(|routine| routine.stack.as_mut()) {
             self.expr(stack);
@@ -589,7 +599,8 @@ impl Expander {
                 self.expr(b);
             }
             ExprKind::Wait(inner) => self.expr(inner),
-            ExprKind::Invoke { call, group } => {
+            ExprKind::Invoke { call, group, lives } => {
+                self.exprs(lives);
                 self.expr(call);
                 if let Some(group) = group {
                     self.expr(group);
@@ -1057,7 +1068,10 @@ fn in_expr(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
         | ExprKind::Unary { expr: inner, .. }
         | ExprKind::Wait(inner)
         | ExprKind::Return(Some(inner)) => in_expr(inner, f),
-        ExprKind::Invoke { call, group } => {
+        ExprKind::Invoke { call, group, lives } => {
+            for live in lives {
+                in_expr(live, f);
+            }
             in_expr(call, f);
             if let Some(group) = group {
                 in_expr(group, f);

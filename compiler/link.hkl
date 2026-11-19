@@ -420,6 +420,10 @@ void link_function(borrow Linker l, borrow FnDecl decl) {
     link_generics(borrow l, borrow decl.generics);
     switch by borrow decl.as_routine {
         some spec => {
+            for (int i in 0..(ref spec.lives).len()) {
+                link_type(borrow l, borrow spec.lives[i].ty);
+                link_expr(borrow l, borrow spec.lives[i].init);
+            }
             switch by borrow spec.stack_size {
                 some size => { link_expr(borrow l, borrow size); }
                 none => {}
@@ -639,7 +643,8 @@ void link_expr(borrow Linker l, borrow Expr expr) {
                 none => {}
             }
         }
-        ExprKind::Invoke (call, tasks) => {
+        ExprKind::Invoke (call, tasks, lives) => {
+            link_exprs(borrow l, borrow lives);
             link_expr(borrow l, borrow call);
             switch by borrow tasks {
                 some found => { link_expr(borrow l, borrow found); }

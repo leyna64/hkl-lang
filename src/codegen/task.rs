@@ -42,10 +42,10 @@ fn own_task_in(expr: &Expr) -> bool {
     match &expr.kind {
         // `wait invoke ...` waits right there: nothing is left for the function.
         ExprKind::Wait(inner) => match &inner.kind {
-            ExprKind::Invoke { call, group } => own_task_in(call) || group.as_ref().is_some_and(|g| own_task_in(g)),
+            ExprKind::Invoke { call, group, lives } => any(lives) || own_task_in(call) || group.as_ref().is_some_and(|g| own_task_in(g)),
             _ => own_task_in(inner),
         },
-        ExprKind::Invoke { call, group } => group.is_none() || own_task_in(call) || group.as_ref().is_some_and(|g| own_task_in(g)),
+        ExprKind::Invoke { call, group, lives } => group.is_none() || any(lives) || own_task_in(call) || group.as_ref().is_some_and(|g| own_task_in(g)),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)
@@ -194,7 +194,7 @@ impl<'a> Gen<'a> {
     /// `invoke work(1) in tasks`. `dest` is the place the result goes to, with its
     /// type, where the `invoke` is assigned to one.
     pub(super) fn invoke(&mut self, expr: &'a Expr, dest: Option<(String, Ty)>, want: bool) -> Val {
-        let ExprKind::Invoke { call, group } = &expr.kind else { return nothing() };
+        let ExprKind::Invoke { call, group, lives } = &expr.kind else { return nothing() };
         let span = expr.span;
         let kind = self.info.invokes.get(&span).copied().unwrap_or(InvokeKind::Discard);
         let p = self.p();
@@ -210,13 +210,34 @@ impl<'a> Gen<'a> {
         };
         let ret = captured.ret.clone();
         let ret_ll = self.ll(&ret, span);
-        let stack = self
-            .instances
-            .get(captured.callee.trim_start_matches('@'))
-            .and_then(|decl| decl.routine.as_ref())
-            .and_then(|routine| routine.stack.as_deref())
-            .and_then(crate::expand::stack_size)
-            .unwrap_or(0);
+        let routine = self.instances.get(captured.callee.trim_start_matches('@')).copied().and_then(|decl| decl.routine.as_ref());
+        let stack = routine.and_then(|routine| routine.stack.as_deref()).and_then(crate::expand::stack_size).unwrap_or(0);
+
+        // The live values: where the caller keeps each one, or nothing. One that is
+        // named has its starting value from here on.
+        let mut shown: Vec<(String, Option<Ty>)> = Vec::new();
+        for (i, declared) in routine.map_or(&[][..], |routine| &routine.lives[..]).iter().enumerate() {
+            let Some(named) = lives.get(i) else {
+                shown.push(("null".to_string(), None));
+                continue;
+            };
+            let kept = self.expr(named, true);
+            let live_ty = strip(&kept.ty).clone();
+            let Ty::Named(_, inside) = &live_ty else {
+                self.unsupported("this place for a live value", named.span);
+                shown.push(("null".to_string(), None));
+                continue;
+            };
+            let value_ty = inside.first().cloned().unwrap_or(Ty::Unknown);
+            let pointer = self.coerce(kept, &Ty::Ref(Box::new(live_ty.clone())), named.span);
+            let start = self.expr(&declared.init, true);
+            let start = self.coerce(start, &value_ty, declared.init.span);
+            if let Some(attach) = self.find_method(&live_ty, "attach", &HashMap::new(), named.span) {
+                let value_ll = self.ll(&value_ty, named.span);
+                self.call("void", &format!("@{}", attach.c), &[(p.to_string(), pointer.clone()), (value_ll, start)]);
+            }
+            shown.push((pointer, Some(live_ty)));
+        }
 
         // Where the result goes.
         let (target, target_ty) = match (kind, dest) {
@@ -246,6 +267,10 @@ impl<'a> Gen<'a> {
             copied.push(inside);
         }
         parts.push(p.to_string());
+        let last = parts.len() - 1;
+        for _ in &shown {
+            parts.push(p.to_string());
+        }
         let record_ll = format!("{{ {} }}", parts.join(", "));
         let size = self.size_of(&record_ll);
         let record = self.call(p, "@hkl_f_hkl_alloc", &[("i64".to_string(), size)]);
@@ -258,9 +283,12 @@ impl<'a> Gen<'a> {
                 self.store(&parts[i], op, &at);
             }
         }
-        let last = parts.len() - 1;
         let at = self.field(&record_ll, &record, last, p);
         self.store(p, &target, &at);
+        for (i, (pointer, _)) in shown.iter().enumerate() {
+            let at = self.field(&record_ll, &record, last + 1 + i, p);
+            self.store(p, pointer, &at);
+        }
 
         // The task.
         self.tasks += 1;
@@ -278,7 +306,21 @@ impl<'a> Gen<'a> {
         }
         let at = self.field(&record_ll, "%record", last, p);
         let goal = self.load(p, &at);
+        let mut kept: Vec<String> = Vec::new();
+        for i in 0..shown.len() {
+            let at = self.field(&record_ll, "%record", last + 1 + i, p);
+            let pointer = self.load(p, &at);
+            args.push((p.to_string(), pointer.clone()));
+            kept.push(pointer);
+        }
         let result = self.call(&ret_ll, &captured.callee, &args);
+        // Whoever waits for the next change of a live value finds out that there is none.
+        for (pointer, (_, live_ty)) in kept.iter().zip(&shown) {
+            let Some(live_ty) = live_ty else { continue };
+            if let Some(finish) = self.find_method(live_ty, "finish", &HashMap::new(), span) {
+                self.call("void", &format!("@{}", finish.c), &[(p.to_string(), pointer.clone())]);
+            }
+        }
         match kind {
             _ if is_void(&ret) => {}
             InvokeKind::Place | InvokeKind::Sync => {
@@ -338,6 +380,47 @@ impl<'a> Gen<'a> {
         let slot = self.temp(&handle, &ty, span);
         self.own(&slot, &ty);
         place(slot, ty)
+    }
+
+    // ----- live values -----
+
+    /// How many live values the function with this name in the output has.
+    pub(super) fn live_count(&self, callee: &str) -> usize {
+        let decl = self.instances.get(callee.trim_start_matches('@'));
+        decl.and_then(|decl| decl.routine.as_ref()).map_or(0, |routine| routine.lives.len())
+    }
+
+    /// After a variable was assigned to: if it is a live value of the routine and the
+    /// caller keeps it somewhere, the new value goes there.
+    pub(super) fn publish(&mut self, slot: &str, span: Span) {
+        let Some((shown, ty)) = self.publishers.get(slot).cloned() else { return };
+        let live_ty = Ty::Named("Live".to_string(), vec![ty.clone()]);
+        let Some(publish) = self.find_method(&live_ty, "publish", &HashMap::new(), span) else { return };
+        let p = self.p();
+        let ll = self.ll(&ty, span);
+        let keeper = self.load(p, &shown);
+        let named = self.def(format!("icmp ne {p} {keeper}, null"));
+        self.when(&named, |g| {
+            let value = g.load(&ll, slot);
+            g.call("void", &format!("@{}", publish.c), &[(p.to_string(), keeper.clone()), (ll.clone(), value)]);
+        });
+    }
+
+    /// A place of type `live<T>` that is read like a `T`: a copy of the value as it is now.
+    pub(super) fn live_read(&mut self, expr: &'a Expr) -> Val {
+        let span = expr.span;
+        let kept = self.expr_inner(expr, true);
+        let live_ty = strip(&kept.ty).clone();
+        let Some(get) = self.find_method(&live_ty, "get", &HashMap::new(), span) else {
+            self.unsupported(&format!("reading a `{live_ty}`"), span);
+            return nothing();
+        };
+        let (_, ret) = self.signature(get.decl, get.self_ty.as_ref(), &get.map);
+        let pointer = self.coerce(kept, &Ty::Ref(Box::new(live_ty)), span);
+        let p = self.p();
+        let ret_ll = self.ll(&ret, span);
+        let value = self.call(&ret_ll, &format!("@{}", get.c), &[(p.to_string(), pointer)]);
+        immediate(value, ret)
     }
 
     // ----- wait -----

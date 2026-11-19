@@ -993,7 +993,8 @@ void expand_expr(borrow Expander x, borrow Expr expr) {
             expand_expr(borrow x, borrow hi);
         }
         ExprKind::Wait value => { expand_expr(borrow x, borrow value); }
-        ExprKind::Invoke (call, tasks) => {
+        ExprKind::Invoke (call, tasks, lives) => {
+            expand_exprs(borrow x, borrow lives);
             expand_expr(borrow x, borrow call);
             switch by borrow tasks {
                 some found => { expand_expr(borrow x, borrow found); }
@@ -1169,6 +1170,19 @@ void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
 
 void expand_function(borrow Expander x, borrow FnDecl decl) {
     x.locals = new List<String>();
+    // The live values of a routine are variables of it.
+    switch by borrow decl.as_routine {
+        some spec => {
+            for (int i in 0..(ref spec.lives).len()) {
+                expand_type(borrow x, borrow spec.lives[i].ty);
+                expand_expr(borrow x, borrow spec.lives[i].init);
+            }
+            for (int i in 0..(ref spec.lives).len()) {
+                (borrow x.locals).push(new String(ref spec.lives[i].name));
+            }
+        }
+        none => {}
+    }
     // The size of the stack of a routine is a number from here on.
     switch by borrow decl.as_routine {
         some spec => {

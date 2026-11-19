@@ -243,6 +243,7 @@ impl<'a> Gen<'a> {
             defer: self.defer.take(),
             call_consumes: std::mem::take(&mut self.call_consumes),
             fn_group: self.fn_group.take(),
+            publishers: std::mem::take(&mut self.publishers),
             dbg_scope: self.dbg_scope.take(),
             dbg_loc: self.dbg_loc.take(),
             dbg_line: std::mem::replace(&mut self.dbg_line, 0),
@@ -276,6 +277,7 @@ impl<'a> Gen<'a> {
         self.defer = saved.defer;
         self.call_consumes = saved.call_consumes;
         self.fn_group = saved.fn_group;
+        self.publishers = saved.publishers;
         self.dbg_scope = saved.dbg_scope;
         self.dbg_loc = saved.dbg_loc;
         self.dbg_line = saved.dbg_line;

@@ -498,6 +498,17 @@ impl<'a> Resolver<'a> {
             }
         }
 
+        // The live values of a routine are variables of it.
+        if let Some(routine) = &f.routine {
+            for live in &routine.lives {
+                self.ty(&live.ty);
+                self.expr(&live.init);
+                if !scope.insert(live.name.as_str()) {
+                    self.err(format!("`{}` is already a parameter or a live value of this routine", live.name), live.span);
+                }
+            }
+        }
+
         if let Some(body) = &f.body {
             let outer_loops = std::mem::replace(&mut self.loops, 0);
             let outer_scopes = std::mem::replace(&mut self.scopes, vec![scope]);
@@ -913,7 +924,10 @@ impl<'a> Resolver<'a> {
                 self.expr(index);
             }
             ExprKind::Wait(inner) => self.expr(inner),
-            ExprKind::Invoke { call, group } => {
+            ExprKind::Invoke { call, group, lives } => {
+                for live in lives {
+                    self.expr(live);
+                }
                 self.expr(call);
                 if let Some(group) = group {
                     self.expr(group);

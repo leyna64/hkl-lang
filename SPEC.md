@@ -715,8 +715,9 @@ Status: being implemented, in both compilers. Done: `routine`, `invoke`, `group`
 `wait` on threads of the operating system, results that go to places and to handles,
 the stack size, the borrow rules for tasks, `mut` module-level variables per task,
 the cell type, the checks for what can be sent and shared (`Send`, `Share`),
-`cancel`, time limits, and `std::sync` (`Atomic`, `Lock`, `Channel`, `Shared`). Not
-done yet: live values, routines as function values, and loops that run at once.
+`cancel`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`, `Shared`), and live
+values with `update()`. Not done yet: routines as function values, and loops that
+run at once.
 
 How the implementation differs from the text below so far:
 
@@ -734,6 +735,13 @@ How the implementation differs from the text below so far:
   `(ref tasks).limit(milliseconds)`. A task finds out that it was asked to stop in
   `pause` (`std::time`) and in `send` and `receive` of a channel, which then fail
   with `Error::Cancelled`.
+- The starting value of a live value is a number, a name, a call or something in
+  parentheses: `>` ends the list. It is worked out where the `invoke` is written and
+  again where the routine starts, so it should not depend on anything but constants.
+- Two tasks cannot show their live value in the same `live<T>`; in a loop, an
+  element of an array whose index is the loop variable is a place of its own, as for
+  results.
+- A `live<T>` that no `invoke` has named yet stops the program when it is read.
 - The warning about a `mut` module-level variable and the check of one that is not
   `mut` look at the routine itself, not yet at what it calls.
 - `(ref place) as ptr<T>` is the address of a place. `Cell<T>` and the `atomic_...`

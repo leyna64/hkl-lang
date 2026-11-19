@@ -53,6 +53,9 @@ public type TypeInfo {
     public Map<Span, Naming> switches;
     // What becomes of the result of each `invoke`, by where the `invoke` is written.
     public Map<Span, InvokeKind> invokes;
+    // The places of type `live<T>` that are read like a `T`: what is used there is a
+    // copy of the value as it is at that moment.
+    public Map<Span, bool> live_reads;
 }
 
 public type Typed {
@@ -67,7 +70,7 @@ extend Span with Hash {
 }
 
 TypeInfo no_info() {
-    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>());
+    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>());
 }
 
 // ----- declarations the checker knows about -----
@@ -108,6 +111,8 @@ type Sig {
     int id;
     // The function is a `routine`.
     bool is_routine;
+    // The types of the live values of a routine.
+    List<Ty> lives;
     // The interfaces each generic parameter must implement.
     Bounds bounds;
 }
@@ -197,6 +202,10 @@ type Checker {
     // Whether the function that was called last is a routine: 1 yes, 0 no, -1 if
     // what was called is not a function that is named there.
     int called_routine;
+    // The expression checked next is wanted as the `live<T>` it is, not read.
+    bool keep_live;
+    // The types of the live values of the function that was called last.
+    List<Ty> called_lives;
     // What the function that was called last takes, with the generic parameters put
     // in: its receiver first, if it has one. And whether it is generic. Nothing if
     // `has_called_params` is false.
@@ -240,7 +249,7 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         move modes, new List<Diag>(), new List<FnAt>(), new List<int>(), new List<Owner>(), new List<int>(),
         new List<String>(), no_bounds(), Ty::Unknown, false, void_ty(), false,
         new List<List<Local>>(), 0, 0, Ty::Unknown, false, 0,
-        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1,
+        new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1, false, new List<Ty>(),
         false, new List<Ty>(), false, false, new Map<String, int>(), new List<List<List<String>>>(), Naming::View,
         new Map<Span, char>(), move file_starts, 0, new List<bool>());
     collect(borrow c, ref module);
@@ -558,7 +567,16 @@ Sig sig_of(ref FnDecl decl, copy int id, copy bool is_extern, copy bool owned, r
         }
     }
     bool is_routine = switch by decl.as_routine { some r => true, none => false, };
-    return new Sig(move tparams, (ref own).len(), copy has_self, copy self_mode, move params, move ret, copy is_extern, copy decl.variadic, copy id, copy is_routine, move bounds);
+    mut List<Ty> lives = new List<Ty>();
+    switch by decl.as_routine {
+        some spec => {
+            for (int i in 0..(ref spec.lives).len()) {
+                (borrow lives).push(lower(ref spec.lives[i].ty, ref tparams, copy owned, ref owner.self_ty));
+            }
+        }
+        none => {}
+    }
+    return new Sig(move tparams, (ref own).len(), copy has_self, copy self_mode, move params, move ret, copy is_extern, copy decl.variadic, copy id, copy is_routine, move lives, move bounds);
 }
 
 // The types of the function known by `id`.
@@ -977,6 +995,26 @@ void check_body(borrow Checker c, ref Module module, ref FnDecl decl, move Sig s
             cut_scopes(borrow c, 0);
             c.scope_base = 0;
             (borrow c.scopes).push(move scope);
+            // The live values of a routine are variables of it that can be assigned to.
+            switch by decl.as_routine {
+                some spec => {
+                    for (int i in 0..(ref spec.lives).len()) {
+                        if i >= (ref sig.lives).len() {
+                            break;
+                        }
+                        ref LiveDecl alive = ref spec.lives[i];
+                        Ty ty = deep sig.lives[i];
+                        type_bounds(borrow c, ref module, ref ty, copy alive.ty.span);
+                        Ty actual = infer(borrow c, ref module, ref alive.init);
+                        coerce(borrow c, ref module, ref ty, ref actual, copy alive.init.span);
+                        if !plainly_copyable(ref c, ref module, ref ty) {
+                            fail(borrow c, ref format "whoever looks at a live value gets a copy of it, so its type must be one that can be copied, and `{ty}` is not", copy alive.ty.span);
+                        }
+                        declare(borrow c, ref alive.name, move ty, true);
+                    }
+                }
+                none => {}
+            }
             Ty end = check_block(borrow c, ref module, ref body);
             Ty wanted = stripped(ref c.ret);
             if !is_never(ref end) && !is_void(ref wanted) && !is_unknown(ref wanted) {
@@ -1121,11 +1159,34 @@ Ty check_block(borrow Checker c, ref Module module, ref Block block) {
 }
 
 // `invoke work(1) in tasks`: starts the call of a routine as a task.
-Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Expr>? tasks, copy Span span) {
+Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Expr>? tasks, ref List<Expr> lives, copy Span span) {
     InvokeKind kind = take_invoke_as(borrow c, copy span);
     c.called_routine = -1;
     c.has_called_params = false;
+    c.called_lives = new List<Ty>();
     Ty ret = infer(borrow c, ref module, ref call);
+    // `invoke<progress> work()`: where the live values of the task are kept.
+    List<Ty> shown = replace(borrow c.called_lives, new List<Ty>());
+    if (ref lives).len() != 0 && (ref lives).len() != (ref shown).len() {
+        int count = (ref shown).len();
+        int named = (ref lives).len();
+        str plural = if count == 1 { ""; } else { "s"; };
+        fail(borrow c, ref format "this routine has {count} live value{plural}, but {named} were named", copy call.span);
+    }
+    for (int i in 0..(ref lives).len()) {
+        c.keep_live = true;
+        Ty found = infer(borrow c, ref module, ref lives[i]);
+        if i >= (ref shown).len() {
+            continue;
+        }
+        ref Ty wanted = ref shown[i];
+        Ty bare = stripped(ref found);
+        Ty inside = live_shown(ref bare);
+        bool fits = !is_unknown(ref inside) && assignable(ref inside, ref wanted) && assignable(ref wanted, ref inside);
+        if !fits && !is_unknown(ref bare) {
+            fail(borrow c, ref format "this live value is a `{wanted}`, so it is kept in a `live<{wanted}>`, not in a `{bare}`", copy lives[i].span);
+        }
+    }
     // A generic routine is checked here, where the types it is used with are known.
     bool had_params = copy c.has_called_params;
     c.has_called_params = false;
@@ -1367,7 +1428,7 @@ bool is_task(ref Ty ty) {
 // Whether an expression is an `invoke`.
 bool is_invoke_expr(ref Expr e) {
     switch by e.kind {
-        ExprKind::Invoke (call, tasks) => { return true; }
+        ExprKind::Invoke (call, tasks, lives) => { return true; }
         default => { return false; }
     }
     return false;
@@ -1773,7 +1834,9 @@ bool is_passed(ref Expr expr) {
 }
 
 Ty infer(borrow Checker c, ref Module module, ref Expr expr) {
-    Ty ty = infer_inner(borrow c, ref module, ref expr);
+    bool keep_live = copy c.keep_live;
+    c.keep_live = false;
+    mut Ty ty = infer_inner(borrow c, ref module, ref expr);
     note_type(borrow c, copy expr.span, deep ty);
     // Remember which variables and parts of them can simply be copied. Used as the
     // value of a block or a `return`, such a one stays; any other is moved.
@@ -1785,6 +1848,20 @@ Ty infer(borrow Checker c, ref Module module, ref Expr expr) {
         ExprKind::Index (receiver, index) => true,
         default => false,
     };
+    // A `live<T>` is read like a `T`: what is used is a copy of its value.
+    // Not `self`: inside its own methods a `live<T>` is the thing itself.
+    bool is_self = switch by expr.kind {
+        ExprKind::SelfValue => true,
+        default => false,
+    };
+    if is_place && !keep_live && !is_self {
+        Ty shown = live_shown(strip(ref ty));
+        if !is_unknown(ref shown) {
+            (borrow c.info.live_reads).insert(copy expr.span, true);
+            note_copy(borrow c, copy expr.span);
+            ty = move shown;
+        }
+    }
     if is_place && plainly_copyable(ref c, ref module, strip(ref ty)) {
         note_copy(borrow c, copy expr.span);
     }
@@ -1794,6 +1871,19 @@ Ty infer(borrow Checker c, ref Module module, ref Expr expr) {
         return apply_mode(borrow c, ref module, copy given, ref expr, move ty, copy expr.span);
     }
     return ty;
+}
+
+// For `live<T>`: `T`; for any other type nothing (`Ty::Unknown`).
+Ty live_shown(ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref name).equals("Live") && (ref args).len() == 1 {
+                return deep args[0];
+            }
+        }
+        default => {}
+    }
+    return Ty::Unknown;
 }
 
 void infer_each(borrow Checker c, ref Module module, ref List<Expr> exprs) {
@@ -1877,6 +1967,8 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             return to;
         }
         ExprKind::Passed (passing, inner) => {
+            // `ref progress` is the `live<T>` itself.
+            c.keep_live = passing == Mode::Ref || passing == Mode::Borrow;
             Ty ty = infer(borrow c, ref module, ref inner);
             return apply_mode(borrow c, ref module, copy passing, ref inner, move ty, copy span);
         }
@@ -2031,7 +2123,7 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             return Ty::Never;
         }
         ExprKind::Break => { return Ty::Never; }
-        ExprKind::Invoke (call, tasks) => { return check_invoke(borrow c, ref module, ref call, ref tasks, copy span); }
+        ExprKind::Invoke (call, tasks, lives) => { return check_invoke(borrow c, ref module, ref call, ref tasks, ref lives, copy span); }
         ExprKind::Wait inner => {
             // `wait invoke work()` starts the task and waits for it right away.
             if is_invoke_expr(ref inner) {
@@ -2422,6 +2514,11 @@ Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref 
     // For an `invoke`: what was called. Set last, after the arguments, which may
     // be calls themselves.
     c.called_routine = if sig.is_routine && !sig.is_extern { 1; } else { 0; };
+    mut List<Ty> called_lives = new List<Ty>();
+    for (int i in 0..(ref sig.lives).len()) {
+        (borrow called_lives).push(subst(ref sig.lives[i], ref map));
+    }
+    c.called_lives = move called_lives;
     mut List<Ty> params = new List<Ty>();
     for (int i in 0..(ref sig.params).len()) {
         (borrow params).push(subst(ref sig.params[i], ref map));
@@ -3724,7 +3821,7 @@ Method find_method(borrow Checker c, ref Module module, ref Ty given, ref str na
         default => false,
     };
     if is_sequence && name == "len" {
-        return Method::Found(new Sig(new List<String>(), 0, true, Mode::Ref, new List<Ty>(), int_ty(), false, false, 0, false, no_bounds()), no_types());
+        return Method::Found(new Sig(new List<String>(), 0, true, Mode::Ref, new List<Ty>(), int_ty(), false, false, 0, false, new List<Ty>(), no_bounds()), no_types());
     }
 
     // A generic parameter only has the methods of its interfaces.

@@ -152,9 +152,21 @@ pub enum ExtendBody {
     Methods(Vec<FnDecl>),
 }
 
+/// A value a routine shows to the rest of the program while it runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveDecl {
+    pub ty: Type,
+    pub name: String,
+    /// The value it has when the task starts.
+    pub init: Expr,
+    pub span: Span,
+}
+
 /// What `routine` in front of a function says: it may be started as a task.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Routine {
+    /// The values the routine shows while it runs: `routine<float progress = 0.0>`.
+    pub lives: Vec<LiveDecl>,
     /// The size of the stack of the task in kilobytes, if it is written: a whole
     /// number or a constant. After constants are put in, a whole number.
     pub stack: Option<Box<Expr>>,
@@ -346,7 +358,8 @@ pub enum ExprKind {
     Closure(Box<Closure>),
     /// `invoke work(1) in tasks`: starts the call of a routine as a task. Without a
     /// group the task belongs to the function.
-    Invoke { call: Box<Expr>, group: Option<Box<Expr>> },
+    /// `invoke<progress> work(1)` names where the live values of the routine are kept.
+    Invoke { call: Box<Expr>, group: Option<Box<Expr>>, lives: Vec<Expr> },
     /// `wait tasks`, `wait handle`, `wait invoke work(1)`.
     Wait(Box<Expr>),
     /// `for field in self { ... }` in an `auto` method: the body, once for every

@@ -204,7 +204,7 @@ public void ir(borrow Loaded loaded, ref str how, borrow String out) {
                 (borrow options.debug).push(debug_file(ref loaded.files[i].name, copy loaded.files[i].start, ref loaded.files[i].text));
             }
         }
-        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>()));
+        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>()));
         mut Generated made = generate(ref loaded.module, move info, ref names.block_modes, move options);
         diags = replace(borrow made.diags, new List<Diag>());
         text = replace(borrow made.text, new String(""));
@@ -637,6 +637,14 @@ void dump_function(borrow String out, copy int depth, ref FnDecl decl) {
     switch by decl.as_routine {
         some spec => {
             line(borrow out, depth + 1, "routine");
+            for (int i in 0..(ref spec.lives).len()) {
+                ref LiveDecl alive = ref spec.lives[i];
+                open(borrow out, depth + 2, "live ");
+                put(borrow out, ref alive.name);
+                close(borrow out, copy alive.span);
+                dump_type(borrow out, depth + 3, ref alive.ty);
+                dump_expr(borrow out, depth + 3, ref alive.init, false);
+            }
             switch by spec.stack_size {
                 some size => { dump_expr(borrow out, depth + 2, ref size, false); }
                 none => {}
@@ -1035,14 +1043,17 @@ void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under
             }
         }
         ExprKind::Break => { head(borrow out, copy depth, "break", copy span); }
-        ExprKind::Invoke (call, tasks) => {
+        ExprKind::Invoke (call, tasks, lives) => {
             open(borrow out, copy depth, "invoke group=");
             bool has_group = switch by tasks {
                 some => true,
                 none => false,
             };
             put_flag(borrow out, copy has_group);
+            put(borrow out, " lives=");
+            (borrow out).push_int((ref lives).len());
             close(borrow out, copy span);
+            dump_exprs(borrow out, copy inner, ref lives);
             dump_expr(borrow out, copy inner, ref call, false);
             switch by tasks {
                 some found => { dump_expr(borrow out, copy inner, ref found, false); }

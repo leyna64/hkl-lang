@@ -607,6 +607,15 @@ public bool atomic_replace(copy ptr<int> place, copy int expected, copy int valu
     return false;
 }
 
+// A value of any type with nothing in it: every byte is zero. Only for types of
+// which that is a value, like an empty `live<T>`. The compiler writes this itself.
+public T hkl_empty<T>() {
+    ptr<T> nowhere = 0 as ptr<T>;
+    unsafe {
+        return move nowhere[0];
+    }
+}
+
 // Whether the program is built for Windows, where a few things of the C library have
 // other names and sizes.
 public bool on_windows() {
@@ -1413,4 +1422,160 @@ extend<T> Task<T> with Drop {
 }
 
 extend<T: Send> Task<T> with Send {
+}
+
+// ----- live values -----
+
+// What a `live<T>` points at once a task shows its value there.
+type HklLive<T> {
+    // Taken for the moment in which the value is read or replaced.
+    int busy;
+    // Goes up with every new value.
+    int version;
+    // Not 0 once the task is done.
+    int finished;
+    T value;
+}
+
+// Where the caller of a routine keeps one of its live values: `live<T>`. It is empty
+// until an `invoke` names it, and has the starting value from then on. Read like a
+// `T`, it gives a copy of the value as it is at that moment.
+public type Live<T> {
+    Cell<int> state;
+}
+
+void hkl_live_free<T>(copy ptr<HklLive<T>> block) {
+    if (block as int) == 0 {
+        return;
+    }
+    unsafe {
+        T last = move block[0].value;
+    }
+    hkl_dealloc(block as ptr<uint8>);
+}
+
+// Tells everyone who waits for the result or for a live value of a task to look again.
+void hkl_wake_waiting() {
+    ptr<uint8> sys = hkl_done_place();
+    hkl_sys_lock(copy sys);
+    hkl_sys_wake(copy sys);
+    hkl_sys_unlock(copy sys);
+}
+
+extend<T> Live<T> {
+    // Gives the live value its starting value. An `invoke` that names it does this.
+    public void attach(ref self, move T start) {
+        ptr<HklLive<T>> made = hkl_alloc(size_of::<HklLive<T>>()) as ptr<HklLive<T>>;
+        unsafe {
+            made[0].busy = 0;
+            made[0].version = 0;
+            made[0].finished = 0;
+            made[0].value = move start;
+        }
+        int before = atomic_swap((ref self.state).place(), made as int);
+        hkl_live_free::<T>(before as ptr<HklLive<T>>);
+    }
+
+    // Shows a new value. The routine does this where it assigns to its live value.
+    public void publish(ref self, move T value) {
+        ptr<HklLive<T>> block = atomic_load((ref self.state).place()) as ptr<HklLive<T>>;
+        if (block as int) == 0 {
+            return;
+        }
+        unsafe {
+            hkl_spin_lock((ref block[0].busy) as ptr<int>);
+            T before = move block[0].value;
+            block[0].value = move value;
+            atomic_add((ref block[0].version) as ptr<int>, 1);
+            hkl_spin_unlock((ref block[0].busy) as ptr<int>);
+        }
+        hkl_wake_waiting();
+    }
+
+    // Says that the task is done: there will be no more values.
+    public void finish(ref self) {
+        ptr<HklLive<T>> block = atomic_load((ref self.state).place()) as ptr<HklLive<T>>;
+        if (block as int) == 0 {
+            return;
+        }
+        unsafe {
+            atomic_store((ref block[0].finished) as ptr<int>, 1);
+        }
+        hkl_wake_waiting();
+    }
+
+    // The values as they come: every `next` of what this gives waits for a change
+    // and gives the value then. It gives `none` once the task is done.
+    public Updates<T> update(ref self) {
+        return new Updates<T>(atomic_load((ref self.state).place()) as ptr<HklLive<T>>, 0);
+    }
+}
+
+extend<T: Deepcopy> Live<T> {
+    // A copy of the value as it is right now.
+    public T get(ref self) {
+        ptr<HklLive<T>> block = atomic_load((ref self.state).place()) as ptr<HklLive<T>>;
+        if (block as int) == 0 {
+            hkl_stop("this live value was read before an `invoke` gave it to a task");
+        }
+        unsafe {
+            hkl_spin_lock((ref block[0].busy) as ptr<int>);
+            T copied = deep block[0].value;
+            hkl_spin_unlock((ref block[0].busy) as ptr<int>);
+            return copied;
+        }
+    }
+}
+
+extend<T> Live<T> with Drop {
+    void drop(borrow self) {
+        hkl_live_free::<T>(atomic_load((ref self.state).place()) as ptr<HklLive<T>>);
+    }
+}
+
+extend<T: Send> Live<T> with Send {
+}
+
+extend<T: Send> Live<T> with Share {
+}
+
+// The changes of a live value, one after the other: what `update()` gives.
+public type Updates<T> {
+    ptr<HklLive<T>> block;
+    int seen;
+}
+
+extend<T: Deepcopy> Updates<T> {
+    // Waits until the value changes and gives the new one. Gives `none` when the
+    // task is done, or when the task that waits is asked to stop.
+    public T? next(borrow self) {
+        ptr<HklLive<T>> block = copy self.block;
+        if (block as int) == 0 {
+            return none;
+        }
+        ptr<uint8> sys = hkl_done_place();
+        hkl_sys_lock(copy sys);
+        unsafe {
+            while atomic_load((ref block[0].version) as ptr<int>) == self.seen && atomic_load((ref block[0].finished) as ptr<int>) == 0 {
+                if hkl_cancelled() {
+                    hkl_sys_unlock(copy sys);
+                    return none;
+                }
+                hkl_sys_wait_for(copy sys, 20);
+            }
+        }
+        hkl_sys_unlock(copy sys);
+        unsafe {
+            hkl_spin_lock((ref block[0].busy) as ptr<int>);
+            int version = atomic_load((ref block[0].version) as ptr<int>);
+            if version == self.seen {
+                hkl_spin_unlock((ref block[0].busy) as ptr<int>);
+                return none;
+            }
+            self.seen = copy version;
+            T copied = deep block[0].value;
+            hkl_spin_unlock((ref block[0].busy) as ptr<int>);
+            return copied;
+        }
+    }
 }

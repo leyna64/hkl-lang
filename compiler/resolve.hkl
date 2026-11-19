@@ -867,6 +867,24 @@ void resolve_function(borrow Resolver r, ref FnDecl decl) {
         }
     }
 
+    // The live values of a routine are variables of it.
+    switch by decl.as_routine {
+        some spec => {
+            for (int i in 0..(ref spec.lives).len()) {
+                ref LiveDecl alive = ref spec.lives[i];
+                resolve_type(borrow r, ref alive.ty);
+                resolve_expr(borrow r, ref alive.init, false);
+                if has_name(ref scope, ref alive.name) {
+                    str twice = (ref alive.name).as_str();
+                    fail(borrow r, ref format "`{twice}` is already a parameter or a live value of this routine", copy alive.span);
+                } else {
+                    (borrow scope).push(new String(ref alive.name));
+                }
+            }
+        }
+        none => {}
+    }
+
     switch by decl.body {
         some body => {
             int outer_loops = copy r.loops;
@@ -1533,7 +1551,10 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
             }
         }
         ExprKind::Wait value => { resolve_expr(borrow r, ref value, false); }
-        ExprKind::Invoke (call, tasks) => {
+        ExprKind::Invoke (call, tasks, lives) => {
+            for (int i in 0..(ref lives).len()) {
+                resolve_expr(borrow r, ref lives[i], false);
+            }
             resolve_expr(borrow r, ref call, false);
             switch by tasks {
                 some found => { resolve_expr(borrow r, ref found, false); }

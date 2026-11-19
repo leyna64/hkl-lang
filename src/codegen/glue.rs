@@ -802,6 +802,26 @@ impl<'a> Gen<'a> {
             let ll = self.ll(&ty, param.span);
             list.push(self.parameter(name, ty, &ll, variant, param.span));
         }
+        // The live values of a routine: after the parameters comes, for each, where
+        // the caller keeps it, or nothing. Inside, each is a variable.
+        if let Some(routine) = &f.routine {
+            let p = self.p();
+            for live in &routine.lives {
+                let ty = self.lower(&live.ty, instance.self_ty.as_ref(), &instance.map);
+                let ll = self.ll(&ty, live.span);
+                let arg = format!("%{}", self.fresh("arg"));
+                let shown = self.alloca(p);
+                self.store(p, &arg, &shown);
+                list.push(format!("{p} {arg}"));
+                let value = self.expr(&live.init, true);
+                let op = self.coerce(value, &ty, live.init.span);
+                let slot = self.alloca(&ll);
+                self.store(&ll, &op, &slot);
+                self.dbg_variable(&live.name, &slot, &ty, live.span);
+                self.scopes[0].push(Local { name: live.name.clone(), c: slot.clone(), ty: ty.clone(), live: None, heap: false, variant: None });
+                self.publishers.insert(slot, (shown, ty));
+            }
+        }
         self.stmts(&body.stmts, None);
         self.drops_down_to(0);
         let head = format!("define internal {ret_ll} @{}({})", instance.c, list.join(", "));

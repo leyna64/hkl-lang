@@ -234,6 +234,11 @@ impl Dump {
         );
         if let Some(routine) = &decl.routine {
             self.line(depth + 1, "routine".to_string());
+            for live in &routine.lives {
+                self.line(depth + 2, format!("live {} {}", live.name, at(live.span)));
+                self.ty(depth + 3, &live.ty);
+                self.expr(depth + 3, &live.init);
+            }
             if let Some(stack) = &routine.stack {
                 self.expr(depth + 2, stack);
             }
@@ -439,8 +444,9 @@ impl Dump {
                 self.line(depth, format!("heap {span}"));
                 self.expr(inner, value);
             }
-            ExprKind::Invoke { call, group } => {
-                self.line(depth, format!("invoke group={} {span}", flag(group.is_some())));
+            ExprKind::Invoke { call, group, lives } => {
+                self.line(depth, format!("invoke group={} lives={} {span}", flag(group.is_some()), lives.len()));
+                self.exprs(inner, lives);
                 self.expr(inner, call);
                 if let Some(group) = group {
                     self.expr(inner, group);

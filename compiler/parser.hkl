@@ -753,9 +753,25 @@ FnDecl!Diag parse_method(borrow Parser p, copy bool allow_no_body) {
 Routine!Diag parse_routine_spec(borrow Parser p) {
     expect_kw(borrow p, Kw::Routine)?;
     mut heap<Expr>? stack_size = none;
+    mut List<LiveDecl> lives = new List<LiveDecl>();
     if eat(borrow p, Punct::Lt) {
         if !eat_kw(borrow p, Kw::NoneValue) {
-            return expected(ref p, "`none`: live values are not part of the language yet");
+            // `routine<float progress = 0.0, int stage = 0>`
+            while true {
+                Span start = span(ref p);
+                Type ty = parse_type(borrow p)?;
+                String name = ident(borrow p, "a name for the live value")?;
+                if !eat(borrow p, Punct::Eq) {
+                    return expected(ref p, "`=` and the value the live value starts with");
+                }
+                // `>` ends the list, so a value that is more than a number, a
+                // call or a name stands in parentheses.
+                Expr init = parse_unary(borrow p)?;
+                (borrow lives).push(new LiveDecl(move ty, move name, move init, since(ref p, copy start)));
+                if !eat(borrow p, Punct::Comma) {
+                    break;
+                }
+            }
         }
         expect(borrow p, Punct::Gt)?;
         if eat(borrow p, Punct::Lt) {
@@ -772,7 +788,7 @@ Routine!Diag parse_routine_spec(borrow Parser p) {
             expect(borrow p, Punct::Gt)?;
         }
     }
-    return new Routine(move stack_size);
+    return new Routine(move lives, move stack_size);
 }
 
 // The result of a function: an optional passing mode, then the type.
@@ -923,7 +939,7 @@ bool can_start_type(ref Parser p) {
     if at_prim(ref p) || is_type_ident(ref p, 0) || at(ref p, Punct::LParen) {
         return true;
     }
-    if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Errorable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) || at_kw(ref p, Kw::Dynamic) || at_kw(ref p, Kw::Group) {
+    if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Errorable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) || at_kw(ref p, Kw::Dynamic) || at_kw(ref p, Kw::Group) || at_kw(ref p, Kw::Live) {
         return true;
     }
     // `function<...>` is a type; `function int(...) { ... }` is a closure.
@@ -1021,6 +1037,22 @@ Type!Diag parse_base_type(borrow Parser p) {
         mut List<String> segments = new List<String>();
         (borrow segments).push(new String("Group"));
         return new Type(TypeKind::Path(new TypePath(move segments, new List<Type>())), since(ref p, copy start));
+    }
+    // `live<float>` keeps a live value of a task; `live<float, int>` keeps a pair.
+    if at_kw(ref p, Kw::Live) {
+        bump(borrow p);
+        expect(borrow p, Punct::Lt)?;
+        mut List<Type> shown = parse_type_list(borrow p, Punct::Gt)?;
+        Type inner = if (ref shown).len() == 1 {
+            (borrow shown).remove(0);
+        } else {
+            new Type(TypeKind::Tuple(move shown), since(ref p, copy start));
+        };
+        mut List<String> segments = new List<String>();
+        (borrow segments).push(new String("Live"));
+        mut List<Type> generics = new List<Type>();
+        (borrow generics).push(move inner);
+        return new Type(TypeKind::Path(new TypePath(move segments, move generics)), since(ref p, copy start));
     }
     if at_kw(ref p, Kw::Failable) || at_kw(ref p, Kw::Heap) || at_kw(ref p, Kw::Ptr) {
         bool is_failable = at_kw(ref p, Kw::Failable);
@@ -1186,7 +1218,7 @@ bool only_starts_type(ref Parser p, copy int index) {
         Tok::Primitive => true,
         default => false,
     };
-    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function) || tok_is_kw(ref tok, Kw::Group);
+    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function) || tok_is_kw(ref tok, Kw::Group) || tok_is_kw(ref tok, Kw::Live);
 }
 
 Stmt!Diag parse_stmt(borrow Parser p) {
@@ -1262,6 +1294,17 @@ VarDecl!Diag var_decl_rest(borrow Parser p, copy Span start, copy bool constant,
     // `group tasks;` is a group with no tasks in it yet.
     if !has_init && is_group_type(ref ty) {
         init = new Expr(ExprKind::New(deep ty, new List<Expr>()), copy ty.span);
+        has_init = true;
+    }
+    // `live<float> progress;` and `live<float>[25] all;` are empty until an `invoke`
+    // names them.
+    if !has_init && holds_lives(ref ty) {
+        mut List<Type> generics = new List<Type>();
+        (borrow generics).push(deep ty);
+        mut List<PathSegment> segments = new List<PathSegment>();
+        (borrow segments).push(new PathSegment(new String("hkl_empty"), move generics));
+        Expr callee = new Expr(ExprKind::Path(move segments), copy ty.span);
+        init = new Expr(ExprKind::Call(heap move callee, new List<Expr>()), copy ty.span);
     }
     expect(borrow p, Punct::Semi)?;
     return new VarDecl(copy constant, copy mutable, copy storage, move ty, move name, move init, since(ref p, copy start));
@@ -1273,6 +1316,19 @@ bool is_group_type(ref Type ty) {
         TypeKind::Path path => {
             return (ref path.segments).len() == 1 && (ref path.segments[0]).equals("Group") && (ref path.generics).len() == 0;
         }
+        default => {}
+    }
+    return false;
+}
+
+// Whether a type is `live<T>` or an array of those.
+bool holds_lives(ref Type ty) {
+    switch by ty.kind {
+        TypeKind::Path path => {
+            return (ref path.segments).len() == 1 && (ref path.segments[0]).equals("Live") && (ref path.generics).len() == 1;
+        }
+        TypeKind::Array (inner, length) => { return holds_lives(ref inner); }
+        TypeKind::ArrayNamed (inner, length) => { return holds_lives(ref inner); }
         default => {}
     }
     return false;
@@ -1445,6 +1501,23 @@ Expr!Diag parse_cast(borrow Parser p) {
     return value;
 }
 
+// Expressions read like `parse_unary` with commas between them, up to the sign that
+// closes the list.
+List<Expr>!Diag parse_unary_list(borrow Parser p, copy Punct close) {
+    bool outer = copy p.no_init;
+    p.no_init = false;
+    mut List<Expr> out = new List<Expr>();
+    while !at(ref p, copy close) {
+        (borrow out).push(parse_unary(borrow p)?);
+        if !eat(borrow p, Punct::Comma) {
+            break;
+        }
+    }
+    expect(borrow p, copy close)?;
+    p.no_init = copy outer;
+    return out;
+}
+
 Expr!Diag parse_unary(borrow Parser p) {
     Span start = span(ref p);
     if at(ref p, Punct::Minus) || at(ref p, Punct::Bang) || at(ref p, Punct::Tilde) || at(ref p, Punct::Star) {
@@ -1473,6 +1546,11 @@ Expr!Diag parse_unary(borrow Parser p) {
         return new Expr(ExprKind::Passed(copy passing, heap move inner), since(ref p, copy start));
     }
     if eat_kw(borrow p, Kw::Invoke) {
+        // `invoke<progress, stage> work()`: where the live values of the task are kept.
+        mut List<Expr> lives = new List<Expr>();
+        if eat(borrow p, Punct::Lt) {
+            lives = parse_unary_list(borrow p, Punct::Gt)?;
+        }
         Expr call = parse_postfix(borrow p)?;
         bool is_call = switch by call.kind {
             ExprKind::Call => true,
@@ -1486,7 +1564,7 @@ Expr!Diag parse_unary(borrow Parser p) {
         if eat_kw(borrow p, Kw::In) {
             tasks = heap parse_unary(borrow p)?;
         }
-        return new Expr(ExprKind::Invoke(heap move call, move tasks), since(ref p, copy start));
+        return new Expr(ExprKind::Invoke(heap move call, move tasks, move lives), since(ref p, copy start));
     }
     if eat_kw(borrow p, Kw::Wait) {
         Expr inner = parse_unary(borrow p)?;

@@ -121,6 +121,7 @@ pub fn generate_with(
         captured: None,
         fn_group: None,
         tasks: 0,
+        publishers: HashMap::new(),
         meta: Vec::new(),
         dbg_files: HashMap::new(),
         dbg_types: HashMap::new(),
@@ -249,6 +250,7 @@ struct FnState {
     defer: Option<Vec<String>>,
     call_consumes: Vec<String>,
     fn_group: Option<(String, String)>,
+    publishers: HashMap<String, (String, Ty)>,
     dbg_scope: Option<String>,
     dbg_loc: Option<String>,
     dbg_line: u64,
@@ -319,6 +321,9 @@ struct Gen<'a> {
     fn_group: Option<(String, String)>,
     /// How many tasks were written so far.
     tasks: u32,
+    /// The live values of the routine being generated: for the slot of each, the slot
+    /// that holds where the caller keeps it, and its type.
+    publishers: HashMap<String, (String, Ty)>,
 
     // For a debugger.
     /// The metadata nodes, in order: node `i` is `!i`.

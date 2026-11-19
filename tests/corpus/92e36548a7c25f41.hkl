@@ -1,0 +1,76 @@
+import std::io;
+import std::string;
+import std::time;
+
+type Status {
+    int done;
+    int total;
+}
+
+routine<float progress = 0.0, int stage = 0> int work(copy int steps) {
+    for (int i in 0..steps) {
+        switch by pause(5) { ok => {} error e => {} }
+        progress = ((i + 1) as float) / (steps as float);
+        stage += 1;
+    }
+    return steps * 2;
+}
+
+routine<Status status = new Status(0, 3)> void report() {
+    for (int i in 0..3) {
+        switch by pause(15) { ok => {} error e => {} }
+        status = new Status(i + 1, 3);
+    }
+}
+
+routine<(float, int) state = (0.0, 0)> void pair() {
+    state = (0.5, 3);
+}
+
+
+int main() {
+
+    group tasks;
+    live<float>[3] progress;
+    live<int> stage;
+    live<int>[3] stages;
+    mut int[3] results = [0; 3];
+    for (int i in 0..3) {
+        results[i] = invoke<progress[i], stages[i]> work(4) in tasks;
+    }
+    int plain = work(2);
+    int quiet = invoke work(3) in tasks;
+    mut int looks = 0;
+    while progress[1] < 1.0 {
+        looks += 1;
+    }
+    wait tasks;
+    print_int(results[0] + results[2] + plain + quiet);
+    println("");
+    println(if progress[0] == 1.0 && progress[2] == 1.0 { "all done"; } else { "not done"; });
+    print_int(copy stages[2]);
+    println("");
+
+    live<Status> status;
+    invoke<status> report() in tasks;
+    mut int seen = 0;
+    mut int last = 0;
+    for (Status s in (ref status).update()) {
+        seen += 1;
+        last = copy s.done;
+    }
+    wait tasks;
+    print_int(copy last);
+    println(if seen >= 1 && seen <= 3 { " seen"; } else { " odd"; });
+
+    live<float, int> both;
+    invoke<both> pair() in tasks;
+    wait tasks;
+    (float, int) now = copy both;
+    print_int(copy now.1);
+    println("");
+    
+return 0;
+}
+
+import std::io; import std::list; import std::string;

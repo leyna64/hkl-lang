@@ -2351,3 +2351,112 @@ int main() {
     }
     assert_eq!(diags.iter().filter(|d| !d.is_warning).count(), 7, "{said:#?}");
 }
+
+#[test]
+fn a_routine_shows_live_values() {
+    let decls = r####"import std::io;
+import std::string;
+import std::time;
+
+type Status {
+    int done;
+    int total;
+}
+
+routine<float progress = 0.0, int stage = 0> int work(copy int steps) {
+    for (int i in 0..steps) {
+        switch by pause(5) { ok => {} error e => {} }
+        progress = ((i + 1) as float) / (steps as float);
+        stage += 1;
+    }
+    return steps * 2;
+}
+
+routine<Status status = new Status(0, 3)> void report() {
+    for (int i in 0..3) {
+        switch by pause(15) { ok => {} error e => {} }
+        status = new Status(i + 1, 3);
+    }
+}
+
+routine<(float, int) state = (0.0, 0)> void pair() {
+    state = (0.5, 3);
+}
+
+"####;
+    let body = r####"
+    group tasks;
+    live<float>[3] progress;
+    live<int> stage;
+    live<int>[3] stages;
+    mut int[3] results = [0; 3];
+    for (int i in 0..3) {
+        results[i] = invoke<progress[i], stages[i]> work(4) in tasks;
+    }
+    int plain = work(2);
+    int quiet = invoke work(3) in tasks;
+    mut int looks = 0;
+    while progress[1] < 1.0 {
+        looks += 1;
+    }
+    wait tasks;
+    print_int(results[0] + results[2] + plain + quiet);
+    println("");
+    println(if progress[0] == 1.0 && progress[2] == 1.0 { "all done"; } else { "not done"; });
+    print_int(copy stages[2]);
+    println("");
+
+    live<Status> status;
+    invoke<status> report() in tasks;
+    mut int seen = 0;
+    mut int last = 0;
+    for (Status s in (ref status).update()) {
+        seen += 1;
+        last = copy s.done;
+    }
+    wait tasks;
+    print_int(copy last);
+    println(if seen >= 1 && seen <= 3 { " seen"; } else { " odd"; });
+
+    live<float, int> both;
+    invoke<both> pair() in tasks;
+    wait tasks;
+    (float, int) now = copy both;
+    print_int(copy now.1);
+    println("");
+    "####;
+    let Some(text) = output("tasks_live", decls, body) else { return };
+    assert_eq!(text, "26
+all done
+4
+3 seen
+3
+");
+}
+
+#[test]
+fn live_values_are_checked() {
+    let fails = |source: &str, text: &str| {
+        let full = with_std(source);
+        let diags = driver::check(&full).err().expect("expected an error");
+        assert!(diags.iter().any(|d| d.msg.contains(text)), "expected {text:?} in {diags:#?}");
+    };
+    let one = "routine<float progress = 0.0> void one() { progress = 1.0; }
+";
+    fails("routine<String name = new String(\"x\")> void f() { } int main() { return 0; }", "its type must be one that can be copied, and `String` is not");
+    fails("routine<int n = true> void f() { } int main() { return 0; }", "expected `int`, found `bool`");
+    fails("routine<int n = 0, int n = 1> void f() { } int main() { return 0; }", "`n` is already a parameter or a live value of this routine");
+    fails(&format!("{one}int main() {{ group g; live<int> w; invoke<w> one() in g; return 0; }}"), "this live value is a `float`, so it is kept in a `live<float>`, not in a `Live<int>`");
+    fails(&format!("{one}int main() {{ group g; live<float> p; live<float> q; invoke<p, q> one() in g; return 0; }}"), "this routine has 1 live value, but 2 were named");
+    fails(
+        &format!("{one}int main() {{ group g; live<float> p; invoke<p> one() in g; invoke<p> one() in g; return 0; }}"),
+        "two tasks would show their live value in `p`: each task needs a `live` of its own",
+    );
+}
+
+#[test]
+fn a_variable_behind_a_pointer_is_not_a_module_level_one() {
+    // `nowhere` is also the name of a variable in the built-in file.
+    let Some(text) = output("local_named_like_a_constant", &format!("{SHOW}\nconst int nowhere = 7;"), "show(nowhere + 1);") else { return };
+    assert_eq!(text, "8\n");
+}

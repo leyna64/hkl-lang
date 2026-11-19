@@ -124,7 +124,10 @@ public void walk_expr<V: ExprVisitor>(borrow V visitor, borrow Expr expr) {
         ExprKind::Heap value => { walk_expr(borrow visitor, borrow value); }
         ExprKind::Unary (op, value) => { walk_expr(borrow visitor, borrow value); }
         ExprKind::Wait value => { walk_expr(borrow visitor, borrow value); }
-        ExprKind::Invoke (call, tasks) => {
+        ExprKind::Invoke (call, tasks, lives) => {
+            for (int i in 0..(ref lives).len()) {
+                walk_expr(borrow visitor, borrow lives[i]);
+            }
             walk_expr(borrow visitor, borrow call);
             switch by borrow tasks {
                 some found => { walk_expr(borrow visitor, borrow found); }

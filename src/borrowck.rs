@@ -49,6 +49,7 @@ pub fn check(module: &Module, info: &TypeInfo, block_modes: &HashMap<Span, Mode>
         invoke_args: Vec::new(),
         invoke_holder: None,
         invoke_sites: HashSet::new(),
+        live_sites: HashSet::new(),
         fn_tasks: None,
     };
     for item in &module.items {
@@ -195,6 +196,8 @@ struct Checker<'a> {
     /// The places that tasks write their results to: the group, the variable, the
     /// part of it, and where the `invoke` is written.
     invoke_sites: HashSet<(usize, usize, u32, u32)>,
+    /// The places that tasks show their live values in, in the same form.
+    live_sites: HashSet<(usize, usize, u32, u32)>,
     /// What stands for the tasks that belong to the function being checked.
     fn_tasks: Option<usize>,
 }
@@ -575,12 +578,18 @@ impl<'a> Checker<'a> {
         self.last_use.clear();
         self.fn_tasks = None;
         self.invoke_sites.clear();
+        self.live_sites.clear();
         self.diverged = false;
         self.returns_ref = matches!(f.ret_mode, Mode::Ref | Mode::Borrow);
         self.returns_view = self.returns_ref || self.syntax_view(&f.ret, &mut HashSet::new());
         self.mentions_block(body, None);
 
         self.open_scope();
+        if let Some(routine) = &f.routine {
+            for live in &routine.lives {
+                self.expr(&live.init);
+            }
+        }
         for param in &f.params {
             let (name, written_view) = match &param.kind {
                 ParamKind::SelfParam => ("self", false),
@@ -597,6 +606,12 @@ impl<'a> Checker<'a> {
             if kind != Kind::Value {
                 self.vars[id].from_caller = true;
                 self.vars[id].holds = vec![Loan { on: id, mutable: kind == Kind::Mut, part: 0 }];
+            }
+        }
+        // The live values of a routine are variables of it.
+        if let Some(routine) = &f.routine {
+            for live in &routine.lives {
+                self.declare(&live.name, State::Set, Kind::Value, Vec::new());
             }
         }
         self.discard = true;
@@ -649,7 +664,8 @@ impl<'a> Checker<'a> {
             | ExprKind::Heap(inner)
             | ExprKind::Unary { expr: inner, .. } => self.mentions(inner, loop_end),
             ExprKind::Wait(inner) => self.mentions(inner, loop_end),
-            ExprKind::Invoke { call, group } => {
+            ExprKind::Invoke { call, group, lives } => {
+                each(self, lives);
                 self.mentions(call, loop_end);
                 if let Some(group) = group {
                     self.mentions(group, loop_end);
@@ -801,7 +817,7 @@ impl<'a> Checker<'a> {
         let Some(id) = self.root(place) else {
             // A module-level variable is there for the whole program and for every
             // function: nothing may take its value away.
-            if let Some(name) = root_name(place).filter(|name| self.globals.contains(*name)) {
+            if let Some(name) = root_name(place).filter(|name| self.globals.contains(*name) && self.lookup(name).is_none()) {
                 if mode == Mode::Move && !self.info.copy_moves.contains(&span) {
                     self.err(format!("the module-level variable `{name}` cannot be moved: use `deep` or `ref`"), span);
                 }
@@ -1082,7 +1098,7 @@ impl<'a> Checker<'a> {
                 Vec::new()
             }
             ExprKind::Switch { subject, arms } => self.switch(subject, arms, discard),
-            ExprKind::Invoke { call, group } => self.invoke(call, group.as_deref(), expr),
+            ExprKind::Invoke { call, group, lives } => self.invoke(call, group.as_deref(), lives, expr),
             ExprKind::Wait(inner) => {
                 if matches!(inner.kind, ExprKind::Invoke { .. }) {
                     return self.expr(inner);
@@ -1095,6 +1111,7 @@ impl<'a> Checker<'a> {
                         if !self.vars[id].from_caller {
                             self.vars[id].holds.clear();
                             self.vars[id].alive_until = 0;
+                            self.live_sites.retain(|site| site.0 != id);
                         }
                     }
                     return Vec::new();
@@ -1320,13 +1337,22 @@ impl<'a> Checker<'a> {
 
     /// `invoke work(ref x) in tasks`: what the arguments refer to stays borrowed by
     /// the group until it is waited for.
-    fn invoke(&mut self, call: &Expr, group: Option<&Expr>, expr: &Expr) -> Vec<Loan> {
+    fn invoke(&mut self, call: &Expr, group: Option<&Expr>, lives: &[Expr], expr: &Expr) -> Vec<Loan> {
         let kind = self.info.invokes.get(&expr.span).copied().unwrap_or(InvokeKind::Discard);
         self.invoke_call = Some(call.span);
         self.invoke_args = Vec::new();
         self.expr(call);
         self.invoke_call = None;
-        let args = std::mem::take(&mut self.invoke_args);
+        let mut args = std::mem::take(&mut self.invoke_args);
+        // Where the live values are kept is handed to the task like a `ref`.
+        let mut shown: Vec<(usize, u32, bool, Span)> = Vec::new();
+        for live in lives {
+            let place = peel(live);
+            args.extend(self.moded(Mode::Ref, place, live.span));
+            if let Some(id) = self.root(place) {
+                shown.push((id, self.part_of(place), self.indexed_by_counter(place), live.span));
+            }
+        }
         self.invoke_holder = None;
         // `wait invoke ...`: the task is done before anything else happens.
         if kind == InvokeKind::Sync {
@@ -1341,6 +1367,16 @@ impl<'a> Checker<'a> {
         };
         let Some(holder) = holder else { return Vec::new() };
         self.invoke_holder = Some(holder);
+        // Every task shows its live value in a place of its own.
+        for (id, part, by_counter, at) in shown {
+            let key = (holder, id, part, expr.span.start);
+            let taken = self.live_sites.iter().any(|site| site.0 == holder && site.1 == id && self.overlap(site.2, part));
+            if taken && !(by_counter && self.live_sites.contains(&key)) {
+                let msg = format!("two tasks would show their live value in `{}`: each task needs a `live` of its own", self.vars[id].name);
+                self.err(msg, at);
+            }
+            self.live_sites.insert(key);
+        }
         let keeper = self.vars[holder].name.clone();
         if self.vars[holder].from_caller {
             // The group came in from outside: nothing says how much longer than this

@@ -103,7 +103,7 @@ type LoopCtx {
 }
 
 // Deeper than every block: where a value lives that is not stored in a variable.
-const int nowhere = 1000000000;
+const int no_position = 1000000000;
 
 type Borrows {
     // For each name: the declaration of the module that declares it.
@@ -147,6 +147,8 @@ type Borrows {
     // The places that tasks write their results to: the group, the variable, the
     // part of it, and where the `invoke` is written, as a text "group var part site".
     Map<String, bool> invoke_sites;
+    // The places that tasks show their live values in, in the same form.
+    Map<String, bool> live_sites;
     // What stands for the tasks that belong to the function being checked, or -1.
     int fn_tasks;
 }
@@ -163,7 +165,7 @@ public List<Diag> check_borrows(ref Module module, ref TypeInfo info, ref List<B
         new Map<String, int>(), new Map<String, int>(), move modes, new List<Diag>(), new Map<String, bool>(),
         new List<Var>(), new List<List<int>>(), new Map<String, int>(), new List<LoopCtx>(),
         false, false, false, new Map<String, bool>(), false, new List<int>(), move parts,
-        new Span(0, 0), false, new List<Loan>(), -1, new Map<String, bool>(), -1);
+        new Span(0, 0), false, new List<Loan>(), -1, new Map<String, bool>(), new Map<String, bool>(), -1);
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
             ItemKind::Type decl => { (borrow c.structs).insert(new String(ref decl.name), copy i); }
@@ -491,7 +493,7 @@ int declare(borrow Borrows c, ref str name, copy State state, copy Kind kind, mo
 // A stand-in for a value that is not stored in a variable. It is deeper than every
 // block, so nothing that outlives the statement may refer to it.
 int temp_var(borrow Borrows c) {
-    (borrow c.vars).push(new Var(new String("a temporary value"), copy nowhere, State::Set, Kind::Value, false, false, new List<Loan>(), false, 0, true, false, false, false));
+    (borrow c.vars).push(new Var(new String("a temporary value"), copy no_position, State::Set, Kind::Value, false, false, new List<Loan>(), false, 0, true, false, false, false));
     return (ref c.vars).len() - 1;
 }
 
@@ -784,12 +786,21 @@ void check_function(borrow Borrows c, ref Module module, ref TypeInfo info, ref 
             c.last_use = new Map<String, int>();
             c.fn_tasks = -1;
             c.invoke_sites = new Map<String, bool>();
+            c.live_sites = new Map<String, bool>();
             c.diverged = false;
             c.returns_ref = decl.ret.passing == Mode::Ref || decl.ret.passing == Mode::Borrow;
             c.returns_view = c.returns_ref || written_view(ref c, ref module, ref decl.ret.ty);
             mentions_block(borrow c, ref body, -1);
 
             open_scope(borrow c);
+            switch by decl.as_routine {
+                some spec => {
+                    for (int i in 0..(ref spec.lives).len()) {
+                        check_expr(borrow c, ref module, ref info, ref spec.lives[i].init, false);
+                    }
+                }
+                none => {}
+            }
             for (int i in 0..(ref decl.params).len()) {
                 switch by decl.params[i].kind {
                     ParamKind::SelfParam => { incoming(borrow c, "self", copy decl.params[i].passing, false); }
@@ -797,6 +808,15 @@ void check_function(borrow Borrows c, ref Module module, ref TypeInfo info, ref 
                         incoming(borrow c, ref name, copy decl.params[i].passing, written_view(ref c, ref module, ref ty));
                     }
                 }
+            }
+            // The live values of a routine are variables of it.
+            switch by decl.as_routine {
+                some spec => {
+                    for (int i in 0..(ref spec.lives).len()) {
+                        declare(borrow c, ref spec.lives[i].name, State::Set, Kind::Value, new List<Loan>());
+                    }
+                }
+                none => {}
             }
             c.discard = true;
             check_block(borrow c, ref module, ref info, ref body);
@@ -873,7 +893,8 @@ void mentions(borrow Borrows c, ref Expr expr, copy int loop_end) {
         ExprKind::Heap inner => { mentions(borrow c, ref inner, copy loop_end); }
         ExprKind::Unary (op, inner) => { mentions(borrow c, ref inner, copy loop_end); }
         ExprKind::Wait inner => { mentions(borrow c, ref inner, copy loop_end); }
-        ExprKind::Invoke (call, tasks) => {
+        ExprKind::Invoke (call, tasks, lives) => {
+            mentions_each(borrow c, ref lives, copy loop_end);
             mentions(borrow c, ref call, copy loop_end);
             switch by tasks {
                 some held => { mentions(borrow c, ref held, copy loop_end); }
@@ -1075,7 +1096,7 @@ List<Loan> moded(borrow Borrows c, ref Module module, ref TypeInfo info, copy Mo
         // A module-level variable is there for the whole program and for every
         // function: nothing may take its value away.
         String global = root_name(ref place);
-        if (ref global).len() > 0 && (ref c.globals).contains(ref global) {
+        if (ref global).len() > 0 && (ref c.globals).contains(ref global) && lookup(ref c, ref global) < 0 {
             if passing == Mode::Move && !copies_at(ref info, copy span) {
                 fail(borrow c, ref format "the module-level variable `{global}` cannot be moved: use `deep` or `ref`", copy span);
             }
@@ -1510,7 +1531,7 @@ List<Loan> check_expr(borrow Borrows c, ref Module module, ref TypeInfo info, re
             repeat(borrow c, ref module, ref info, ref expr, ref loans);
         }
         ExprKind::Switch (subject, arms) => { return check_switch(borrow c, ref module, ref info, ref subject, ref arms, copy discard); }
-        ExprKind::Invoke (call, tasks) => { return check_invoke(borrow c, ref module, ref info, ref call, ref tasks, ref expr); }
+        ExprKind::Invoke (call, tasks, lives) => { return check_invoke(borrow c, ref module, ref info, ref call, ref tasks, ref lives, ref expr); }
         ExprKind::Wait inner => {
             if is_invoke(ref inner) {
                 return check_expr(borrow c, ref module, ref info, ref inner, false);
@@ -1529,6 +1550,7 @@ List<Loan> check_expr(borrow Borrows c, ref Module module, ref TypeInfo info, re
                 if id >= 0 && !c.vars[id].from_caller {
                     c.vars[id].holds = new List<Loan>();
                     c.vars[id].alive_until = 0;
+                    forget_live_sites(borrow c, copy id);
                 }
                 return new List<Loan>();
             }
@@ -1830,7 +1852,7 @@ InvokeKind invoke_kind_at(ref TypeInfo info, copy Span span, copy InvokeKind oth
 // Whether an expression is an `invoke`.
 bool is_invoke(ref Expr expr) {
     return switch by expr.kind {
-        ExprKind::Invoke (call, tasks) => true,
+        ExprKind::Invoke (call, tasks, lives) => true,
         default => false,
     };
 }
@@ -1866,14 +1888,29 @@ int function_tasks(borrow Borrows c) {
 
 // `invoke work(ref x) in tasks`: what the arguments refer to stays borrowed by the
 // group until it is waited for.
-List<Loan> check_invoke(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr call, ref heap<Expr>? tasks, ref Expr expr) {
+List<Loan> check_invoke(borrow Borrows c, ref Module module, ref TypeInfo info, ref Expr call, ref heap<Expr>? tasks, ref List<Expr> lives, ref Expr expr) {
     InvokeKind kind = invoke_kind_at(ref info, copy expr.span, InvokeKind::Discard);
     c.invoke_call = copy call.span;
     c.invoke_call_set = true;
     c.invoke_args = new List<Loan>();
     check_expr(borrow c, ref module, ref info, ref call, false);
     c.invoke_call_set = false;
-    List<Loan> args = replace(borrow c.invoke_args, new List<Loan>());
+    mut List<Loan> args = replace(borrow c.invoke_args, new List<Loan>());
+    // Where the live values are kept is handed to the task like a `ref`.
+    mut List<ShownLive> shown_lives = new List<ShownLive>();
+    for (int i in 0..(ref lives).len()) {
+        ref Expr place = peel(ref lives[i]);
+        List<Loan> kept = moded(borrow c, ref module, ref info, Mode::Ref, ref place, copy lives[i].span);
+        for (int k in 0..(ref kept).len()) {
+            (borrow args).push(copy kept[k]);
+        }
+        int id = root(ref c, ref info, ref place);
+        if id >= 0 {
+            int part = part_of(borrow c, ref place);
+            bool by_counter = indexed_by_counter(ref c, ref place);
+            (borrow shown_lives).push(new ShownLive(copy id, copy part, copy by_counter, copy lives[i].span));
+        }
+    }
     c.invoke_holder = -1;
     // `wait invoke ...`: the task is done before anything else happens.
     if kind == InvokeKind::Sync {
@@ -1891,6 +1928,24 @@ List<Loan> check_invoke(borrow Borrows c, ref Module module, ref TypeInfo info, 
         return new List<Loan>();
     }
     c.invoke_holder = copy holder;
+    // Every task shows its live value in a place of its own.
+    for (int i in 0..(ref shown_lives).len()) {
+        int id = copy shown_lives[i].id;
+        int part = copy shown_lives[i].part;
+        int site = copy expr.span.start;
+        String key = format "{holder} {id} {part} {site}";
+        mut bool taken = false;
+        for (int k in 0..(ref c.live_sites).len()) {
+            if site_number((ref c.live_sites).key_at(copy k), 0) == holder && site_number((ref c.live_sites).key_at(copy k), 1) == id && overlap(ref c, site_number((ref c.live_sites).key_at(copy k), 2), copy part) {
+                taken = true;
+            }
+        }
+        if taken && !(shown_lives[i].by_counter && (ref c.live_sites).contains(ref key)) {
+            String name = new String(ref c.vars[id].name);
+            fail(borrow c, ref format "two tasks would show their live value in `{name}`: each task needs a `live` of its own", copy shown_lives[i].at);
+        }
+        (borrow c.live_sites).insert(move key, true);
+    }
     String keeper = new String(ref c.vars[holder].name);
     if c.vars[holder].from_caller {
         // The group came in from outside: nothing says how much longer than this
@@ -1916,6 +1971,49 @@ List<Loan> check_invoke(borrow Borrows c, ref Module module, ref TypeInfo info, 
         return args;
     }
     return new List<Loan>();
+}
+
+// A place an `invoke` names for a live value: the variable, the part of it, whether
+// it is an element indexed by the counter of a loop, and where it is written.
+type ShownLive {
+    int id;
+    int part;
+    bool by_counter;
+    Span at;
+}
+
+// The number at `index` in a text of numbers with spaces between them, as the keys
+// of `live_sites` are.
+int site_number(ref String key, copy int index) {
+    mut int seen = 0;
+    mut int value = 0;
+    str text = (ref key).as_str();
+    for (int i in 0..(ref text).len()) {
+        int b = (ref text).byte(copy i) as int;
+        if b == 32 {
+            if seen == index {
+                return value;
+            }
+            seen += 1;
+            value = 0;
+        } else {
+            value = value * 10 + (b - 48);
+        }
+    }
+    return value;
+}
+
+// After `wait` on the group `id`: its tasks show nothing any more.
+void forget_live_sites(borrow Borrows c, copy int id) {
+    mut List<String> gone = new List<String>();
+    for (int k in 0..(ref c.live_sites).len()) {
+        if site_number((ref c.live_sites).key_at(copy k), 0) == id {
+            (borrow gone).push(new String((ref c.live_sites).key_at(copy k)));
+        }
+    }
+    for (int k in 0..(ref gone).len()) {
+        (borrow c.live_sites).remove(ref gone[k]);
+    }
 }
 
 // Whether a place is an element whose index is the variable of a `for` loop over a

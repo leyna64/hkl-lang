@@ -174,8 +174,19 @@ public type RetSpec {
     public bool explicit;
 }
 
+// A value a routine shows to the rest of the program while it runs.
+public type LiveDecl {
+    public Type ty;
+    public String name;
+    // The value it has when the task starts.
+    public Expr init;
+    public Span span;
+}
+
 // What `routine` in front of a function says: it may be started as a task.
 public type Routine {
+    // The values the routine shows while it runs: `routine<float progress = 0.0>`.
+    public List<LiveDecl> lives;
     // The size of the stack of the task in kilobytes, if it is written: a whole
     // number or a constant. After constants are put in, a whole number.
     public heap<Expr>? stack_size;
@@ -289,6 +300,7 @@ extend InterfaceDecl with Deepcopy auto;
 extend ExtendDecl with Deepcopy auto;
 extend RetSpec with Deepcopy auto;
 extend FnDecl with Deepcopy auto;
+extend LiveDecl with Deepcopy auto;
 extend Routine with Deepcopy auto;
 extend Param with Deepcopy auto;
 extend ParamKind with Deepcopy auto;
@@ -402,7 +414,8 @@ public enum ExprKind {
     heap<Closure> Closure,
     // `invoke work(1) in tasks`: starts the call of a routine as a task. Without a
     // group the task belongs to the function.
-    (heap<Expr>, heap<Expr>?) Invoke,
+    // `invoke<progress> work(1)` names where the live values of the routine are kept.
+    (heap<Expr>, heap<Expr>?, List<Expr>) Invoke,
     // `wait tasks`, `wait handle`, `wait invoke work(1)`.
     heap<Expr> Wait,
     // `for field in self { ... }` in an `auto` method: the body, once for every

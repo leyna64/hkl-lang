@@ -40,6 +40,9 @@ pub struct TypeInfo {
     pub switches: HashMap<Span, Naming>,
     /// What becomes of the result of each `invoke`, by where the `invoke` is written.
     pub invokes: HashMap<Span, InvokeKind>,
+    /// The places of type `live<T>` that are read like a `T`: what is used there is a
+    /// copy of the value as it is at that moment.
+    pub live_reads: HashSet<Span>,
 }
 
 /// What becomes of the result of the task an `invoke` starts.
@@ -116,6 +119,9 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
         iterations: HashSet::new(),
         switches: HashMap::new(),
         invokes: HashMap::new(),
+        live_reads: HashSet::new(),
+        keep_live: false,
+        called_lives: Vec::new(),
         invoke_as: HashMap::new(),
         called_routine: None,
         naming: Naming::View,
@@ -130,7 +136,7 @@ pub fn check_types(module: &Module, block_modes: &HashMap<Span, Mode>) -> (Vec<D
     }
     c.finish_generics();
     c.diags.sort_by_key(|d| d.span.start);
-    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations, switches: c.switches, invokes: c.invokes })
+    (c.diags, TypeInfo { types: c.types, call_maps: c.call_maps, copy_moves: c.copy_moves, iterations: c.iterations, switches: c.switches, invokes: c.invokes, live_reads: c.live_reads })
 }
 
 // ----- types -----
@@ -564,6 +570,8 @@ struct Sig {
     id: usize,
     /// The function is a `routine`.
     routine: bool,
+    /// The types of the live values of a routine.
+    lives: Vec<Ty>,
     /// The interfaces each generic parameter must implement.
     bounds: HashMap<String, Vec<String>>,
 }
@@ -681,6 +689,11 @@ struct Checker<'a> {
     iterations: HashSet<Span>,
     switches: HashMap<Span, Naming>,
     invokes: HashMap<Span, InvokeKind>,
+    live_reads: HashSet<Span>,
+    /// The expression checked next is wanted as the `live<T>` it is, not read.
+    keep_live: bool,
+    /// The types of the live values of the function that was called last.
+    called_lives: Vec<Ty>,
     /// What the place an `invoke` stands in makes of its result. One that is not here
     /// gives a handle.
     invoke_as: HashMap<Span, InvokeKind>,
@@ -803,7 +816,11 @@ impl<'a> Checker<'a> {
         }
         let id = info.decl as *const FnDecl as usize;
         let routine = info.decl.routine.is_some();
-        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, variadic: info.decl.variadic, id, routine, bounds }
+        let lives = match &info.decl.routine {
+            Some(routine) => routine.lives.iter().map(|live| self.lower(&live.ty, &tparams, self_ty.as_ref())).collect(),
+            None => Vec::new(),
+        };
+        Sig { tparams, own: own.len(), self_mode, params, ret, is_extern: info.is_extern, variadic: info.decl.variadic, id, routine, lives, bounds }
     }
 
     // ----- collecting declarations -----
@@ -1031,6 +1048,21 @@ impl<'a> Checker<'a> {
         }
         let Some(body) = &info.decl.body else { return };
         self.scopes = vec![scope];
+        // The live values of a routine are variables of it that can be assigned to.
+        if let Some(routine) = &info.decl.routine {
+            for (live, ty) in routine.lives.iter().zip(&sig.lives) {
+                self.type_bounds(ty, live.ty.span);
+                let actual = self.infer(&live.init);
+                self.coerce(ty, &actual, live.init.span);
+                if !self.plainly_copyable(ty) {
+                    self.err(
+                        format!("whoever looks at a live value gets a copy of it, so its type must be one that can be copied, and `{ty}` is not"),
+                        live.ty.span,
+                    );
+                }
+                self.declare(&live.name, ty.clone(), true);
+            }
+        }
 
         let end = self.block(body);
         let wanted = strip(&self.ret).clone();
@@ -1169,11 +1201,27 @@ impl<'a> Checker<'a> {
     }
 
     /// `invoke work(1) in tasks`: starts the call of a routine as a task.
-    fn invoke(&mut self, call: &'a Expr, group: Option<&'a Expr>, span: Span) -> Ty {
+    fn invoke(&mut self, call: &'a Expr, group: Option<&'a Expr>, lives: &'a [Expr], span: Span) -> Ty {
         let kind = self.invoke_as.remove(&span).unwrap_or(InvokeKind::Handle);
         self.called_routine = None;
         self.called_params = None;
+        self.called_lives = Vec::new();
         let ret = self.infer(call);
+        // `invoke<progress> work()`: where the live values of the task are kept.
+        let shown = std::mem::take(&mut self.called_lives);
+        if !lives.is_empty() && lives.len() != shown.len() {
+            let plural = if shown.len() == 1 { "" } else { "s" };
+            self.err(format!("this routine has {} live value{plural}, but {} were named", shown.len(), lives.len()), call.span);
+        }
+        for (i, live) in lives.iter().enumerate() {
+            self.keep_live = true;
+            let found = self.infer(live);
+            let Some(wanted) = shown.get(i) else { continue };
+            let fits = matches!(strip(&found), Ty::Named(name, args) if name == "Live" && args.len() == 1 && assignable(&args[0], wanted) && assignable(wanted, &args[0]));
+            if !fits && *strip(&found) != Ty::Unknown {
+                self.err(format!("this live value is a `{wanted}`, so it is kept in a `live<{wanted}>`, not in a `{}`", strip(&found)), live.span);
+            }
+        }
         // A generic routine is checked here, where the types it is used with are known.
         if let Some((params, true)) = self.called_params.take() {
             for param in &params {
@@ -1472,7 +1520,8 @@ impl<'a> Checker<'a> {
     // ----- expressions -----
 
     fn infer(&mut self, expr: &'a Expr) -> Ty {
-        let ty = self.infer_inner(expr);
+        let keep_live = std::mem::replace(&mut self.keep_live, false);
+        let mut ty = self.infer_inner(expr);
         self.types.insert(expr.span, ty.clone());
         // Remember which variables and parts of them can simply be copied. Used as the
         // value of a block or a `return`, such a one stays; any other is moved.
@@ -1480,6 +1529,19 @@ impl<'a> Checker<'a> {
             expr.kind,
             ExprKind::Path(_) | ExprKind::SelfValue | ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. }
         );
+        // A `live<T>` is read like a `T`: what is used is a copy of its value.
+        // Not `self`: inside its own methods a `live<T>` is the thing itself.
+        if is_place && !keep_live && !matches!(expr.kind, ExprKind::SelfValue) {
+            let shown = match strip(&ty) {
+                Ty::Named(name, args) if name == "Live" && args.len() == 1 => Some(args[0].clone()),
+                _ => None,
+            };
+            if let Some(shown) = shown {
+                self.live_reads.insert(expr.span);
+                self.copy_moves.insert(expr.span);
+                ty = shown;
+            }
+        }
         if is_place && self.plainly_copyable(strip(&ty)) {
             self.copy_moves.insert(expr.span);
         }
@@ -1559,6 +1621,8 @@ impl<'a> Checker<'a> {
                 to
             }
             ExprKind::Mode { mode, expr: inner } => {
+                // `ref progress` is the `live<T>` itself.
+                self.keep_live = matches!(mode, Mode::Ref | Mode::Borrow);
                 let ty = self.infer(inner);
                 self.apply_mode(*mode, inner, ty, expr.span)
             }
@@ -1707,7 +1771,7 @@ impl<'a> Checker<'a> {
                 void()
             }
             ExprKind::Switch { subject, arms } => self.switch(subject, arms, expr.span),
-            ExprKind::Invoke { call, group } => self.invoke(call, group.as_deref(), expr.span),
+            ExprKind::Invoke { call, group, lives } => self.invoke(call, group.as_deref(), lives, expr.span),
             ExprKind::Wait(inner) => {
                 // `wait invoke work()` starts the task and waits for it right away.
                 if matches!(inner.kind, ExprKind::Invoke { .. }) {
@@ -1951,6 +2015,7 @@ impl<'a> Checker<'a> {
         // For an `invoke`: what was called. Set last, after the arguments, which may
         // be calls themselves.
         self.called_routine = Some(sig.routine && !sig.is_extern);
+        self.called_lives = sig.lives.iter().map(|live| subst(live, &map)).collect();
         self.called_params = Some((sig.params.iter().map(|param| subst(param, &map)).collect(), !sig.tparams.is_empty()));
         subst(&sig.ret, &map)
     }
@@ -2849,6 +2914,7 @@ impl<'a> Checker<'a> {
                 variadic: false,
                 id: 0,
                 routine: false,
+                lives: Vec::new(),
                 bounds: HashMap::new(),
             };
             return Method::Found(sig, HashMap::new());
