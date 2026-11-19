@@ -19,8 +19,7 @@ assert.deepStrictEqual(buildArgs(file, 'out', 'release'), ['build', file, '-o', 
 // The compiler that comes with the extension is preferred over a local build.
 const candidates = compilerCandidates(path.join('ext'), [path.join('folder')]);
 assert.ok(candidates[0].startsWith(path.join('ext', 'server')));
-assert.ok(candidates.some((c) => c.startsWith(path.join('folder', 'target', 'release'))));
-assert.ok(candidates.some((c) => c.startsWith(path.join('folder', 'target', 'debug'))));
+assert.ok(candidates.includes(path.join('folder', 'build', `hklc${exeSuffix}`)));
 
 // The debugger that takes over depends on the platform and on what is installed.
 const launch = { name: 'Run', exe: 'main.exe', args: ['a'], cwd: 'dir', stopAtEntry: false };

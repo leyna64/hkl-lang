@@ -82,12 +82,12 @@
         "hkl.server.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the hkl-lsp program. Empty: use the one that comes with the extension, then one built in lsp/server/target, then `hkl-lsp` on the PATH."
+          "description": "Path to the hkl-lsp program. Empty: use the one that comes with the extension, then one built in the hkl source tree (build/hkl-lsp.exe), then `hkl-lsp` on the PATH."
         },
         "hkl.compiler.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the hklc compiler, used to build, run and debug. Empty: use the one that comes with the extension, then one built in the hkl source tree (target/release, target/debug), then `hklc` on the PATH."
+          "description": "Path to the hklc compiler, used to build, run and debug. Empty: use the one that comes with the extension, then one built in the hkl source tree (build/hklc.exe), then `hklc` on the PATH."
         }
       }
     },

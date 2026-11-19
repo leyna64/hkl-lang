@@ -1,0 +1,998 @@
+// Language server for hkl. Speaks the Language Server Protocol over the input and
+// the output.
+//
+// - `analysis.hkl` runs the compiler's front end: errors, warnings, expression types, outline.
+// - `scan.hkl` works from tokens alone: colours, go-to-definition, completion.
+// - `text.hkl` converts positions.
+// - `json.hkl` reads and writes the messages, `wire.hkl` frames them, `uri.hkl`
+//   turns `file:` URIs into paths and back.
+//
+// Unlike the Rust server, which read messages on a thread of their own and checked
+// edited documents only once no more messages were waiting, this server is
+// synchronous: it reads a message, handles it, and then checks and publishes every
+// document that was edited, before it reads the next one. Requests are answered
+// from the check of the newest text in both.
+
+import std::env;
+import std::io;
+import std::list;
+import std::map;
+import std::process;
+import std::string;
+import std::text;
+import hklc::stdlib;
+import hklc::token;
+import analysis;
+import json;
+import scan;
+import text;
+import uri;
+import wire;
+
+// What `--version` and `initialize` say (the version of the Rust server's `Cargo.toml`).
+const str lsp_version = "0.1.0";
+
+// A module the document imports itself, as far as the editor features need it. The
+// modules those import are not listed: a file only sees what it imports directly.
+type LspImportedDoc {
+    // `none` for a module of the standard library: it is part of the compiler and
+    // has no file to open.
+    String? uri;
+    // How messages name the module: `geometry/shapes.hkl`, `std/text.hkl`.
+    String name;
+    String source;
+    LineIndex index;
+    Scan scan;
+    // The `import` statement of the document that names this module.
+    int statement_start;
+    int statement_end;
+}
+
+type LspDoc {
+    String uri;
+    String source;
+    JsonValue version;
+    LineIndex index;
+    // Where the document is on disk; empty for one that was never saved.
+    String path;
+    // Whether `analysis` and `scan` are the check of exactly this `source`; false after
+    // an edit until it is checked again. (Rust: `Option<Analysis>`, `Option<Scan>`.)
+    bool checked;
+    LspAnalysis analysis;
+    Scan scan;
+    // The outline and the imports from the last time the document parsed.
+    List<LspSymbol> outline;
+    List<LspImportedDoc> imports;
+}
+
+type LspServer {
+    // The open documents, in the order they were opened.
+    List<LspDoc> docs;
+    // Documents edited since their problems were last published, sorted by URI.
+    List<String> dirty;
+    bool shutting_down;
+    // The scan of the built-in declarations, worked out once.
+    Scan builtin;
+}
+
+LspAnalysis lsp_no_analysis() {
+    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>());
+}
+
+Scan lsp_no_scan() {
+    return new Scan(new List<Token>(), new List<Highlight>(), new List<ScanDecl>());
+}
+
+LspDoc lsp_doc_new(ref str uri, move String source, move JsonValue version) {
+    LineIndex index = new LineIndex(ref source);
+    mut String path = new String("");
+    switch by uri_to_path(ref uri) {
+        some found => {
+            path = new String(ref found);
+        }
+        none => {}
+    }
+    return new LspDoc(new String(ref uri), move source, move version, move index, move path, false, lsp_no_analysis(), lsp_no_scan(), new List<LspSymbol>(), new List<LspImportedDoc>());
+}
+
+// The place of a document in the list, or -1.
+int lsp_doc_at(ref LspServer server, ref str uri) {
+    for (int i in 0..(ref server.docs).len()) {
+        if (ref server.docs[i].uri).equals(ref uri) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+JsonValue lsp_position(ref LinePosition at) {
+    return json_put(json_put(json_object(), "line", json_of_int(copy at.line)), "character", json_of_int(copy at.character));
+}
+
+JsonValue lsp_range(ref LineIndex index, ref str source, copy int start, copy int end) {
+    LinePosition first = (ref index).position(ref source, copy start);
+    LinePosition last = (ref index).position(ref source, copy end);
+    return json_put(json_put(json_object(), "start", lsp_position(ref first)), "end", lsp_position(ref last));
+}
+
+JsonValue lsp_doc_range(ref LspDoc doc, copy int start, copy int end) {
+    return lsp_range(ref doc.index, ref doc.source, copy start, copy end);
+}
+
+// A whole number of the request, as Rust's `as_u64().unwrap_or(0)`.
+int lsp_count(ref JsonValue value) {
+    if !json_is_number(ref value) {
+        return 0;
+    }
+    int n = json_int(ref value);
+    return if n < 0 { 0; } else { copy n; };
+}
+
+// The byte offset of the `position` in a request's parameters.
+int lsp_doc_offset(ref LspDoc doc, ref JsonValue params) {
+    int line = lsp_count(json_path(ref params, "position.line"));
+    int character = lsp_count(json_path(ref params, "position.character"));
+    return (ref doc.index).offset(ref doc.source, copy line, copy character);
+}
+
+// Every declaration the document can see: its own first, then those of the files
+// it imports, then the built-in ones. (Copies; Rust gave an iterator of references.)
+List<ScanDecl> lsp_visible_decls(ref LspServer server, ref LspDoc doc) {
+    mut List<ScanDecl> out = new List<ScanDecl>();
+    for (int i in 0..(ref doc.scan.decls).len()) {
+        (borrow out).push(deep doc.scan.decls[i]);
+    }
+    for (int k in 0..(ref doc.imports).len()) {
+        for (int i in 0..(ref doc.imports[k].scan.decls).len()) {
+            (borrow out).push(deep doc.imports[k].scan.decls[i]);
+        }
+    }
+    for (int i in 0..(ref server.builtin.decls).len()) {
+        (borrow out).push(deep server.builtin.decls[i]);
+    }
+    return out;
+}
+
+// ----- transport -----
+
+void lsp_send(ref JsonValue message) {
+    String body = json_to_text(ref message);
+    wire_write(ref body);
+}
+
+void lsp_reply(move JsonValue id, move JsonValue result) {
+    JsonValue message = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "id", move id), "result", move result);
+    lsp_send(ref message);
+}
+
+void lsp_reply_error(move JsonValue id, copy int code, ref str message) {
+    JsonValue problem = json_put(json_put(json_object(), "code", json_of_int(copy code)), "message", json_of_str(ref message));
+    JsonValue whole = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "id", move id), "error", move problem);
+    lsp_send(ref whole);
+}
+
+void lsp_notify(ref str method, move JsonValue params) {
+    JsonValue message = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "method", json_of_str(ref method)), "params", move params);
+    lsp_send(ref message);
+}
+
+// ----- checking -----
+
+// Whether `a` sorts before `b`, byte for byte.
+bool lsp_less(ref str a, ref str b) {
+    int la = (ref a).len();
+    int lb = (ref b).len();
+    mut int i = 0;
+    while i < la && i < lb {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    return la < lb;
+}
+
+// Adds a URI to the edited documents, keeping them sorted and each once.
+void lsp_mark_dirty(borrow LspServer server, ref str uri) {
+    int count = (ref server.dirty).len();
+    mut int at = 0;
+    while at < count && lsp_less((ref server.dirty[at]).as_str(), ref uri) {
+        at += 1;
+    }
+    if at < count && (ref server.dirty[at]).equals(ref uri) {
+        return;
+    }
+    (borrow server.dirty).insert(copy at, new String(ref uri));
+}
+
+void lsp_unmark_dirty(borrow LspServer server, ref str uri) {
+    for (int i in 0..(ref server.dirty).len()) {
+        if (ref server.dirty[i]).equals(ref uri) {
+            String gone = (borrow server.dirty).remove(copy i);
+            return;
+        }
+    }
+}
+
+// The URI an imported file is known by: the one the editor opened it with, if it is
+// open, otherwise one made from its path.
+String lsp_uri_of(ref Map<String, String> open_uris, ref str path) {
+    String key = path_key(ref path);
+    if (ref open_uris).contains(ref key) {
+        return new String(ref (ref open_uris).at(ref key));
+    }
+    return path_to_uri(ref path);
+}
+
+// Checks a document, unless its text has been checked already.
+void lsp_check(borrow LspServer server, ref str uri) {
+    int at = lsp_doc_at(ref server, ref uri);
+    if at < 0 || server.docs[at].checked {
+        return;
+    }
+    // Imported files are read from the editor when they are open there.
+    mut LspOpenFiles open = new Map<String, String>();
+    mut Map<String, String> open_uris = new Map<String, String>();
+    for (int i in 0..(ref server.docs).len()) {
+        if (ref server.docs[i].path).len() > 0 {
+            (borrow open).insert(path_key(ref server.docs[i].path), new String(ref server.docs[i].source));
+            (borrow open_uris).insert(path_key(ref server.docs[i].path), new String(ref server.docs[i].uri));
+        }
+    }
+    mut LspAnalysis analysis = lsp_analyze_guarded(ref server.docs[at].source, ref server.docs[at].path, ref open);
+    // While the syntax is broken, the last outline and imports stay.
+    List<LspSymbol>? symbols = replace(borrow analysis.symbols, none);
+    switch by move symbols {
+        some outline => {
+            mut List<LspImportedDoc> imports = new List<LspImportedDoc>();
+            List<ScanDecl> nothing = new List<ScanDecl>();
+            for (int k in 0..(ref analysis.imports).len()) {
+                ref LspImported file = ref analysis.imports[k];
+                if !file.direct {
+                    continue;
+                }
+                // An open file keeps the URI the editor knows it by.
+                mut String? file_uri = none;
+                switch by file.path {
+                    some path => {
+                        file_uri = lsp_uri_of(ref open_uris, ref path);
+                    }
+                    none => {}
+                }
+                (borrow imports).push(new LspImportedDoc(
+                    move file_uri,
+                    new String(ref file.name),
+                    new String(ref file.text),
+                    new LineIndex(ref file.text),
+                    scan_file(ref file.text, ref server.builtin, ref nothing),
+                    copy file.via_start,
+                    copy file.via_end));
+            }
+            server.docs[at].outline = move outline;
+            server.docs[at].imports = move imports;
+        }
+        none => {}
+    }
+    mut List<ScanDecl> imported = new List<ScanDecl>();
+    for (int k in 0..(ref server.docs[at].imports).len()) {
+        for (int i in 0..(ref server.docs[at].imports[k].scan.decls).len()) {
+            (borrow imported).push(deep server.docs[at].imports[k].scan.decls[i]);
+        }
+    }
+    Scan scanned = scan_file(ref server.docs[at].source, ref server.builtin, ref imported);
+    server.docs[at].scan = move scanned;
+    server.docs[at].analysis = move analysis;
+    server.docs[at].checked = true;
+}
+
+// An edit to one file can change what is right in the files that import it, so
+// every open document is checked again.
+void lsp_invalidate_all(borrow LspServer server) {
+    for (int i in 0..(ref server.docs).len()) {
+        server.docs[i].checked = false;
+        server.docs[i].analysis = lsp_no_analysis();
+        server.docs[i].scan = lsp_no_scan();
+        String uri = new String(ref server.docs[i].uri);
+        lsp_mark_dirty(borrow server, ref uri);
+    }
+}
+
+JsonValue lsp_diagnostics(ref LspDoc doc) {
+    mut JsonValue diagnostics = json_array();
+    for (int i in 0..(ref doc.analysis.problems).len()) {
+        ref LspProblem p = ref doc.analysis.problems[i];
+        int severity = if p.warning { 2; } else { 1; };
+        JsonValue one = json_put(json_put(json_put(json_put(json_object(),
+            "range", lsp_doc_range(ref doc, copy p.start, copy p.end)),
+            "severity", json_of_int(copy severity)),
+            "source", json_of_str("hkl")),
+            "message", json_of_str(ref p.message));
+        json_push(borrow diagnostics, move one);
+    }
+    return json_put(json_put(json_put(json_object(), "uri", json_of_str(ref doc.uri)), "version", json_copy(ref doc.version)), "diagnostics", move diagnostics);
+}
+
+// Checks every edited document and publishes its errors and warnings.
+void lsp_publish_dirty(borrow LspServer server) {
+    List<String> dirty = replace(borrow server.dirty, new List<String>());
+    for (int k in 0..(ref dirty).len()) {
+        lsp_check(borrow server, ref dirty[k]);
+        int at = lsp_doc_at(ref server, ref dirty[k]);
+        if at < 0 {
+            continue;
+        }
+        JsonValue params = lsp_diagnostics(ref server.docs[at]);
+        lsp_notify("textDocument/publishDiagnostics", move params);
+    }
+}
+
+// ----- messages -----
+
+void lsp_handle(borrow LspServer server, ref JsonValue message) {
+    str method = json_text(json_get(ref message, "method"));
+    ref JsonValue params = json_get(ref message, "params");
+    str uri = json_text(json_path(ref message, "params.textDocument.uri"));
+    if json_is_null(json_get(ref message, "id")) {
+        lsp_notification(borrow server, ref method, ref params, ref uri);
+        return;
+    }
+    JsonValue id = json_copy(json_get(ref message, "id"));
+    if (ref method).len() == 0 {
+        return; // A response to a request of ours; the server sends none that need one.
+    }
+
+    if method == "initialize" {
+        lsp_reply(move id, lsp_capabilities());
+        return;
+    }
+    if method == "shutdown" {
+        server.shutting_down = true;
+        lsp_reply(move id, json_null());
+        return;
+    }
+    bool known = method == "textDocument/semanticTokens/full" || method == "textDocument/hover"
+        || method == "textDocument/definition" || method == "textDocument/documentSymbol"
+        || method == "textDocument/completion";
+    if !known {
+        lsp_reply_error(move id, -32601, ref format "hkl-lsp does not handle `{method}`");
+        return;
+    }
+    // A request about a document, which is checked first if it was edited.
+    lsp_check(borrow server, ref uri);
+    int at = lsp_doc_at(ref server, ref uri);
+    if at < 0 {
+        lsp_reply(move id, json_null());
+        return;
+    }
+    JsonValue result = lsp_answer(ref server, ref server.docs[at], ref method, ref params, ref uri);
+    lsp_reply(move id, move result);
+}
+
+JsonValue lsp_answer(ref LspServer server, ref LspDoc doc, ref str method, ref JsonValue params, ref str uri) {
+    if method == "textDocument/semanticTokens/full" {
+        return lsp_semantic_tokens(ref doc);
+    }
+    if method == "textDocument/hover" {
+        return lsp_hover(ref server, ref doc, ref params);
+    }
+    if method == "textDocument/definition" {
+        return lsp_definition(ref doc, ref params, ref uri);
+    }
+    if method == "textDocument/documentSymbol" {
+        return lsp_document_symbols(ref doc);
+    }
+    return lsp_completion(ref server, ref doc, ref params);
+}
+
+void lsp_notification(borrow LspServer server, ref str method, ref JsonValue params, ref str uri) {
+    if method == "textDocument/didOpen" {
+        ref JsonValue document = json_get(ref params, "textDocument");
+        String source = new String(json_text(json_get(ref document, "text")));
+        LspDoc doc = lsp_doc_new(ref uri, move source, json_copy(json_get(ref document, "version")));
+        int at = lsp_doc_at(ref server, ref uri);
+        if at < 0 {
+            (borrow server.docs).push(move doc);
+        } else {
+            server.docs[at] = move doc;
+        }
+        lsp_invalidate_all(borrow server);
+        return;
+    }
+    if method == "textDocument/didChange" {
+        // The server asks for full-document sync, so the last change is the whole text.
+        ref JsonValue changes = json_get(ref params, "contentChanges");
+        int count = json_len(ref changes);
+        if !json_is_array(ref changes) || count == 0 {
+            return;
+        }
+        ref JsonValue last = json_item(ref changes, count - 1);
+        if !json_is_text(json_get(ref last, "text")) {
+            return;
+        }
+        String source = new String(json_text(json_get(ref last, "text")));
+        mut LspDoc doc = lsp_doc_new(ref uri, move source, json_copy(json_path(ref params, "textDocument.version")));
+        int at = lsp_doc_at(ref server, ref uri);
+        if at < 0 {
+            (borrow server.docs).push(move doc);
+        } else {
+            doc.outline = replace(borrow server.docs[at].outline, new List<LspSymbol>());
+            doc.imports = replace(borrow server.docs[at].imports, new List<LspImportedDoc>());
+            server.docs[at] = move doc;
+        }
+        lsp_invalidate_all(borrow server);
+        return;
+    }
+    if method == "textDocument/didClose" {
+        // The other documents see the file as it is on disk again.
+        int at = lsp_doc_at(ref server, ref uri);
+        if at >= 0 {
+            LspDoc gone = (borrow server.docs).remove(copy at);
+        }
+        lsp_unmark_dirty(borrow server, ref uri);
+        lsp_invalidate_all(borrow server);
+        JsonValue cleared = json_put(json_put(json_object(), "uri", json_of_str(ref uri)), "diagnostics", json_array());
+        lsp_notify("textDocument/publishDiagnostics", move cleared);
+        return;
+    }
+}
+
+// A list of texts as a JSON array.
+JsonValue lsp_texts(ref List<str> names) {
+    mut JsonValue out = json_array();
+    for (int i in 0..(ref names).len()) {
+        json_push(borrow out, json_of_str(ref names[i]));
+    }
+    return out;
+}
+
+JsonValue lsp_capabilities() {
+    List<str> types = token_types();
+    List<str> modifiers = token_modifiers();
+    JsonValue legend = json_put(json_put(json_object(), "tokenTypes", lsp_texts(ref types)), "tokenModifiers", lsp_texts(ref modifiers));
+    JsonValue tokens = json_put(json_put(json_put(json_object(), "legend", move legend), "full", json_of_bool(true)), "range", json_of_bool(false));
+    JsonValue triggers = json_append(json_append(json_array(), json_of_str(".")), json_of_str(":"));
+    JsonValue sync = json_put(json_put(json_object(), "openClose", json_of_bool(true)), "change", json_of_int(1));
+    mut JsonValue capabilities = json_object();
+    json_set(borrow capabilities, "textDocumentSync", move sync);
+    json_set(borrow capabilities, "hoverProvider", json_of_bool(true));
+    json_set(borrow capabilities, "definitionProvider", json_of_bool(true));
+    json_set(borrow capabilities, "documentSymbolProvider", json_of_bool(true));
+    json_set(borrow capabilities, "completionProvider", json_put(json_object(), "triggerCharacters", move triggers));
+    json_set(borrow capabilities, "semanticTokensProvider", move tokens);
+    JsonValue info = json_put(json_put(json_object(), "name", json_of_str("hkl-lsp")), "version", json_of_str(ref lsp_version));
+    return json_put(json_put(json_object(), "capabilities", move capabilities), "serverInfo", move info);
+}
+
+// ----- requests -----
+
+JsonValue lsp_semantic_tokens(ref LspDoc doc) {
+    mut List<int> data = new List<int>();
+    mut int last_line = 0;
+    mut int last_col = 0;
+    for (int i in 0..(ref doc.scan.highlights).len()) {
+        ref Highlight h = ref doc.scan.highlights[i];
+        LinePosition at = (ref doc.index).position(ref doc.source, copy h.start);
+        // Highlighted tokens are names, keywords and numbers: ASCII, on one line.
+        int length = h.end - h.start;
+        int delta_line = at.line - last_line;
+        int delta_col = if delta_line == 0 { at.character - last_col; } else { copy at.character; };
+        (borrow data).push(copy delta_line);
+        (borrow data).push(copy delta_col);
+        (borrow data).push(copy length);
+        (borrow data).push(scan_kind_index(copy h.kind));
+        (borrow data).push(copy h.mods);
+        last_line = copy at.line;
+        last_col = copy at.character;
+    }
+    return json_put(json_object(), "data", json_of_ints(ref data));
+}
+
+// Whether a text holds a line break.
+bool lsp_has_newline(ref str source) {
+    for (int i in 0..(ref source).len()) {
+        if source[i] == 10 {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Adds the declaration lines of `decls` (found in `source`, of the module `module` or
+// "" for none) to the hover, each line once and at most four.
+void lsp_hover_decls(ref List<ScanDecl> decls, ref str source, ref str module, borrow List<String> seen, borrow List<String> lines) {
+    for (int i in 0..(ref decls).len()) {
+        ref ScanDecl decl = ref decls[i];
+        if decl.kind == ScanKind::Parameter || decl.kind == ScanKind::TypeParameter {
+            continue;
+        }
+        String line = lsp_declaration_line(ref source, copy decl.start);
+        if (ref seen).contains(ref line) {
+            continue;
+        }
+        (borrow seen).push(new String(ref line));
+        if (ref seen).len() <= 4 {
+            String from = if (ref module).len() == 0 { new String(""); } else { format "\n\nfrom `{module}`"; };
+            (borrow lines).push(format "```hkl\n{line}\n```{from}");
+        }
+    }
+}
+
+JsonValue lsp_hover(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
+    int offset = lsp_doc_offset(ref doc, ref params);
+    mut int found = -1;
+    switch by (ref doc.scan).token_at(copy offset) {
+        some index => {
+            found = copy index;
+        }
+        none => {}
+    }
+    if found < 0 {
+        return json_null();
+    }
+    int start = copy doc.scan.tokens[found].span.start;
+    int end = copy doc.scan.tokens[found].span.end;
+
+    mut List<String> lines = new List<String>();
+    // The innermost typed expression around the token: for `point` in `point.x` that is
+    // `point`, not the whole member access.
+    mut int best = -1;
+    for (int k in 0..(ref doc.analysis.types).len()) {
+        ref LspTypeAt t = ref doc.analysis.types[k];
+        if t.start <= start && end <= t.end {
+            if best < 0 || t.end - t.start < doc.analysis.types[best].end - doc.analysis.types[best].start {
+                best = copy k;
+            }
+        }
+    }
+    if best >= 0 {
+        ref LspTypeAt typed = ref doc.analysis.types[best];
+        str whole = (ref doc.source).as_str();
+        str source = whole[typed.start..typed.end];
+        String label = if (ref source).len() <= 60 && !lsp_has_newline(ref source) { format "{source}: "; } else { new String(""); };
+        ref String ty = ref typed.ty;
+        (borrow lines).push(format "```hkl\n{label}{ty}\n```");
+    }
+    switch by doc.scan.tokens[found].tok {
+        Tok::Keyword kw => {
+            str note = lsp_keyword_note(copy kw);
+            if (ref note).len() > 0 {
+                (borrow lines).push(new String(ref note));
+            }
+        }
+        default => {}
+    }
+    // A declaration says more than a bare type: the document's own, else an imported
+    // file's, else the built-in ones.
+    switch by (ref doc.scan).name_at(copy offset) {
+        some name => {
+            mut List<String> seen = new List<String>();
+            List<ScanDecl> own = (ref doc.scan).find(ref name, copy offset);
+            lsp_hover_decls(ref own, ref doc.source, "", borrow seen, borrow lines);
+            for (int k in 0..(ref doc.imports).len()) {
+                ref LspImportedDoc file = ref doc.imports[k];
+                List<ScanDecl> theirs = (ref file.scan).find(ref name, none);
+                lsp_hover_decls(ref theirs, ref file.source, ref file.name, borrow seen, borrow lines);
+            }
+            List<ScanDecl> library = (ref server.builtin).find(ref name, none);
+            lsp_hover_decls(ref library, std_text("builtin"), "", borrow seen, borrow lines);
+        }
+        none => {}
+    }
+    if (ref lines).len() == 0 {
+        return json_null();
+    }
+    mut String value = new String("");
+    for (int i in 0..(ref lines).len()) {
+        if i > 0 {
+            (borrow value).push_str("\n\n");
+        }
+        (borrow value).push_str(ref lines[i]);
+    }
+    JsonValue contents = json_put(json_put(json_object(), "kind", json_of_str("markdown")), "value", json_of_string(move value));
+    return json_put(json_put(json_object(), "contents", move contents), "range", lsp_doc_range(ref doc, copy start, copy end));
+}
+
+// Whether a byte is a space, a tab or a line break, as Rust's `trim` sees ASCII.
+bool lsp_blank(copy uint8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
+}
+
+// The source line a declaration stands on, without the opening `{`.
+String lsp_declaration_line(ref str source, copy int at) {
+    int length = (ref source).len();
+    int from = if at > length { copy length; } else { copy at; };
+    mut int line_start = copy from;
+    while line_start > 0 && source[line_start - 1] != 10 {
+        line_start -= 1;
+    }
+    mut int line_end = copy from;
+    while line_end < length && source[line_end] != 10 {
+        line_end += 1;
+    }
+    mut int first = copy line_start;
+    mut int last = copy line_end;
+    while first < last && lsp_blank(copy source[first]) {
+        first += 1;
+    }
+    while last > first && lsp_blank(copy source[last - 1]) {
+        last -= 1;
+    }
+    while last > first && source[last - 1] == '{' {
+        last -= 1;
+    }
+    while last > first && lsp_blank(copy source[last - 1]) {
+        last -= 1;
+    }
+    return new String(source[first..last]);
+}
+
+// What hover says about a keyword; "" for one it says nothing about.
+str lsp_keyword_note(copy Kw kw) {
+    return switch by kw {
+        Kw::Copy => "`copy`: a shallow copy; the caller keeps the original. Only for types that own no resource.",
+        Kw::Deep => "`deep`: a deep copy. The type must implement `Deepcopy`.",
+        Kw::Ref => "`ref`: a shared read-only reference.",
+        Kw::Borrow => "`borrow`: an exclusive mutable reference. The variable must be `mut`.",
+        Kw::Move => "`move`: ownership transfers; the caller cannot use the value afterwards.",
+        Kw::Mode => "`mode M { }` or `mode M (a, b) { }`: gives variables written without a mode the mode `M` inside the block.",
+        Kw::Mut => "`mut`: makes a variable changeable. Variables are immutable by default.",
+        Kw::New => "`new T(args)`: calls the constructor of `T`. It has nothing to do with allocation.",
+        Kw::Heap => "`heap`: guaranteed heap allocation; the value is an owning `heap<T>`.",
+        Kw::Stack => "`stack`: guaranteed stack allocation; a compile error if impossible.",
+        Kw::Dynamic => "`dynamic<...>`: the compiler generates one specialised copy of the code per enum variant.",
+        Kw::Function => "`function<Result(mode Type, ...)>`: a function as a value. There are no closures.",
+        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the `public` names of the modules it imports itself.",
+        Kw::Public => "`public`: visible in the files that import this one. Everything else is private to its file.",
+        Kw::Failable => "`failable<T>`, written `T?`: a `T` or nothing.",
+        Kw::Errorable => "`errorable<T, E>`, written `T!E` (`T!` for the built-in `Error`): a `T` or an error.",
+        Kw::Extend => "`extend T { }` adds methods to `T`; `extend T with I { }` implements the interface `I` for it.",
+        Kw::Auto => "`auto`: asks the compiler to generate the implementation of the interface.",
+        Kw::Switch => "`switch by value { ... }`: must be exhaustive. `default => ...` is the catch-all arm.",
+        Kw::By => "`switch by value { ... }`: must be exhaustive. `default => ...` is the catch-all arm.",
+        Kw::Unsafe => "`unsafe { }`: allows raw pointer use and calls to `extern` functions.",
+        Kw::NoneValue => "`none`: the empty value of a `T?`.",
+        default => "",
+    };
+}
+
+JsonValue lsp_location(ref str uri, move JsonValue range) {
+    return json_put(json_put(json_object(), "uri", json_of_str(ref uri)), "range", move range);
+}
+
+JsonValue lsp_definition(ref LspDoc doc, ref JsonValue params, ref str uri) {
+    int offset = lsp_doc_offset(ref doc, ref params);
+    // On an `import`, the file it names.
+    for (int k in 0..(ref doc.imports).len()) {
+        ref LspImportedDoc file = ref doc.imports[k];
+        if file.statement_start <= offset && offset <= file.statement_end {
+            switch by file.uri {
+                some file_uri => {
+                    JsonValue location = lsp_location(ref file_uri, lsp_range(ref file.index, ref file.source, 0, 0));
+                    return json_append(json_array(), move location);
+                }
+                none => {}
+            }
+            return json_null();
+        }
+    }
+    mut JsonValue locations = json_array();
+    switch by (ref doc.scan).name_at(copy offset) {
+        some name => {
+            List<ScanDecl> own = (ref doc.scan).find(ref name, copy offset);
+            for (int i in 0..(ref own).len()) {
+                json_push(borrow locations, lsp_location(ref uri, lsp_doc_range(ref doc, copy own[i].start, copy own[i].end)));
+            }
+            // What the document does not declare itself may come from a file it imports.
+            if (ref own).len() == 0 {
+                for (int k in 0..(ref doc.imports).len()) {
+                    ref LspImportedDoc file = ref doc.imports[k];
+                    switch by file.uri {
+                        some file_uri => {
+                            List<ScanDecl> found = (ref file.scan).find(ref name, none);
+                            for (int i in 0..(ref found).len()) {
+                                JsonValue range = lsp_range(ref file.index, ref file.source, copy found[i].start, copy found[i].end);
+                                json_push(borrow locations, lsp_location(ref file_uri, move range));
+                            }
+                        }
+                        none => {}
+                    }
+                }
+            }
+        }
+        none => {
+            return json_null();
+        }
+    }
+    if json_len(ref locations) == 0 {
+        return json_null();
+    }
+    return locations;
+}
+
+JsonValue lsp_symbol_json(ref LspDoc doc, ref LspSymbol symbol) {
+    // After an edit that broke the syntax the outline is the last good one, and
+    // its positions may lie past the end of the shorter text.
+    int length = (ref doc.source).len();
+    int end = if symbol.end < length { copy symbol.end; } else { copy length; };
+    int start = if symbol.start < end { copy symbol.start; } else { copy end; };
+    mut JsonValue children = json_array();
+    for (int i in 0..(ref symbol.children).len()) {
+        json_push(borrow children, lsp_symbol_json(ref doc, ref symbol.children[i]));
+    }
+    str name = if (ref symbol.name).len() == 0 { "?"; } else { (ref symbol.name).as_str(); };
+    mut JsonValue out = json_object();
+    json_set(borrow out, "name", json_of_str(ref name));
+    json_set(borrow out, "detail", json_of_str(ref symbol.detail));
+    json_set(borrow out, "kind", json_of_int(copy symbol.kind));
+    json_set(borrow out, "range", lsp_doc_range(ref doc, copy start, copy end));
+    json_set(borrow out, "selectionRange", lsp_doc_range(ref doc, copy start, copy end));
+    json_set(borrow out, "children", move children);
+    return out;
+}
+
+JsonValue lsp_document_symbols(ref LspDoc doc) {
+    mut JsonValue out = json_array();
+    for (int i in 0..(ref doc.outline).len()) {
+        json_push(borrow out, lsp_symbol_json(ref doc, ref doc.outline[i]));
+    }
+    return out;
+}
+
+const int complete_method = 2;
+const int complete_function = 3;
+const int complete_field = 5;
+const int complete_variable = 6;
+const int complete_interface = 8;
+const int complete_enum = 13;
+const int complete_keyword = 14;
+const int complete_enum_member = 20;
+const int complete_struct = 22;
+const int complete_type_parameter = 25;
+
+int lsp_completion_kind(copy ScanKind kind) {
+    return switch by kind {
+        ScanKind::Function => complete_function,
+        ScanKind::Method => complete_method,
+        ScanKind::Property => complete_field,
+        ScanKind::Struct => complete_struct,
+        ScanKind::Type => complete_struct,
+        ScanKind::Enum => complete_enum,
+        ScanKind::Interface => complete_interface,
+        ScanKind::EnumMember => complete_enum_member,
+        ScanKind::TypeParameter => complete_type_parameter,
+        ScanKind::Keyword => complete_keyword,
+        default => complete_variable,
+    };
+}
+
+// The keywords completion offers, in this order.
+List<Kw> lsp_keywords() {
+    mut List<Kw> out = new List<Kw>();
+    (borrow out).push(Kw::Type);
+    (borrow out).push(Kw::Enum);
+    (borrow out).push(Kw::Interface);
+    (borrow out).push(Kw::Extend);
+    (borrow out).push(Kw::With);
+    (borrow out).push(Kw::Auto);
+    (borrow out).push(Kw::Mut);
+    (borrow out).push(Kw::Mode);
+    (borrow out).push(Kw::New);
+    (borrow out).push(Kw::Return);
+    (borrow out).push(Kw::Switch);
+    (borrow out).push(Kw::By);
+    (borrow out).push(Kw::Default);
+    (borrow out).push(Kw::If);
+    (borrow out).push(Kw::Else);
+    (borrow out).push(Kw::While);
+    (borrow out).push(Kw::For);
+    (borrow out).push(Kw::In);
+    (borrow out).push(Kw::Break);
+    (borrow out).push(Kw::Continue);
+    (borrow out).push(Kw::Copy);
+    (borrow out).push(Kw::Deep);
+    (borrow out).push(Kw::Ref);
+    (borrow out).push(Kw::Borrow);
+    (borrow out).push(Kw::Move);
+    (borrow out).push(Kw::Dynamic);
+    (borrow out).push(Kw::Function);
+    (borrow out).push(Kw::Failable);
+    (borrow out).push(Kw::Errorable);
+    (borrow out).push(Kw::Heap);
+    (borrow out).push(Kw::Stack);
+    (borrow out).push(Kw::Ptr);
+    (borrow out).push(Kw::Import);
+    (borrow out).push(Kw::Public);
+    (borrow out).push(Kw::Unsafe);
+    (borrow out).push(Kw::Extern);
+    (borrow out).push(Kw::As);
+    (borrow out).push(Kw::True);
+    (borrow out).push(Kw::False);
+    (borrow out).push(Kw::NoneValue);
+    (borrow out).push(Kw::SelfValue);
+    (borrow out).push(Kw::Const);
+    (borrow out).push(Kw::Format);
+    (borrow out).push(Kw::Embed);
+    (borrow out).push(Kw::Routine);
+    (borrow out).push(Kw::Invoke);
+    (borrow out).push(Kw::Group);
+    (borrow out).push(Kw::Live);
+    (borrow out).push(Kw::Wait);
+    (borrow out).push(Kw::Cancel);
+    return out;
+}
+
+// The built-in types completion offers, in this order.
+List<Prim> lsp_primitives() {
+    mut List<Prim> out = new List<Prim>();
+    (borrow out).push(Prim::Int);
+    (borrow out).push(Prim::Int8);
+    (borrow out).push(Prim::Int16);
+    (borrow out).push(Prim::Int32);
+    (borrow out).push(Prim::Int64);
+    (borrow out).push(Prim::Uint8);
+    (borrow out).push(Prim::Uint16);
+    (borrow out).push(Prim::Uint32);
+    (borrow out).push(Prim::Uint64);
+    (borrow out).push(Prim::Float);
+    (borrow out).push(Prim::Float16);
+    (borrow out).push(Prim::Float32);
+    (borrow out).push(Prim::Float64);
+    (borrow out).push(Prim::Bool);
+    (borrow out).push(Prim::Char);
+    (borrow out).push(Prim::Void);
+    (borrow out).push(Prim::Str);
+    return out;
+}
+
+// One entry of a completion list.
+type LspItem {
+    String label;
+    int kind;
+    String detail;
+}
+
+bool lsp_word_byte(copy uint8 b) {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+}
+
+// Where the word that ends at `end` starts.
+int lsp_word_start(ref str source, copy int end) {
+    mut int at = copy end;
+    while at > 0 && lsp_word_byte(copy source[at - 1]) {
+        at -= 1;
+    }
+    return at;
+}
+
+bool lsp_container_is(ref String? container, ref str owner) {
+    return switch by container {
+        some name => (ref name).equals(ref owner),
+        none => false,
+    };
+}
+
+JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
+    int offset = lsp_doc_offset(ref doc, ref params);
+
+    // What stands before the word being typed decides what fits.
+    str source = (ref doc.source).as_str();
+    int word_start = lsp_word_start(ref source, copy offset);
+    str before = source[0..word_start];
+    List<ScanDecl> all_decls = lsp_visible_decls(ref server, ref doc);
+
+    mut List<LspItem> items = new List<LspItem>();
+    if ends_with(ref before, "::") {
+        // `Shape::` offers the variants and methods of `Shape`.
+        int owner_end = word_start - 2;
+        int owner_start = lsp_word_start(ref source, copy owner_end);
+        str owner = source[owner_start..owner_end];
+        for (int i in 0..(ref all_decls).len()) {
+            ref ScanDecl decl = ref all_decls[i];
+            if lsp_container_is(ref decl.container, ref owner) && decl.kind != ScanKind::Property {
+                (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy decl.kind), new String(ref owner)));
+            }
+        }
+    } else if ends_with(ref before, ".") && !ends_with(ref before, "..") {
+        // The type of the receiver is not known here, so every field and method is offered.
+        for (int i in 0..(ref all_decls).len()) {
+            ref ScanDecl decl = ref all_decls[i];
+            if decl.kind == ScanKind::Method || decl.kind == ScanKind::Property {
+                mut String detail = new String("");
+                switch by decl.container {
+                    some name => {
+                        detail = new String(ref name);
+                    }
+                    none => {}
+                }
+                (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy decl.kind), move detail));
+            }
+        }
+    } else {
+        for (int i in 0..(ref all_decls).len()) {
+            ref ScanDecl decl = ref all_decls[i];
+            ScanKind kind = copy decl.kind;
+            if kind == ScanKind::Function || kind == ScanKind::Struct || kind == ScanKind::Enum || kind == ScanKind::Interface || kind == ScanKind::TypeParameter {
+                (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy kind), new String("")));
+            }
+        }
+        // Parameters and local variables: every plain name the file mentions.
+        for (int i in 0..(ref doc.scan.tokens).len()) {
+            ref Token token = ref doc.scan.tokens[i];
+            bool here = token.span.start <= offset && offset <= token.span.end;
+            if !here {
+                switch by token.tok {
+                    Tok::Ident name => {
+                        (borrow items).push(new LspItem(new String(ref name), complete_variable, new String("")));
+                    }
+                    default => {}
+                }
+            }
+        }
+        List<Kw> keywords = lsp_keywords();
+        for (int i in 0..(ref keywords).len()) {
+            (borrow items).push(new LspItem(new String(kw_word(copy keywords[i])), complete_keyword, new String("")));
+        }
+        List<Prim> primitives = lsp_primitives();
+        for (int i in 0..(ref primitives).len()) {
+            (borrow items).push(new LspItem(new String(prim_word(copy primitives[i])), complete_keyword, new String("")));
+        }
+    }
+
+    // The first entry for a name wins: a declaration before a plain mention.
+    mut Map<String, bool> seen = new Map<String, bool>();
+    mut JsonValue list = json_array();
+    for (int i in 0..(ref items).len()) {
+        ref LspItem item = ref items[i];
+        if (ref seen).contains(ref item.label) {
+            continue;
+        }
+        (borrow seen).insert(new String(ref item.label), true);
+        JsonValue one = json_put(json_put(json_put(json_object(), "label", json_of_str(ref item.label)), "kind", json_of_int(copy item.kind)), "detail", json_of_str(ref item.detail));
+        json_push(borrow list, move one);
+    }
+    return json_put(json_put(json_object(), "isIncomplete", json_of_bool(false)), "items", move list);
+}
+
+// ----- main loop -----
+
+int main() {
+    List<String> arguments = args();
+    for (int i in 0..(ref arguments).len()) {
+        if (ref arguments[i]).equals("--version") {
+            println(ref format "hkl-lsp {lsp_version}");
+            return 0;
+        }
+    }
+
+    wire_start();
+    mut LspServer server = new LspServer(new List<LspDoc>(), new List<String>(), false, builtin_scan());
+    mut bool running = true;
+    while running {
+        // While typing, edits arrive faster than they need checking; the Rust server
+        // checked them once no more messages were waiting. Input can only be waited
+        // for here, so every edited document is checked and published after each
+        // message, before the next one is read.
+        String? body = wire_read();
+        switch by move body {
+            some found => {
+                // A message that is not JSON is skipped rather than ending the session.
+                mut JsonValue message = json_null();
+                switch by json_parse(ref found) {
+                    some value => {
+                        message = json_copy(ref value);
+                    }
+                    none => {}
+                }
+                if json_text(json_get(ref message, "method")) == "exit" {
+                    exit(if server.shutting_down { 0; } else { 1; });
+                }
+                lsp_handle(borrow server, ref message);
+                lsp_publish_dirty(borrow server);
+            }
+            none => {
+                running = false;
+            }
+        }
+    }
+    return 0;
+}

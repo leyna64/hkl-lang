@@ -1,0 +1,913 @@
+// The tests of the language server: the port of `lsp/server_legacy/tests/protocol.rs`,
+// which starts the real server and talks to it the way an editor does, and of the unit
+// tests at the end of `lsp/server_legacy/src/main.rs`.
+//
+//   build/hklc.exe run lsp/server/tests/protocol.hkl [server] [part of a test name]
+//
+// Run from the root of the repository. The server is `build/hkl-lsp.exe` unless another
+// is named. Exits with 0 if every test passed.
+//
+// hkl cannot talk to another program while it runs, so each test is a session: what
+// the editor sends is written to a file first, the server reads it from there and
+// writes its answers to another file, and the answers are then read in the order the
+// Rust test read them. The server is synchronous: after every message it publishes
+// the problems of each document that was edited, so its answers come in a fixed order.
+
+import std::env;
+import std::fs;
+import std::io;
+import std::list;
+import std::process;
+import std::string;
+import std::text;
+import std::time;
+import json;
+import scan;
+import uri;
+
+const str doc_uri = "file:///test.hkl";
+
+const str good = "type Vec2 {\n    float32 x;\n    float32 y;\n}\n\nfloat32 width(ref Vec2 v) {\n    return v.x;\n}\n\nint main() {\n    Vec2 point = new Vec2(1.0, 2.0);\n    float32 w = width(ref point);\n    println(\"done\");\n    return 0;\n}\n\nimport std::io;\nimport std::list;\n";
+
+// ----- checks -----
+
+type Tally {
+    int passed;
+    int failed;
+    String test;
+}
+
+void expect(borrow Tally t, copy bool good_now, ref str what) {
+    if good_now {
+        t.passed += 1;
+        return;
+    }
+    t.failed += 1;
+    ref String test = ref t.test;
+    println(ref format "FAILED {test}: {what}");
+}
+
+// ----- helpers for texts -----
+
+// `hay` with every `from` replaced by `to`.
+String replaced(ref str hay, ref str from, ref str to) {
+    mut String out = new String("");
+    int n = (ref from).len();
+    mut int i = 0;
+    while i < (ref hay).len() {
+        if n > 0 && i + n <= (ref hay).len() && hay[i..i + n] == from {
+            (borrow out).push_str(ref to);
+            i += n;
+        } else {
+            (borrow out).push_byte(copy hay[i]);
+            i += 1;
+        }
+    }
+    return out;
+}
+
+String temp_dir() {
+    if on_windows() {
+        switch by env_var("TEMP") {
+            some found => { return found; }
+            none => {}
+        }
+        return new String(".");
+    }
+    switch by env_var("TMPDIR") {
+        some found => {
+            if (ref found).len() > 0 {
+                return found;
+            }
+        }
+        none => {}
+    }
+    return new String("/tmp");
+}
+
+str slash() {
+    return if on_windows() { "\\"; } else { "/"; };
+}
+
+// Runs a line the way a shell would and gives the exit code.
+int shell(ref str line) {
+    if on_windows() {
+        // The shell of Windows takes the outermost quotes away.
+        return run(ref format "\"{line}\"");
+    }
+    int status = run(ref line);
+    if status >= 256 {
+        return (status / 256) % 256;
+    }
+    return status;
+}
+
+// A path written the way the system's shell wants it.
+String native(ref str path) {
+    if on_windows() {
+        return replaced(ref path, "/", "\\");
+    }
+    return new String(ref path);
+}
+
+// ----- a session with the server -----
+
+type Session {
+    String server;
+    // What the editor sends, framed.
+    String input;
+    int next_id;
+    // What the server answered, in order, and how far the test has read.
+    List<JsonValue> output;
+    int read_at;
+    int code;
+}
+
+mut int session_count = 0;
+
+void send(borrow Session s, ref JsonValue message) {
+    String body = json_to_text(ref message);
+    int length = (ref body).len();
+    (borrow s.input).push_str(ref format "Content-Length: {length}\r\n\r\n");
+    (borrow s.input).push_str(ref body);
+}
+
+void notify(borrow Session s, ref str method, move JsonValue params) {
+    JsonValue message = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "method", json_of_str(ref method)), "params", move params);
+    send(borrow s, ref message);
+}
+
+// Sends a request and gives its id; `reply` reads the answer.
+int request(borrow Session s, ref str method, move JsonValue params) {
+    int id = copy s.next_id;
+    s.next_id += 1;
+    JsonValue message = json_put(json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "id", json_of_int(copy id)), "method", json_of_str(ref method)), "params", move params);
+    send(borrow s, ref message);
+    return id;
+}
+
+JsonValue text_document(ref str uri) {
+    return json_put(json_object(), "textDocument", json_put(json_object(), "uri", json_of_str(ref uri)));
+}
+
+JsonValue opened(ref str uri, ref str content) {
+    JsonValue document = json_put(json_put(json_put(json_put(json_object(), "uri", json_of_str(ref uri)), "languageId", json_of_str("hkl")), "version", json_of_int(1)), "text", json_of_str(ref content));
+    return json_put(json_object(), "textDocument", move document);
+}
+
+JsonValue changed(ref str uri, copy int version, ref str content) {
+    JsonValue document = json_put(json_put(json_object(), "uri", json_of_str(ref uri)), "version", json_of_int(copy version));
+    JsonValue change = json_put(json_object(), "text", json_of_str(ref content));
+    return json_put(json_put(json_object(), "textDocument", move document), "contentChanges", json_append(json_array(), move change));
+}
+
+JsonValue position_in(ref str uri, copy int line, copy int character) {
+    JsonValue position = json_put(json_put(json_object(), "line", json_of_int(copy line)), "character", json_of_int(copy character));
+    return json_put(text_document(ref uri), "position", move position);
+}
+
+// Starts a session: `initialize` (id 1) and `initialized`. `started` checks the answer.
+Session start(ref str server) {
+    mut Session s = new Session(new String(ref server), new String(""), 1, new List<JsonValue>(), 0, -1);
+    int id = request(borrow s, "initialize", json_put(json_object(), "capabilities", json_object()));
+    notify(borrow s, "initialized", json_object());
+    return s;
+}
+
+void open_doc(borrow Session s, ref str content) {
+    notify(borrow s, "textDocument/didOpen", opened(doc_uri, ref content));
+}
+
+void change(borrow Session s, copy int version, ref str content) {
+    notify(borrow s, "textDocument/didChange", changed(doc_uri, copy version, ref content));
+}
+
+int at(borrow Session s, ref str method, copy int line, copy int character) {
+    return request(borrow s, ref method, position_in(doc_uri, copy line, copy character));
+}
+
+// `shutdown` and `exit`; `stopped` checks the answer and the exit code.
+int stop(borrow Session s) {
+    int id = request(borrow s, "shutdown", json_null());
+    notify(borrow s, "exit", json_null());
+    return id;
+}
+
+// The messages in a text of framed messages.
+List<JsonValue> unframe(ref str all) {
+    mut List<JsonValue> out = new List<JsonValue>();
+    int length = (ref all).len();
+    mut int i = 0;
+    while i < length {
+        mut int size = -1;
+        // Header lines up to an empty one.
+        while i < length {
+            mut int end = copy i;
+            while end < length && all[end] != 10 {
+                end += 1;
+            }
+            str line = trim(all[i..end]);
+            i = end + 1;
+            if (ref line).len() == 0 {
+                break;
+            }
+            if starts_with(ref line, "Content-Length:") {
+                switch by parse_int(trim(line[15..(ref line).len()])) {
+                    some n => { size = copy n; }
+                    none => {}
+                }
+            }
+        }
+        if size < 0 || i + size > length {
+            break;
+        }
+        switch by json_parse(all[i..i + size]) {
+            some value => { (borrow out).push(json_copy(ref value)); }
+            none => { (borrow out).push(json_of_str("<not JSON>")); }
+        }
+        i += size;
+    }
+    return out;
+}
+
+// Runs the server on what was sent and keeps its answers.
+void run_session(borrow Session s, ref str raw_input) {
+    String dir = temp_dir();
+    str sep = slash();
+    int stamp = now_ms();
+    session_count += 1;
+    int count = copy session_count;
+    String in_file = format "{dir}{sep}hkl-lsp-test-{stamp}-{count}.in";
+    String out_file = format "{dir}{sep}hkl-lsp-test-{stamp}-{count}.out";
+    switch by write_file(ref in_file, ref raw_input) {
+        ok => {}
+        error problem => {
+            println(ref format "cannot write {in_file}");
+        }
+    }
+    String server = native(ref s.server);
+    s.code = shell(ref format "\"{server}\" < \"{in_file}\" > \"{out_file}\"");
+    switch by read_file(ref out_file) {
+        ok found => {
+            s.output = unframe(ref found);
+        }
+        error problem => {}
+    }
+    remove_file(ref in_file);
+    remove_file(ref out_file);
+}
+
+void run_it(borrow Session s) {
+    String raw = new String(ref s.input);
+    run_session(borrow s, ref raw);
+}
+
+// The next answer of the server, or -1 if there are no more.
+int next(borrow Tally t, borrow Session s) {
+    if s.read_at >= (ref s.output).len() {
+        expect(borrow t, false, "the server closed its output");
+        return -1;
+    }
+    int found = copy s.read_at;
+    s.read_at += 1;
+    return found;
+}
+
+// The result of the request `id`, skipping notifications that arrive first.
+JsonValue reply(borrow Tally t, borrow Session s, copy int id, ref str method) {
+    while true {
+        int k = next(borrow t, borrow s);
+        if k < 0 {
+            return json_null();
+        }
+        ref JsonValue message = ref s.output[k];
+        if json_int(json_get(ref message, "id")) == id && json_is_number(json_get(ref message, "id")) {
+            bool failed = !json_is_null(json_get(ref message, "error"));
+            expect(borrow t, !failed, ref format "{method} failed: {message}");
+            return json_copy(json_get(ref message, "result"));
+        }
+    }
+    return json_null();
+}
+
+// The whole answer to the request `id`, error or not.
+JsonValue answer(borrow Tally t, borrow Session s, copy int id) {
+    while true {
+        int k = next(borrow t, borrow s);
+        if k < 0 {
+            return json_null();
+        }
+        ref JsonValue message = ref s.output[k];
+        if json_int(json_get(ref message, "id")) == id && json_is_number(json_get(ref message, "id")) {
+            return json_copy(ref message);
+        }
+    }
+    return json_null();
+}
+
+// The parameters of the next published diagnostics, which must be about `doc_uri`.
+JsonValue diagnostics_params(borrow Tally t, borrow Session s) {
+    while true {
+        int k = next(borrow t, borrow s);
+        if k < 0 {
+            return json_put(json_object(), "diagnostics", json_array());
+        }
+        ref JsonValue message = ref s.output[k];
+        if json_text(json_get(ref message, "method")) == "textDocument/publishDiagnostics" {
+            str uri = json_text(json_path(ref message, "params.uri"));
+            expect(borrow t, uri == doc_uri, ref format "diagnostics for {uri}");
+            return json_copy(json_get(ref message, "params"));
+        }
+    }
+    return json_null();
+}
+
+// The next published diagnostics.
+JsonValue diagnostics(borrow Tally t, borrow Session s) {
+    JsonValue params = diagnostics_params(borrow t, borrow s);
+    return json_copy(json_get(ref params, "diagnostics"));
+}
+
+void started(borrow Tally t, borrow Session s) {
+    JsonValue result = reply(borrow t, borrow s, 1, "initialize");
+    expect(borrow t, json_bool(json_path(ref result, "capabilities.hoverProvider")), "initialize offers hover");
+}
+
+void stopped(borrow Tally t, borrow Session s, copy int id) {
+    JsonValue result = reply(borrow t, borrow s, copy id, "shutdown");
+    expect(borrow t, json_is_null(ref result), "shutdown answers null");
+    int code = copy s.code;
+    expect(borrow t, code == 0, ref format "the server ends with 0, not {code}");
+}
+
+// The texts of a member of every item of an array.
+List<String> texts_of(ref JsonValue items, ref str key) {
+    mut List<String> out = new List<String>();
+    for (int i in 0..json_len(ref items)) {
+        (borrow out).push(new String(json_text(json_get(json_item(ref items, copy i), ref key))));
+    }
+    return out;
+}
+
+bool has(ref List<String> names, ref str name) {
+    for (int i in 0..(ref names).len()) {
+        if (ref names[i]).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+String shown(ref List<String> names) {
+    mut String out = new String("[");
+    for (int i in 0..(ref names).len()) {
+        if i > 0 {
+            (borrow out).push_str(", ");
+        }
+        (borrow out).push_str(ref names[i]);
+    }
+    (borrow out).push_str("]");
+    return out;
+}
+
+// Whether a position is `line`, `character`.
+bool is_at(ref JsonValue position, copy int line, copy int character) {
+    return json_int(json_get(ref position, "line")) == line && json_int(json_get(ref position, "character")) == character && json_len(ref position) == 2;
+}
+
+// ----- the tests of protocol.rs -----
+
+void errors_appear_and_disappear_as_the_text_changes(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    open_doc(borrow s, good);
+    // A type error: a `bool` cannot hold a number.
+    String broken = replaced(good, "float32 w = width(ref point);", "bool w = width(ref point);");
+    change(borrow s, 2, ref broken);
+    // A syntax error while typing.
+    String unfinished = replaced(good, "return 0;", "return 0");
+    change(borrow s, 3, ref unfinished);
+    change(borrow s, 4, good);
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue first = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref first) == 0, ref format "no problems at first: {first}");
+    JsonValue found = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref found) == 1, ref format "one type error: {found}");
+    ref JsonValue problem = json_item(ref found, 0);
+    expect(borrow t, json_int(json_get(ref problem, "severity")) == 1, "an error");
+    expect(borrow t, json_text(json_get(ref problem, "source")) == "hkl", "from hkl");
+    expect(borrow t, json_int(json_path(ref problem, "range.start.line")) == 11, "on line 11");
+    JsonValue syntax = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref syntax) == 1, ref format "one syntax error: {syntax}");
+    int line = json_int(json_path(json_item(ref syntax, 0), "range.start.line"));
+    expect(borrow t, line == 13 || line == 14, ref format "the missing `;` is reported near `return 0`, not at line {line}");
+    JsonValue fixed = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref fixed) == 0, ref format "no problems again: {fixed}");
+    stopped(borrow t, borrow s, copy done);
+}
+
+void several_quick_edits_are_checked_once(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    open_doc(borrow s, good);
+    // Written in one go, as the Rust test did.
+    for (int version in 2..40) {
+        String content = if version == 39 { replaced(good, "return 0;", "return true;"); } else { format "{good}// {version}\n"; };
+        change(borrow s, copy version, ref content);
+    }
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue first = diagnostics(borrow t, borrow s);
+    // Whatever was published in between, the last word is about the last text. The
+    // Rust server, which checked once no more messages were waiting, published fewer
+    // than 38 times; this one checks after every message, so each publication must
+    // be about a newer text than the one before.
+    mut JsonValue last = diagnostics_params(borrow t, borrow s);
+    mut int rounds = 1;
+    mut int version = json_int(json_get(ref last, "version"));
+    mut bool in_order = true;
+    while json_len(json_get(ref last, "diagnostics")) == 0 && s.read_at < (ref s.output).len() {
+        last = diagnostics_params(borrow t, borrow s);
+        rounds += 1;
+        int newer = json_int(json_get(ref last, "version"));
+        if newer <= version {
+            in_order = false;
+        }
+        version = copy newer;
+    }
+    expect(borrow t, json_len(json_get(ref last, "diagnostics")) == 1, ref format "the last text has one problem: {last}");
+    expect(borrow t, version == 39, ref format "the last publication is about version 39, not {version}");
+    expect(borrow t, copy in_order, "each publication is about a newer text");
+    expect(borrow t, rounds <= 38, ref format "no edit was checked twice ({rounds} rounds)");
+    stopped(borrow t, borrow s, copy done);
+}
+
+void hover_shows_types(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    open_doc(borrow s, good);
+    // `point` in `width(ref point)`.
+    int on_point = at(borrow s, "textDocument/hover", 11, 27);
+    // `width` shows its declaration.
+    int on_width = at(borrow s, "textDocument/hover", 11, 18);
+    // A library function shows the declaration in its module.
+    int on_println = at(borrow s, "textDocument/hover", 12, 6);
+    // A passing mode explains itself.
+    int on_ref = at(borrow s, "textDocument/hover", 11, 23);
+    // Nothing to say about a blank line.
+    int on_blank = at(borrow s, "textDocument/hover", 4, 0);
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue hover = reply(borrow t, borrow s, copy on_point, "hover");
+    str point_text = json_text(json_path(ref hover, "contents.value"));
+    expect(borrow t, contains(ref point_text, "point: Vec2"), ref point_text);
+    JsonValue hover2 = reply(borrow t, borrow s, copy on_width, "hover");
+    str width_text = json_text(json_path(ref hover2, "contents.value"));
+    expect(borrow t, contains(ref width_text, "float32 width(ref Vec2 v)"), ref width_text);
+    JsonValue hover3 = reply(borrow t, borrow s, copy on_println, "hover");
+    str println_text = json_text(json_path(ref hover3, "contents.value"));
+    expect(borrow t, contains(ref println_text, "void println(ref str text)"), ref println_text);
+    JsonValue hover4 = reply(borrow t, borrow s, copy on_ref, "hover");
+    str ref_text = json_text(json_path(ref hover4, "contents.value"));
+    expect(borrow t, contains(ref ref_text, "shared read-only reference"), ref ref_text);
+    JsonValue hover5 = reply(borrow t, borrow s, copy on_blank, "hover");
+    expect(borrow t, json_is_null(ref hover5), ref format "nothing on a blank line: {hover5}");
+    stopped(borrow t, borrow s, copy done);
+}
+
+void definition_outline_completion_and_colours(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    open_doc(borrow s, good);
+    int def_width = at(borrow s, "textDocument/definition", 11, 18);
+    int def_vec = at(borrow s, "textDocument/definition", 10, 6);
+    int outline_id = request(borrow s, "textDocument/documentSymbol", text_document(doc_uri));
+    int general_id = at(borrow s, "textDocument/completion", 12, 4);
+    String dotted = replaced(good, "return 0;", "point.\n    Error::\n    return 0;");
+    change(borrow s, 2, ref dotted);
+    int members_id = at(borrow s, "textDocument/completion", 13, 10);
+    int variants_id = at(borrow s, "textDocument/completion", 14, 11);
+    // The text is broken now, and still coloured.
+    int tokens_id = request(borrow s, "textDocument/semanticTokens/full", text_document(doc_uri));
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue locations = reply(borrow t, borrow s, copy def_width, "definition");
+    expect(borrow t, is_at(json_path(json_item(ref locations, 0), "range.start"), 5, 8), ref format "width is declared at 5:8: {locations}");
+    JsonValue locations2 = reply(borrow t, borrow s, copy def_vec, "definition");
+    expect(borrow t, is_at(json_path(json_item(ref locations2, 0), "range.start"), 0, 5), ref format "Vec2 is declared at 0:5: {locations2}");
+
+    JsonValue outline = reply(borrow t, borrow s, copy outline_id, "documentSymbol");
+    List<String> names = texts_of(ref outline, "name");
+    String names_shown = shown(ref names);
+    expect(borrow t, (ref names).len() == 3 && (ref names[0]).equals("Vec2") && (ref names[1]).equals("width") && (ref names[2]).equals("main"), ref format "outline {names_shown}");
+    expect(borrow t, json_text(json_get(json_item(json_get(json_item(ref outline, 0), "children"), 1), "name")) == "y", "the second field is y");
+
+    JsonValue general_reply = reply(borrow t, borrow s, copy general_id, "completion");
+    List<String> general = texts_of(json_get(ref general_reply, "items"), "label");
+    List<str> wanted = split("width Vec2 point println List return float32", ' ');
+    for (int i in 0..(ref wanted).len()) {
+        str one = copy wanted[i];
+        expect(borrow t, has(ref general, ref one), ref format "`{one}` is missing");
+    }
+    JsonValue members_reply = reply(borrow t, borrow s, copy members_id, "completion");
+    List<String> members = texts_of(json_get(ref members_reply, "items"), "label");
+    String members_shown = shown(ref members);
+    expect(borrow t, has(ref members, "x") && has(ref members, "len"), ref members_shown);
+    expect(borrow t, !has(ref members, "width"), ref members_shown);
+    JsonValue variants_reply = reply(borrow t, borrow s, copy variants_id, "completion");
+    List<String> variants = texts_of(json_get(ref variants_reply, "items"), "label");
+    String variants_shown = shown(ref variants);
+    expect(borrow t, has(ref variants, "NotFound") && !has(ref variants, "x"), ref variants_shown);
+
+    JsonValue tokens = reply(borrow t, borrow s, copy tokens_id, "semanticTokens");
+    ref JsonValue data = json_get(ref tokens, "data");
+    int count = json_len(ref data);
+    expect(borrow t, count % 5 == 0, "the data comes in fives");
+    // `type` at 0:0 is a keyword; `Vec2` five columns on is a struct being declared.
+    List<int> first = new List<int>();
+    mut List<int> start_of = new List<int>();
+    for (int i in 0..10) {
+        (borrow start_of).push(json_int(json_item(ref data, copy i)));
+    }
+    bool right = start_of[0] == 0 && start_of[1] == 0 && start_of[2] == 4 && start_of[3] == 0 && start_of[4] == 0
+        && start_of[5] == 0 && start_of[6] == 5 && start_of[7] == 4 && start_of[8] == 2 && start_of[9] == 1;
+    expect(borrow t, copy right, ref format "the first two tokens: {tokens}");
+    // Every name, keyword and number of the sample, including those after the broken lines.
+    int highlighted = count / 5;
+    expect(borrow t, highlighted == 38, ref format "38 tokens are coloured, not {highlighted}");
+    stopped(borrow t, borrow s, copy done);
+}
+
+void unknown_requests_get_an_error_and_closing_clears_problems(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    open_doc(borrow s, "int main() { return missing; }\n");
+    JsonValue rename = json_put(json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "id", json_of_int(99)), "method", json_of_str("textDocument/rename")), "params", json_object());
+    send(borrow s, ref rename);
+    notify(borrow s, "textDocument/didClose", text_document(doc_uri));
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue found = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref found) == 1, ref format "one problem: {found}");
+    JsonValue answered = answer(borrow t, borrow s, 99);
+    expect(borrow t, json_int(json_path(ref answered, "error.code")) == -32601, ref format "rename is not handled: {answered}");
+    JsonValue cleared = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_is_array(ref cleared) && json_len(ref cleared) == 0, ref format "closing clears the problems: {cleared}");
+    stopped(borrow t, borrow s, copy done);
+}
+
+void the_standard_library_is_known(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    str content = "import std::text;\n\nint main() {\n    String shown = int_to_text(42);\n    return shapes::area();\n}\nimport std::string;\n";
+    open_doc(borrow s, ref content);
+    // A function of `std::text`: its declaration, and where it is from.
+    int hover_id = at(borrow s, "textDocument/hover", 3, 22);
+    // The standard library is part of the compiler: there is no file to go to.
+    int def_fn = at(borrow s, "textDocument/definition", 3, 22);
+    int def_import = at(borrow s, "textDocument/definition", 0, 10);
+    int completion_id = at(borrow s, "textDocument/completion", 4, 11);
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    // `shapes` is not imported: that is the one problem.
+    JsonValue found = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref found) == 1, ref format "one problem: {found}");
+    expect(borrow t, json_int(json_path(json_item(ref found, 0), "range.start.line")) == 4, "on line 4");
+    JsonValue hover = reply(borrow t, borrow s, copy hover_id, "hover");
+    str hover_text = json_text(json_path(ref hover, "contents.value"));
+    expect(borrow t, contains(ref hover_text, "int_to_text(") && contains(ref hover_text, "from `std/text.hkl`"), ref hover_text);
+    JsonValue none_fn = reply(borrow t, borrow s, copy def_fn, "definition");
+    expect(borrow t, json_is_null(ref none_fn), ref format "no file for int_to_text: {none_fn}");
+    JsonValue none_import = reply(borrow t, borrow s, copy def_import, "definition");
+    expect(borrow t, json_is_null(ref none_import), ref format "no file for std::text: {none_import}");
+    JsonValue completion = reply(borrow t, borrow s, copy completion_id, "completion");
+    List<String> labels = texts_of(json_get(ref completion, "items"), "label");
+    String labels_shown = shown(ref labels);
+    expect(borrow t, has(ref labels, "parse_int") && has(ref labels, "function"), ref labels_shown);
+    stopped(borrow t, borrow s, copy done);
+}
+
+// A `file:` URI the way an editor writes it.
+String file_uri(ref str path) {
+    String forward = replaced(ref path, "\\", "/");
+    String spaced = replaced(ref forward, " ", "%20");
+    String coded = replaced(ref spaced, ":", "%3A");
+    if starts_with(ref coded, "/") {
+        return format "file://{coded}";
+    }
+    return format "file:///{coded}";
+}
+
+// A URI reduced to what must agree between two spellings of one file.
+String uri_path(ref str uri) {
+    String colon = replaced(ref uri, "%3A", ":");
+    String space = replaced(ref colon, "%20", " ");
+    return to_lower(ref space);
+}
+
+// Reads publications until there was one for each of `uris`; gives the last of each.
+List<JsonValue> published(borrow Tally t, borrow Session s, ref List<String> uris) {
+    mut List<JsonValue> found = new List<JsonValue>();
+    mut List<bool> seen = new List<bool>();
+    for (int i in 0..(ref uris).len()) {
+        (borrow found).push(json_null());
+        (borrow seen).push(false);
+    }
+    while true {
+        mut bool all = true;
+        for (int i in 0..(ref seen).len()) {
+            if !seen[i] {
+                all = false;
+            }
+        }
+        if all {
+            break;
+        }
+        int k = next(borrow t, borrow s);
+        if k < 0 {
+            break;
+        }
+        ref JsonValue message = ref s.output[k];
+        if json_text(json_get(ref message, "method")) == "textDocument/publishDiagnostics" {
+            str uri = json_text(json_path(ref message, "params.uri"));
+            for (int i in 0..(ref uris).len()) {
+                if (ref uris[i]).equals(ref uri) {
+                    found[i] = json_copy(json_path(ref message, "params.diagnostics"));
+                    seen[i] = true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+List<String> uri_list(ref str first) {
+    mut List<String> out = new List<String>();
+    (borrow out).push(new String(ref first));
+    return out;
+}
+
+List<String> uri_pair(ref str first, ref str second) {
+    mut List<String> out = uri_list(ref first);
+    (borrow out).push(new String(ref second));
+    return out;
+}
+
+void a_program_of_several_files(borrow Tally t, ref str server) {
+    String dir = temp_dir();
+    str sep = slash();
+    int stamp = now_ms();
+    String root = format "{dir}{sep}hkl-lsp-protocol-{stamp}";
+    String util = format "{root}{sep}util";
+    if on_windows() {
+        shell(ref format "mkdir \"{util}\"");
+    } else {
+        shell(ref format "mkdir -p \"{util}\"");
+    }
+    str main_text = "import util::counter;\n\nint main() {\n    return start() + 1;\n}\n";
+    str counter = "// Counting.\npublic int start() {\n    return 0;\n}\n";
+    String main_path = format "{root}{sep}main.hkl";
+    String counter_path = format "{util}{sep}counter.hkl";
+    switch by write_file(ref main_path, ref main_text) {
+        ok => {}
+        error problem => { expect(borrow t, false, ref format "cannot write {main_path}"); }
+    }
+    switch by write_file(ref counter_path, ref counter) {
+        ok => {}
+        error problem => { expect(borrow t, false, ref format "cannot write {counter_path}"); }
+    }
+    String main_uri = file_uri(ref main_path);
+    String counter_uri = file_uri(ref counter_path);
+
+    mut Session s = start(ref server);
+    // Only the main file is open: the imported one is read from disk.
+    notify(borrow s, "textDocument/didOpen", opened(ref main_uri, ref main_text));
+    // `start` is declared in the other file.
+    int def_start = request(borrow s, "textDocument/definition", position_in(ref main_uri, 3, 13));
+    int hover_start = request(borrow s, "textDocument/hover", position_in(ref main_uri, 3, 13));
+    // The `import` leads to the file.
+    int def_import = request(borrow s, "textDocument/definition", position_in(ref main_uri, 0, 15));
+    // Imported names are offered.
+    int completion_id = request(borrow s, "textDocument/completion", position_in(ref main_uri, 3, 11));
+    // The other file is opened and changed without saving: the main file follows.
+    notify(borrow s, "textDocument/didOpen", opened(ref counter_uri, ref counter));
+    String renamed = replaced(ref counter, "start", "begin");
+    notify(borrow s, "textDocument/didChange", changed(ref counter_uri, 2, ref renamed));
+    // The name is back but no longer `public`.
+    String private_one = replaced(ref counter, "public ", "");
+    notify(borrow s, "textDocument/didChange", changed(ref counter_uri, 3, ref private_one));
+    int def_open = request(borrow s, "textDocument/definition", position_in(ref main_uri, 3, 13));
+    // Closing it without saving brings the file on disk back.
+    notify(borrow s, "textDocument/didClose", text_document(ref counter_uri));
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    List<String> just_main = uri_list(ref main_uri);
+    List<String> both = uri_pair(ref main_uri, ref counter_uri);
+    List<JsonValue> found = published(borrow t, borrow s, ref just_main);
+    JsonValue first = json_copy(ref found[0]);
+    expect(borrow t, json_is_array(ref first) && json_len(ref first) == 0, ref format "no problems in main: {first}");
+
+    JsonValue locations = reply(borrow t, borrow s, copy def_start, "definition");
+    expect(borrow t, json_len(ref locations) == 1, ref format "one place: {locations}");
+    String counter_key = uri_path(ref counter_uri);
+    String where = uri_path(json_text(json_get(json_item(ref locations, 0), "uri")));
+    expect(borrow t, where == counter_key, ref format "start is in counter.hkl: {locations}");
+    expect(borrow t, is_at(json_path(json_item(ref locations, 0), "range.start"), 1, 11), ref format "at 1:11: {locations}");
+    JsonValue hover = reply(borrow t, borrow s, copy hover_start, "hover");
+    str hover_text = json_text(json_path(ref hover, "contents.value"));
+    expect(borrow t, contains(ref hover_text, "start(): int") && contains(ref hover_text, "public int start()"), ref hover_text);
+    JsonValue imported = reply(borrow t, borrow s, copy def_import, "definition");
+    String imported_where = uri_path(json_text(json_get(json_item(ref imported, 0), "uri")));
+    expect(borrow t, imported_where == counter_key, ref format "the import leads to counter.hkl: {imported}");
+    expect(borrow t, is_at(json_path(json_item(ref imported, 0), "range.start"), 0, 0), ref format "at its start: {imported}");
+    JsonValue completion = reply(borrow t, borrow s, copy completion_id, "completion");
+    List<String> labels = texts_of(json_get(ref completion, "items"), "label");
+    expect(borrow t, has(ref labels, "start"), "start is offered");
+
+    List<JsonValue> after_open = published(borrow t, borrow s, ref both);
+    List<JsonValue> after_rename = published(borrow t, borrow s, ref both);
+    JsonValue main_problems = json_copy(ref after_rename[0]);
+    expect(borrow t, json_len(ref main_problems) == 1, ref format "start is gone: {main_problems}");
+    expect(borrow t, is_at(json_path(json_item(ref main_problems, 0), "range.start"), 3, 11), ref format "at 3:11: {main_problems}");
+    JsonValue counter_problems = json_copy(ref after_rename[1]);
+    expect(borrow t, json_is_array(ref counter_problems) && json_len(ref counter_problems) == 0, ref format "counter.hkl is fine: {counter_problems}");
+
+    List<JsonValue> after_private = published(borrow t, borrow s, ref both);
+    JsonValue private_problems = json_copy(ref after_private[0]);
+    expect(borrow t, json_len(ref private_problems) == 1, ref format "start is private: {private_problems}");
+    str message = json_text(json_get(json_item(ref private_problems, 0), "message"));
+    expect(borrow t, contains(ref message, "private to its file"), ref format "{private_problems}");
+    // A location in the open file now carries the URI the editor opened it with.
+    JsonValue open_locations = reply(borrow t, borrow s, copy def_open, "definition");
+    str open_uri = json_text(json_get(json_item(ref open_locations, 0), "uri"));
+    expect(borrow t, (ref counter_uri).equals(ref open_uri), ref format "the editor's URI: {open_locations}");
+
+    List<JsonValue> after_close = published(borrow t, borrow s, ref just_main);
+    JsonValue last = json_copy(ref after_close[0]);
+    expect(borrow t, json_is_array(ref last) && json_len(ref last) == 0, ref format "no problems after closing: {last}");
+    stopped(borrow t, borrow s, copy done);
+
+    if on_windows() {
+        shell(ref format "rmdir /s /q \"{root}\"");
+    } else {
+        shell(ref format "rm -rf \"{root}\"");
+    }
+}
+
+// ----- the unit tests of main.rs -----
+
+// `read_message` there: headers other than `Content-Length` are skipped, its name is
+// read in any case, a body that is not JSON is skipped, and the end of the input ends
+// the server (with 0, as `main` returning).
+void messages_are_framed_by_content_length(borrow Tally t, ref str server) {
+    mut Session s = new Session(new String(ref server), new String(""), 1, new List<JsonValue>(), 0, -1);
+    String body = new String("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    int length = (ref body).len();
+    String shutdown = new String("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\"}");
+    int shutdown_length = (ref shutdown).len();
+    String raw = format "Content-Length: {length}\r\nContent-Type: x\r\n\r\n{body}Content-Length: 2\r\n\r\n{{}}content-length: 5\r\n\r\nnope!CONTENT-LENGTH:{shutdown_length}\r\n\r\n{shutdown}";
+    run_session(borrow s, ref raw);
+    int count = (ref s.output).len();
+    expect(borrow t, count == 2, ref format "two answers, not {count}");
+    started(borrow t, borrow s);
+    JsonValue result = reply(borrow t, borrow s, 7, "shutdown");
+    expect(borrow t, json_is_null(ref result), "shutdown answers null");
+    int code = copy s.code;
+    expect(borrow t, code == 0, ref format "the end of the input ends the server with 0, not {code}");
+}
+
+// `exit` without `shutdown` first ends the server with 1.
+void exit_without_shutdown_fails(borrow Tally t, ref str server) {
+    mut Session s = start(ref server);
+    notify(borrow s, "exit", json_null());
+    run_it(borrow s);
+    started(borrow t, borrow s);
+    int code = copy s.code;
+    expect(borrow t, code == 1, ref format "exit code 1, not {code}");
+}
+
+bool path_is(ref String? path, ref str wanted) {
+    return switch by path {
+        some found => (ref found).equals(ref wanted),
+        none => false,
+    };
+}
+
+bool is_none_path(ref String? path) {
+    return switch by path {
+        some found => false,
+        none => true,
+    };
+}
+
+bool same_path(ref String? a, ref String? b) {
+    return switch by a {
+        some first => path_is(ref b, ref first),
+        none => is_none_path(ref b),
+    };
+}
+
+void file_uris_become_paths_and_back(borrow Tally t, ref str server) {
+    if on_windows() {
+        String? path = uri_to_path("file:///c%3A/my%20code/main.hkl");
+        expect(borrow t, path_is(ref path, "c:\\my code\\main.hkl"), "file:///c%3A/my%20code/main.hkl");
+        String? other = uri_to_path("file:///C:/x.hkl");
+        expect(borrow t, path_is(ref other, "C:\\x.hkl"), "file:///C:/x.hkl");
+        String back = path_to_uri("c:\\my code\\main.hkl");
+        expect(borrow t, (ref back).equals("file:///c:/my%20code/main.hkl"), ref back);
+    } else {
+        String? path = uri_to_path("file:///home/me/my%20code/main.hkl");
+        expect(borrow t, path_is(ref path, "/home/me/my code/main.hkl"), "file:///home/me/my%20code/main.hkl");
+        String back = path_to_uri("/home/me/my code/main.hkl");
+        expect(borrow t, (ref back).equals("file:///home/me/my%20code/main.hkl"), ref back);
+    }
+    String there = path_to_uri("/a/b ü.hkl");
+    String? round = uri_to_path(ref there);
+    String? direct = uri_to_path("file:///a/b%20%C3%BC.hkl");
+    expect(borrow t, same_path(ref round, ref direct) && !is_none_path(ref round), ref there);
+    String? untitled = uri_to_path("untitled:Untitled-1");
+    expect(borrow t, is_none_path(ref untitled), "untitled:Untitled-1 has no path");
+    String? bad = uri_to_path("file:///bad%zz");
+    expect(borrow t, is_none_path(ref bad), "file:///bad%zz has no path");
+    // Escapes that are not UTF-8 name no path either.
+    String? broken = uri_to_path("file:///a%FF.hkl");
+    expect(borrow t, is_none_path(ref broken), "file:///a%FF.hkl has no path");
+    String? cut = uri_to_path("file:///a%4");
+    expect(borrow t, is_none_path(ref cut), "file:///a%4 has no path");
+    String? local = uri_to_path("file://localhost/x.hkl");
+    expect(borrow t, !is_none_path(ref local), "file://localhost/x.hkl has a path");
+}
+
+void the_legend_matches_the_kinds(borrow Tally t, ref str server) {
+    List<str> types = token_types();
+    expect(borrow t, types[scan_kind_index(ScanKind::Keyword)] == "keyword", "keyword");
+    expect(borrow t, types[scan_kind_index(ScanKind::EnumMember)] == "enumMember", "enumMember");
+    expect(borrow t, types[scan_kind_index(ScanKind::Parameter)] == "parameter", "parameter");
+    expect(borrow t, types[scan_kind_index(ScanKind::Number)] == "number", "number");
+    expect(borrow t, types[scan_kind_index(ScanKind::Namespace)] == "namespace", "namespace");
+    expect(borrow t, (ref types).len() == scan_kind_index(ScanKind::Namespace) + 1, "one name per kind");
+    List<str> modifiers = token_modifiers();
+    mut int bit = 0;
+    while (mod_literal >> bit) % 2 == 0 {
+        bit += 1;
+    }
+    expect(borrow t, modifiers[bit] == "literal", "literal");
+}
+
+// ----- running them -----
+
+void run_test(borrow Tally t, ref str server, ref str only, ref str name, copy function<void(borrow Tally, ref str)> test) {
+    if (ref only).len() > 0 && !contains(ref name, ref only) {
+        return;
+    }
+    t.test = new String(ref name);
+    int before = copy t.failed;
+    test(borrow t, ref server);
+    if t.failed == before {
+        println(ref format "ok     {name}");
+    }
+}
+
+int main() {
+    List<String> arguments = args();
+    mut String server = new String("build/hkl-lsp.exe");
+    if !on_windows() {
+        server = new String("build/hkl-lsp");
+    }
+    mut String only = new String("");
+    if (ref arguments).len() > 1 {
+        server = new String(ref arguments[1]);
+    }
+    if (ref arguments).len() > 2 {
+        only = new String(ref arguments[2]);
+    }
+    if !file_exists(ref server) {
+        println(ref format "there is no server at {server}");
+        return 2;
+    }
+    mut Tally t = new Tally(0, 0, new String(""));
+    run_test(borrow t, ref server, ref only, "messages_are_framed_by_content_length", messages_are_framed_by_content_length);
+    run_test(borrow t, ref server, ref only, "file_uris_become_paths_and_back", file_uris_become_paths_and_back);
+    run_test(borrow t, ref server, ref only, "the_legend_matches_the_kinds", the_legend_matches_the_kinds);
+    run_test(borrow t, ref server, ref only, "exit_without_shutdown_fails", exit_without_shutdown_fails);
+    run_test(borrow t, ref server, ref only, "errors_appear_and_disappear_as_the_text_changes", errors_appear_and_disappear_as_the_text_changes);
+    run_test(borrow t, ref server, ref only, "several_quick_edits_are_checked_once", several_quick_edits_are_checked_once);
+    run_test(borrow t, ref server, ref only, "hover_shows_types", hover_shows_types);
+    run_test(borrow t, ref server, ref only, "definition_outline_completion_and_colours", definition_outline_completion_and_colours);
+    run_test(borrow t, ref server, ref only, "unknown_requests_get_an_error_and_closing_clears_problems", unknown_requests_get_an_error_and_closing_clears_problems);
+    run_test(borrow t, ref server, ref only, "the_standard_library_is_known", the_standard_library_is_known);
+    run_test(borrow t, ref server, ref only, "a_program_of_several_files", a_program_of_several_files);
+    int passed = copy t.passed;
+    int failed = copy t.failed;
+    println(ref format "{passed} checks passed, {failed} failed");
+    return if failed == 0 { 0; } else { 1; };
+}

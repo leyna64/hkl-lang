@@ -1,0 +1,887 @@
+// JSON: the values the Language Server Protocol is made of, read from text and
+// written back as text. The Rust server had this from `serde_json`.
+//
+// Reading:  `json_parse(ref body)` gives a `JsonValue?`; `json_try_parse` says what
+//           is wrong and where.
+// Looking:  `json_get(ref v, "key")` and `json_item(ref v, i)` give a null value for
+//           what is not there, so lookups chain: `json_path(ref message,
+//           "params.textDocument.uri")`. `json_text`, `json_int`, `json_bool` and
+//           `json_float` give "", 0, false and 0.0 for a value of another kind.
+// Building: `json_object()`, `json_array()`, `json_null()`, `json_of_str(ref s)`,
+//           `json_of_string(move s)`, `json_of_int(n)`, `json_of_float(x)`,
+//           `json_of_bool(b)`; then `json_set(borrow obj, "key", value)` and
+//           `json_push(borrow array, value)` in place, or the same as values that
+//           chain: `json_put(json_put(json_object(), "line", ...), "character", ...)`.
+// Writing:  `json_write(ref v, borrow out)` or `json_to_text(ref v)`, compact; a
+//           `JsonValue` can also stand in a `format "{v}"`.
+
+import std::list;
+import std::string;
+import std::text;
+
+extern "C" {
+    float json_strtod(copy ptr<uint8> text, copy ptr<ptr<uint8>> end) as "strtod";
+    int32 json_snprintf(copy ptr<uint8> buffer, copy uint64 size, copy ptr<uint8> pattern, ...) as "snprintf";
+}
+
+// A JSON value.
+public enum JsonValue {
+    Null,
+    bool Bool,
+    // A number written without a fraction and an exponent that fits an `int`.
+    // Ids and positions are these, and they are written back exactly.
+    int Int,
+    // Any other number.
+    float Float,
+    String Text,
+    List<JsonValue> Array,
+    // The members in the order they were added. A key is there only once.
+    List<JsonMember> Object,
+}
+
+// One member of an object.
+public type JsonMember {
+    public String key;
+    public JsonValue value;
+}
+
+extend JsonValue with Deepcopy auto;
+extend JsonMember with Deepcopy auto;
+
+extend JsonValue with Show {
+    void show(ref self, borrow String out) {
+        json_write(ref self, borrow out);
+    }
+}
+
+// What is wrong with a text that is not JSON, and where.
+public type JsonError {
+    public String message;
+    // In bytes from the start of the text.
+    public int offset;
+}
+
+// The value that lookups give for what is not there.
+JsonValue json_null_value = JsonValue::Null;
+
+// ----- making values -----
+
+public JsonValue json_null() {
+    return JsonValue::Null;
+}
+
+public JsonValue json_of_bool(copy bool value) {
+    return JsonValue::Bool(copy value);
+}
+
+public JsonValue json_of_int(copy int value) {
+    return JsonValue::Int(copy value);
+}
+
+public JsonValue json_of_float(copy float value) {
+    return JsonValue::Float(copy value);
+}
+
+public JsonValue json_of_str(ref str value) {
+    return JsonValue::Text(new String(ref value));
+}
+
+public JsonValue json_of_string(move String value) {
+    return JsonValue::Text(move value);
+}
+
+// An array of whole numbers, like the data of semantic tokens.
+public JsonValue json_of_ints(ref List<int> values) {
+    mut List<JsonValue> items = new List<JsonValue>();
+    for (int i in 0..(ref values).len()) {
+        (borrow items).push(JsonValue::Int(copy values[i]));
+    }
+    return JsonValue::Array(move items);
+}
+
+// An object without members.
+public JsonValue json_object() {
+    return JsonValue::Object(new List<JsonMember>());
+}
+
+// An array without items.
+public JsonValue json_array() {
+    return JsonValue::Array(new List<JsonValue>());
+}
+
+// Gives the member `key` of an object this value. A member that is there already
+// keeps its place and gets the new value. A value that is not an object becomes
+// an empty object first.
+public void json_set(borrow JsonValue object, ref str key, move JsonValue value) {
+    if !json_is_object(ref object) {
+        object = json_object();
+    }
+    switch by borrow object {
+        JsonValue::Object members => {
+            for (int i in 0..(ref members).len()) {
+                if (ref members[i].key).equals(ref key) {
+                    members[i].value = move value;
+                    return;
+                }
+            }
+            (borrow members).push(new JsonMember(new String(ref key), move value));
+        }
+        default => {}
+    }
+}
+
+// Adds an item at the end of an array. A value that is not an array becomes an
+// empty array first.
+public void json_push(borrow JsonValue array, move JsonValue value) {
+    if !json_is_array(ref array) {
+        array = json_array();
+    }
+    switch by borrow array {
+        JsonValue::Array items => {
+            (borrow items).push(move value);
+        }
+        default => {}
+    }
+}
+
+// `json_set` for building a value in one expression: gives the object back.
+public JsonValue json_put(move JsonValue object, ref str key, move JsonValue value) {
+    mut JsonValue result = move object;
+    json_set(borrow result, ref key, move value);
+    return result;
+}
+
+// `json_push` for building a value in one expression: gives the array back.
+public JsonValue json_append(move JsonValue array, move JsonValue value) {
+    mut JsonValue result = move array;
+    json_push(borrow result, move value);
+    return result;
+}
+
+// ----- looking into values -----
+
+public bool json_is_null(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Null => true,
+        default => false,
+    };
+}
+
+public bool json_is_object(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Object => true,
+        default => false,
+    };
+}
+
+public bool json_is_array(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Array => true,
+        default => false,
+    };
+}
+
+public bool json_is_text(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Text => true,
+        default => false,
+    };
+}
+
+// Whether the value is a number, whole or not.
+public bool json_is_number(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Int => true,
+        JsonValue::Float => true,
+        default => false,
+    };
+}
+
+// The member `key` of an object; a null value if there is none or this is not an object.
+public ref JsonValue json_get(ref JsonValue value, ref str key) {
+    switch by value {
+        JsonValue::Object members => {
+            for (int i in 0..(ref members).len()) {
+                if (ref members[i].key).equals(ref key) {
+                    return ref members[i].value;
+                }
+            }
+        }
+        default => {}
+    }
+    return ref json_null_value;
+}
+
+// Whether an object has the member `key`, even if its value is null.
+public bool json_has(ref JsonValue value, ref str key) {
+    switch by value {
+        JsonValue::Object members => {
+            for (int i in 0..(ref members).len()) {
+                if (ref members[i].key).equals(ref key) {
+                    return true;
+                }
+            }
+        }
+        default => {}
+    }
+    return false;
+}
+
+// Members of members: `json_path(ref message, "params.textDocument.uri")` is
+// `json_get` for each key between the dots.
+public ref JsonValue json_path(ref JsonValue value, ref str path) {
+    int length = (ref path).len();
+    for (int i in 0..length) {
+        if path[i] == '.' {
+            return json_path(json_get(ref value, path[0..i]), path[(i + 1)..length]);
+        }
+    }
+    return json_get(ref value, ref path);
+}
+
+// The number of items of an array or members of an object; 0 for anything else.
+public int json_len(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Array items => (ref items).len(),
+        JsonValue::Object members => (ref members).len(),
+        default => 0,
+    };
+}
+
+// The item at `index` of an array, or the value of the member at `index` of an
+// object; a null value if there is none.
+public ref JsonValue json_item(ref JsonValue value, copy int index) {
+    switch by value {
+        JsonValue::Array items => {
+            if index >= 0 && index < (ref items).len() {
+                return ref items[index];
+            }
+        }
+        JsonValue::Object members => {
+            if index >= 0 && index < (ref members).len() {
+                return ref members[index].value;
+            }
+        }
+        default => {}
+    }
+    return ref json_null_value;
+}
+
+// The key of the member at `index` of an object; "" if there is none.
+public str json_key(ref JsonValue value, copy int index) {
+    switch by value {
+        JsonValue::Object members => {
+            if index >= 0 && index < (ref members).len() {
+                return (ref members[index].key).as_str();
+            }
+        }
+        default => {}
+    }
+    return "";
+}
+
+// The text of a text value; "" for any other value.
+public str json_text(ref JsonValue value) {
+    switch by value {
+        JsonValue::Text s => {
+            return (ref s).as_str();
+        }
+        default => {}
+    }
+    return "";
+}
+
+// A whole number; 0 for any other value. A number with a fraction gives its whole part.
+public int json_int(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Int n => copy n,
+        JsonValue::Float x => json_float_to_int(copy x),
+        default => 0,
+    };
+}
+
+int json_float_to_int(copy float x) {
+    // Not a number, or too large for an `int`.
+    if x != x || x >= 9223372036854775807.0 || x <= -9223372036854775808.0 {
+        return 0;
+    }
+    return x as int;
+}
+
+// A number as a float; 0.0 for any other value.
+public float json_float(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Int n => n as float,
+        JsonValue::Float x => copy x,
+        default => 0.0,
+    };
+}
+
+// `true` for the value `true`; `false` for anything else.
+public bool json_bool(ref JsonValue value) {
+    return switch by value {
+        JsonValue::Bool b => copy b,
+        default => false,
+    };
+}
+
+// A copy of the value that does not keep the value it was copied from in use, as
+// `deep json_get(...)` would. For the id of a request, the version of a document.
+public JsonValue json_copy(ref JsonValue value) {
+    return deep value;
+}
+
+// Takes the member `key` out of an object without copying it, and leaves a null
+// value in its place. A null value if there is none.
+public JsonValue json_take(borrow JsonValue value, ref str key) {
+    switch by borrow value {
+        JsonValue::Object members => {
+            for (int i in 0..(ref members).len()) {
+                if (ref members[i].key).equals(ref key) {
+                    return replace(borrow members[i].value, JsonValue::Null);
+                }
+            }
+        }
+        default => {}
+    }
+    return JsonValue::Null;
+}
+
+// ----- writing -----
+
+// The value as compact JSON text.
+public String json_to_text(ref JsonValue value) {
+    mut String out = new String("");
+    json_write(ref value, borrow out);
+    return out;
+}
+
+// Writes the value as compact JSON text: no spaces, text in UTF-8 as it is, with
+// only the quote, the backslash and the control characters written as escapes.
+public void json_write(ref JsonValue value, borrow String out) {
+    switch by value {
+        JsonValue::Null => {
+            (borrow out).push_str("null");
+        }
+        JsonValue::Bool b => {
+            if copy b {
+                (borrow out).push_str("true");
+            } else {
+                (borrow out).push_str("false");
+            }
+        }
+        JsonValue::Int n => {
+            (borrow out).push_int(copy n);
+        }
+        JsonValue::Float x => {
+            json_write_float(copy x, borrow out);
+        }
+        JsonValue::Text s => {
+            json_write_text(ref s, borrow out);
+        }
+        JsonValue::Array items => {
+            (borrow out).push_byte('[');
+            for (int i in 0..(ref items).len()) {
+                if i > 0 {
+                    (borrow out).push_byte(',');
+                }
+                json_write(ref items[i], borrow out);
+            }
+            (borrow out).push_byte(']');
+        }
+        JsonValue::Object members => {
+            (borrow out).push_byte('{');
+            for (int i in 0..(ref members).len()) {
+                if i > 0 {
+                    (borrow out).push_byte(',');
+                }
+                json_write_text(ref members[i].key, borrow out);
+                (borrow out).push_byte(':');
+                json_write(ref members[i].value, borrow out);
+            }
+            (borrow out).push_byte('}');
+        }
+    }
+}
+
+// Writes a text in quotes, with escapes where JSON needs them.
+public void json_write_text(ref str value, borrow String out) {
+    (borrow out).push_byte('"');
+    int length = (ref value).len();
+    for (int i in 0..length) {
+        uint8 b = copy value[i];
+        if b == '"' {
+            (borrow out).push_str("\\\"");
+        } else if b == '\\' {
+            (borrow out).push_str("\\\\");
+        } else if b == 10 {
+            (borrow out).push_str("\\n");
+        } else if b == 13 {
+            (borrow out).push_str("\\r");
+        } else if b == 9 {
+            (borrow out).push_str("\\t");
+        } else if b == 8 {
+            (borrow out).push_str("\\b");
+        } else if b == 12 {
+            (borrow out).push_str("\\f");
+        } else if b < 32 {
+            (borrow out).push_str("\\u00");
+            (borrow out).push_byte(json_hex_digit(b / 16));
+            (borrow out).push_byte(json_hex_digit(b % 16));
+        } else {
+            (borrow out).push_byte(copy b);
+        }
+    }
+    (borrow out).push_byte('"');
+}
+
+uint8 json_hex_digit(copy uint8 value) {
+    if value < 10 {
+        return '0' + value;
+    }
+    return 'a' + value - 10;
+}
+
+// Writes a number with a fraction in the shortest form that reads back as the same
+// number, and always with a `.` or an exponent, so that it reads back as a float.
+// JSON has no infinity and no "not a number": those are written as `null`.
+void json_write_float(copy float value, borrow String out) {
+    if value != value || value - value != 0.0 {
+        (borrow out).push_str("null");
+        return;
+    }
+    ptr<uint8> buffer = unsafe { hkl_mem_alloc(64); };
+    mut int length = 0;
+    for (int precision in 15..18) {
+        int32 written = if precision == 15 {
+            unsafe { json_snprintf(copy buffer, 64, str_start("%.15g"), copy value); };
+        } else if precision == 16 {
+            unsafe { json_snprintf(copy buffer, 64, str_start("%.16g"), copy value); };
+        } else {
+            unsafe { json_snprintf(copy buffer, 64, str_start("%.17g"), copy value); };
+        };
+        length = written as int;
+        float back = unsafe { json_strtod(copy buffer, 0 as ptr<ptr<uint8>>); };
+        if back == value {
+            break;
+        }
+    }
+    str digits = unsafe { str_from(copy buffer, copy length); };
+    (borrow out).push_str(ref digits);
+    mut bool plain = true;
+    for (int i in 0..length) {
+        uint8 b = copy digits[i];
+        if b == '.' || b == 'e' || b == 'E' {
+            plain = false;
+        }
+    }
+    if plain {
+        (borrow out).push_str(".0");
+    }
+    unsafe {
+        hkl_mem_free(copy buffer);
+    }
+}
+
+// ----- reading -----
+
+// Where the reader is in the text, and how deep in arrays and objects.
+type JsonCursor {
+    int pos;
+    int depth;
+}
+
+// Arrays and objects deeper than this are refused, like `serde_json` does, so that
+// a hostile text cannot use up the stack.
+const int json_max_depth = 128;
+
+// The value written in `text`; `none` if `text` is not exactly one JSON value
+// (with spaces around it allowed).
+public JsonValue? json_parse(ref str text) {
+    switch by json_try_parse(ref text) {
+        ok value => {
+            return move value;
+        }
+        error => {
+            return none;
+        }
+    }
+    return none;
+}
+
+// The same, saying what is wrong if `text` is not JSON.
+public JsonValue!JsonError json_try_parse(ref str text) {
+    mut JsonCursor c = new JsonCursor(0, 0);
+    JsonValue value = json_read_value(ref text, borrow c)?;
+    json_skip_space(ref text, borrow c);
+    if c.pos < (ref text).len() {
+        return json_fail(ref c, "more follows after the value");
+    }
+    return value;
+}
+
+JsonError json_fail(ref JsonCursor c, ref str message) {
+    return new JsonError(new String(ref message), copy c.pos);
+}
+
+// The byte at the cursor, or 0 at the end of the text.
+uint8 json_peek(ref str src, ref JsonCursor c) {
+    if c.pos < (ref src).len() {
+        return copy src[c.pos];
+    }
+    return 0;
+}
+
+void json_skip_space(ref str src, borrow JsonCursor c) {
+    int length = (ref src).len();
+    while c.pos < length {
+        uint8 b = copy src[c.pos];
+        if b == ' ' || b == 9 || b == 10 || b == 13 {
+            c.pos += 1;
+        } else {
+            return;
+        }
+    }
+}
+
+JsonValue!JsonError json_read_value(ref str src, borrow JsonCursor c) {
+    json_skip_space(ref src, borrow c);
+    uint8 b = json_peek(ref src, ref c);
+    if c.pos >= (ref src).len() {
+        return json_fail(ref c, "the text ends where a value should be");
+    }
+    if b == '{' {
+        return json_read_object(ref src, borrow c);
+    }
+    if b == '[' {
+        return json_read_array(ref src, borrow c);
+    }
+    if b == '"' {
+        String value = json_read_text(ref src, borrow c)?;
+        return JsonValue::Text(move value);
+    }
+    if b == '-' || is_digit(copy b) {
+        return json_read_number(ref src, borrow c);
+    }
+    if json_word(ref src, borrow c, "true") {
+        return JsonValue::Bool(true);
+    }
+    if json_word(ref src, borrow c, "false") {
+        return JsonValue::Bool(false);
+    }
+    if json_word(ref src, borrow c, "null") {
+        return JsonValue::Null;
+    }
+    return json_fail(ref c, "a value cannot start here");
+}
+
+// Steps over `word` if the text goes on with it.
+bool json_word(ref str src, borrow JsonCursor c, ref str word) {
+    int end = c.pos + (ref word).len();
+    if end <= (ref src).len() && src[c.pos..end] == word {
+        c.pos = copy end;
+        return true;
+    }
+    return false;
+}
+
+JsonValue!JsonError json_read_object(ref str src, borrow JsonCursor c) {
+    if c.depth >= json_max_depth {
+        return json_fail(ref c, "arrays and objects are nested too deep");
+    }
+    c.depth += 1;
+    c.pos += 1;
+    mut JsonValue result = json_object();
+    json_skip_space(ref src, borrow c);
+    if json_peek(ref src, ref c) == '}' {
+        c.pos += 1;
+        c.depth -= 1;
+        return result;
+    }
+    while true {
+        json_skip_space(ref src, borrow c);
+        if json_peek(ref src, ref c) != '"' {
+            return json_fail(ref c, "a key of an object must be a text in quotes");
+        }
+        String key = json_read_text(ref src, borrow c)?;
+        json_skip_space(ref src, borrow c);
+        if json_peek(ref src, ref c) != ':' {
+            return json_fail(ref c, "a `:` must follow the key of a member");
+        }
+        c.pos += 1;
+        JsonValue value = json_read_value(ref src, borrow c)?;
+        json_set(borrow result, ref key, move value);
+        json_skip_space(ref src, borrow c);
+        uint8 next = json_peek(ref src, ref c);
+        if next == ',' {
+            c.pos += 1;
+        } else if next == '}' {
+            c.pos += 1;
+            break;
+        } else {
+            return json_fail(ref c, "an object goes on with `,` or ends with `}`");
+        }
+    }
+    c.depth -= 1;
+    return result;
+}
+
+JsonValue!JsonError json_read_array(ref str src, borrow JsonCursor c) {
+    if c.depth >= json_max_depth {
+        return json_fail(ref c, "arrays and objects are nested too deep");
+    }
+    c.depth += 1;
+    c.pos += 1;
+    mut List<JsonValue> items = new List<JsonValue>();
+    json_skip_space(ref src, borrow c);
+    if json_peek(ref src, ref c) == ']' {
+        c.pos += 1;
+        c.depth -= 1;
+        return JsonValue::Array(move items);
+    }
+    while true {
+        JsonValue value = json_read_value(ref src, borrow c)?;
+        (borrow items).push(move value);
+        json_skip_space(ref src, borrow c);
+        uint8 next = json_peek(ref src, ref c);
+        if next == ',' {
+            c.pos += 1;
+        } else if next == ']' {
+            c.pos += 1;
+            break;
+        } else {
+            return json_fail(ref c, "an array goes on with `,` or ends with `]`");
+        }
+    }
+    c.depth -= 1;
+    return JsonValue::Array(move items);
+}
+
+// A number: `-`, then `0` or digits that do not start with `0`, then perhaps a `.`
+// and digits, then perhaps `e` or `E`, a sign and digits.
+JsonValue!JsonError json_read_number(ref str src, borrow JsonCursor c) {
+    int start = copy c.pos;
+    if json_peek(ref src, ref c) == '-' {
+        c.pos += 1;
+    }
+    uint8 first = json_peek(ref src, ref c);
+    if first == '0' {
+        c.pos += 1;
+    } else if is_digit(copy first) {
+        json_skip_digits(ref src, borrow c);
+    } else {
+        return json_fail(ref c, "a number must have digits after its `-`");
+    }
+    mut bool whole = true;
+    if json_peek(ref src, ref c) == '.' {
+        c.pos += 1;
+        if !is_digit(json_peek(ref src, ref c)) {
+            return json_fail(ref c, "digits must follow the `.` of a number");
+        }
+        json_skip_digits(ref src, borrow c);
+        whole = false;
+    }
+    uint8 e = json_peek(ref src, ref c);
+    if e == 'e' || e == 'E' {
+        c.pos += 1;
+        uint8 sign = json_peek(ref src, ref c);
+        if sign == '+' || sign == '-' {
+            c.pos += 1;
+        }
+        if !is_digit(json_peek(ref src, ref c)) {
+            return json_fail(ref c, "digits must follow the exponent of a number");
+        }
+        json_skip_digits(ref src, borrow c);
+        whole = false;
+    }
+    str written = src[start..c.pos];
+    if whole {
+        switch by parse_int(ref written) {
+            some n => {
+                return JsonValue::Int(copy n);
+            }
+            none => {}
+        }
+    }
+    ptr<uint8> c_text = hkl_c_string(ref written);
+    float value = unsafe { json_strtod(copy c_text, 0 as ptr<ptr<uint8>>); };
+    hkl_c_string_free(copy c_text);
+    // Like `serde_json`, a number too large for a float is refused rather than
+    // read as infinity, which JSON cannot write.
+    if value - value != 0.0 {
+        c.pos = copy start;
+        return json_fail(ref c, "this number is too large");
+    }
+    return JsonValue::Float(copy value);
+}
+
+void json_skip_digits(ref str src, borrow JsonCursor c) {
+    while is_digit(json_peek(ref src, ref c)) {
+        c.pos += 1;
+    }
+}
+
+// A text in quotes, with its escapes resolved. `\u` escapes of UTF-16 surrogate
+// pairs become one character; a surrogate without its partner becomes U+FFFD.
+String!JsonError json_read_text(ref str src, borrow JsonCursor c) {
+    c.pos += 1;
+    mut String out = new String("");
+    int length = (ref src).len();
+    while true {
+        if c.pos >= length {
+            return json_fail(ref c, "the text ends inside a text in quotes");
+        }
+        uint8 b = copy src[c.pos];
+        if b == '"' {
+            c.pos += 1;
+            break;
+        }
+        if b == '\\' {
+            c.pos += 1;
+            uint8 escape = json_peek(ref src, ref c);
+            c.pos += 1;
+            if escape == '"' || escape == '\\' || escape == '/' {
+                (borrow out).push_byte(copy escape);
+            } else if escape == 'n' {
+                (borrow out).push_byte(10);
+            } else if escape == 'r' {
+                (borrow out).push_byte(13);
+            } else if escape == 't' {
+                (borrow out).push_byte(9);
+            } else if escape == 'b' {
+                (borrow out).push_byte(8);
+            } else if escape == 'f' {
+                (borrow out).push_byte(12);
+            } else if escape == 'u' {
+                int unit = json_read_hex4(ref src, borrow c)?;
+                mut int code = copy unit;
+                if unit >= 55296 && unit < 56320 {
+                    // A leading surrogate: its partner must follow as another `\u`.
+                    mut int low = -1;
+                    if json_peek(ref src, ref c) == '\\' && c.pos + 1 < length && src[c.pos + 1] == 'u' {
+                        int back = copy c.pos;
+                        c.pos += 2;
+                        low = json_read_hex4(ref src, borrow c)?;
+                        if low < 56320 || low >= 57344 {
+                            // Not a trailing surrogate: it is read again on its own.
+                            c.pos = copy back;
+                            low = -1;
+                        }
+                    }
+                    if low < 0 {
+                        code = 65533;
+                    } else {
+                        code = 65536 + (unit - 55296) * 1024 + (low - 56320);
+                    }
+                } else if unit >= 56320 && unit < 57344 {
+                    code = 65533;
+                }
+                json_push_code(borrow out, copy code);
+            } else {
+                c.pos -= 1;
+                return json_fail(ref c, "this is not an escape of JSON");
+            }
+        } else if b < 32 {
+            return json_fail(ref c, "a control character in a text must be written as an escape");
+        } else if b < 128 {
+            (borrow out).push_byte(copy b);
+            c.pos += 1;
+        } else {
+            int size = json_utf8_size(ref src, copy c.pos);
+            if size == 0 {
+                return json_fail(ref c, "this is not valid UTF-8");
+            }
+            for (int i in 0..size) {
+                (borrow out).push_byte(copy src[c.pos + i]);
+            }
+            c.pos += size;
+        }
+    }
+    return out;
+}
+
+// Four hex digits, as a number.
+int!JsonError json_read_hex4(ref str src, borrow JsonCursor c) {
+    mut int value = 0;
+    for (int i in 0..4) {
+        uint8 b = json_peek(ref src, ref c);
+        mut int digit = -1;
+        if b >= '0' && b <= '9' {
+            digit = (b - '0') as int;
+        } else if b >= 'a' && b <= 'f' {
+            digit = (b - 'a') as int + 10;
+        } else if b >= 'A' && b <= 'F' {
+            digit = (b - 'A') as int + 10;
+        }
+        if digit < 0 {
+            return json_fail(ref c, "`\\u` must be followed by four hex digits");
+        }
+        value = value * 16 + digit;
+        c.pos += 1;
+    }
+    return value;
+}
+
+// How many bytes the UTF-8 character at `at` takes; 0 if the bytes there are not valid UTF-8.
+int json_utf8_size(ref str src, copy int at) {
+    int length = (ref src).len();
+    uint8 first = copy src[at];
+    mut int size = 0;
+    // The range the second byte must be in; the bytes after it are 128..191.
+    mut uint8 low = 128;
+    mut uint8 high = 191;
+    if first >= 194 && first <= 223 {
+        size = 2;
+    } else if first >= 224 && first <= 239 {
+        size = 3;
+        if first == 224 {
+            low = 160;
+        }
+        if first == 237 {
+            high = 159;
+        }
+    } else if first >= 240 && first <= 244 {
+        size = 4;
+        if first == 240 {
+            low = 144;
+        }
+        if first == 244 {
+            high = 143;
+        }
+    } else {
+        return 0;
+    }
+    if at + size > length {
+        return 0;
+    }
+    uint8 second = copy src[at + 1];
+    if second < low || second > high {
+        return 0;
+    }
+    for (int i in 2..size) {
+        uint8 next = copy src[at + i];
+        if next < 128 || next > 191 {
+            return 0;
+        }
+    }
+    return size;
+}
+
+// Adds the character with the number `code` as UTF-8.
+void json_push_code(borrow String out, copy int code) {
+    if code < 128 {
+        (borrow out).push_byte(code as uint8);
+    } else if code < 2048 {
+        (borrow out).push_byte((192 + code / 64) as uint8);
+        (borrow out).push_byte((128 + code % 64) as uint8);
+    } else if code < 65536 {
+        (borrow out).push_byte((224 + code / 4096) as uint8);
+        (borrow out).push_byte((128 + code / 64 % 64) as uint8);
+        (borrow out).push_byte((128 + code % 64) as uint8);
+    } else {
+        (borrow out).push_byte((240 + code / 262144) as uint8);
+        (borrow out).push_byte((128 + code / 4096 % 64) as uint8);
+        (borrow out).push_byte((128 + code / 64 % 64) as uint8);
+        (borrow out).push_byte((128 + code % 64) as uint8);
+    }
+}

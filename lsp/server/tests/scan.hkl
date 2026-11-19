@@ -1,0 +1,298 @@
+// Scratch tests for scan.hkl: the `mod tests` of lsp/server_legacy/src/scan.rs.
+
+import std::io;
+import std::list;
+import std::string;
+import std::text;
+import hklc::token;
+import scan;
+
+const str test_src = "type Vec2 {\n    float32 x;\n    float32 y;\n}\n\nenum Shape {\n    float32 Circle,\n    (float32, float32) Ellipse,\n    Empty,\n}\n\ninterface HasArea {\n    float32 area(ref self);\n}\n\nextend Shape with HasArea {\n    float32 area(ref self) {\n        return switch by self {\n            Shape::Circle r => { 3.0 * r * r; }\n            default => 0.0,\n        };\n    }\n}\n\nT largest<T: Ordered>(copy T first, copy T second) {\n    return first;\n}\n\nint limit = compute(3);\n\nint main() {\n    Vec2 point = new Vec2(1.0, 2.0);\n    mut int count = 0;\n    println(\"hi\");\n    count += helper(copy count) + point.x;\n    return 0;\n}\n";
+
+type Tally {
+    int failures;
+    int checks;
+}
+
+str kind_name(copy ScanKind kind) {
+    List<str> names = token_types();
+    return copy names[scan_kind_index(copy kind)];
+}
+
+void fail_with(borrow Tally t, ref str message) {
+    t.failures += 1;
+    println(ref format "FAIL: {message}");
+}
+
+int offset_of(ref str src, ref str needle) {
+    switch by find(ref src, ref needle) {
+        some at => { return copy at; }
+        none => {}
+    }
+    return -1;
+}
+
+// The kind and modifiers of the highlight that starts where `needle` is first found.
+void expect_kind(borrow Tally t, ref Scan scanned, ref str src, ref str needle, copy ScanKind kind, copy int mods) {
+    t.checks += 1;
+    int at = offset_of(ref src, ref needle);
+    if at < 0 {
+        fail_with(borrow t, ref format "`{needle}` is not in the source");
+        return;
+    }
+    for (Highlight h in ref scanned.highlights) {
+        if h.start == at {
+            if h.kind != kind || h.mods != mods {
+                str got = kind_name(copy h.kind);
+                str want = kind_name(copy kind);
+                int got_mods = copy h.mods;
+                fail_with(borrow t, ref format "at `{needle}`: got {got} {got_mods}, want {want} {mods}");
+            }
+            return;
+        }
+    }
+    fail_with(borrow t, ref format "no highlight at `{needle}`");
+}
+
+void expect_decl(borrow Tally t, ref List<ScanDecl> decls, copy int index, ref str name, copy ScanKind kind, ref str container) {
+    t.checks += 1;
+    if index >= (ref decls).len() {
+        fail_with(borrow t, ref format "declaration {index} ({name}) is missing");
+        return;
+    }
+    ref ScanDecl d = ref decls[index];
+    String got_container = switch by d.container {
+        some c => new String(ref c),
+        none => new String(""),
+    };
+    if !(ref d.name).equals(ref name) || d.kind != kind || !(ref got_container).equals(ref container) {
+        String got_name = new String(ref d.name);
+        str got_kind = kind_name(copy d.kind);
+        str want_kind = kind_name(copy kind);
+        fail_with(borrow t, ref format "declaration {index}: got {got_name} {got_kind} `{got_container}`, want {name} {want_kind} `{container}`");
+    }
+}
+
+void expect_len(borrow Tally t, ref str what, copy int got, copy int want) {
+    t.checks += 1;
+    if got != want {
+        fail_with(borrow t, ref format "{what}: got {got} items, want {want}");
+    }
+}
+
+void expect_true(borrow Tally t, ref str what, copy bool yes) {
+    t.checks += 1;
+    if !yes {
+        fail_with(borrow t, ref what);
+    }
+}
+
+// `definitions` at `needle` + 1 gives exactly one declaration, of this kind and start.
+void expect_definition(borrow Tally t, ref Scan scanned, ref str needle, copy ScanKind kind, copy int start) {
+    t.checks += 1;
+    List<ScanDecl> found = (ref scanned).definitions(offset_of(ref test_src, ref needle) + 1);
+    if (ref found).len() != 1 {
+        int n = (ref found).len();
+        fail_with(borrow t, ref format "definitions at `{needle}`: {n} found");
+        return;
+    }
+    if found[0].kind != kind || found[0].start != start {
+        int got = copy found[0].start;
+        fail_with(borrow t, ref format "definitions at `{needle}`: wrong one, starting at {got}, want {start}");
+    }
+}
+
+void declarations_are_found(borrow Tally t, ref Scan builtin) {
+    Scan scanned = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
+    ref List<ScanDecl> d = ref scanned.decls;
+    expect_len(borrow t, "declarations", (ref d).len(), 15);
+    expect_decl(borrow t, ref d, 0, "Vec2", ScanKind::Struct, "");
+    expect_decl(borrow t, ref d, 1, "x", ScanKind::Property, "Vec2");
+    expect_decl(borrow t, ref d, 2, "y", ScanKind::Property, "Vec2");
+    expect_decl(borrow t, ref d, 3, "Shape", ScanKind::Enum, "");
+    expect_decl(borrow t, ref d, 4, "Circle", ScanKind::EnumMember, "Shape");
+    expect_decl(borrow t, ref d, 5, "Ellipse", ScanKind::EnumMember, "Shape");
+    expect_decl(borrow t, ref d, 6, "Empty", ScanKind::EnumMember, "Shape");
+    expect_decl(borrow t, ref d, 7, "HasArea", ScanKind::Interface, "");
+    expect_decl(borrow t, ref d, 8, "area", ScanKind::Method, "HasArea");
+    expect_decl(borrow t, ref d, 9, "area", ScanKind::Method, "Shape");
+    expect_decl(borrow t, ref d, 10, "largest", ScanKind::Function, "");
+    expect_decl(borrow t, ref d, 11, "T", ScanKind::TypeParameter, "");
+    expect_decl(borrow t, ref d, 12, "first", ScanKind::Parameter, "");
+    expect_decl(borrow t, ref d, 13, "second", ScanKind::Parameter, "");
+    expect_decl(borrow t, ref d, 14, "main", ScanKind::Function, "");
+}
+
+void tokens_are_classified(borrow Tally t, ref Scan builtin) {
+    Scan s = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
+    expect_kind(borrow t, ref s, ref test_src, "type Vec2", ScanKind::Keyword, 0);
+    expect_kind(borrow t, ref s, ref test_src, "Vec2 {", ScanKind::Struct, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "float32 x", ScanKind::Type, mod_default_library);
+    expect_kind(borrow t, ref s, ref test_src, "x;", ScanKind::Property, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "Circle,", ScanKind::EnumMember, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "Shape with", ScanKind::Enum, 0);
+    expect_kind(borrow t, ref s, ref test_src, "HasArea {\n    float32 area(ref self) {", ScanKind::Interface, 0);
+    expect_kind(borrow t, ref s, ref test_src, "ref self", ScanKind::Keyword, mod_passing);
+    expect_kind(borrow t, ref s, ref test_src, "self)", ScanKind::Variable, mod_default_library);
+    expect_kind(borrow t, ref s, ref test_src, "return switch", ScanKind::Keyword, mod_control);
+    expect_kind(borrow t, ref s, ref test_src, "Circle r", ScanKind::EnumMember, 0);
+    expect_kind(borrow t, ref s, ref test_src, "r =>", ScanKind::Variable, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "3.0", ScanKind::Number, 0);
+    expect_kind(borrow t, ref s, ref test_src, "T largest", ScanKind::TypeParameter, 0);
+    expect_kind(borrow t, ref s, ref test_src, "largest<", ScanKind::Function, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "Ordered", ScanKind::Interface, mod_default_library);
+    expect_kind(borrow t, ref s, ref test_src, "first,", ScanKind::Parameter, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "first;", ScanKind::Parameter, 0);
+    expect_kind(borrow t, ref s, ref test_src, "compute(3)", ScanKind::Function, 0);
+    expect_kind(borrow t, ref s, ref test_src, "point =", ScanKind::Variable, mod_declaration);
+    expect_kind(borrow t, ref s, ref test_src, "Vec2(1.0", ScanKind::Struct, 0);
+    expect_kind(borrow t, ref s, ref test_src, "println", ScanKind::Function, 0);
+    expect_kind(borrow t, ref s, ref test_src, "helper", ScanKind::Function, 0);
+    expect_kind(borrow t, ref s, ref test_src, "x;\n    return 0", ScanKind::Property, 0);
+}
+
+// Rust checked that the helper panics on text that is not in the source; here it
+// reports a failure, which this test expects.
+void the_test_helper_rejects_missing_text(borrow Tally t, ref Scan builtin) {
+    Scan s = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
+    mut Tally inner = new Tally(0, 0);
+    println("(one FAIL about missing text is expected here)");
+    expect_kind(borrow inner, ref s, ref test_src, "not there at all", ScanKind::Keyword, 0);
+    expect_true(borrow t, "the helper rejects missing text", inner.failures == 1);
+}
+
+void broken_lines_do_not_stop_the_colours(borrow Tally t) {
+    str src = "int a = 1;\nstr s = \"never closed;\nint b = 0x;\nint c = 2;\n/* open\nint d;";
+    List<Token> tokens = lex_resilient(ref src);
+    mut String names = new String("");
+    for (Token token in ref tokens) {
+        switch by token.tok {
+            Tok::Ident name => {
+                (borrow names).push_str(ref name);
+                (borrow names).push_str(" ");
+            }
+            default => {}
+        }
+        expect_true(borrow t, "a token lies inside the text", token.span.start < token.span.end && token.span.end <= (ref src).len());
+    }
+    // `s` stands before the bad string; the lines after it are still read; the
+    // unclosed comment hides `d`.
+    t.checks += 1;
+    if !(ref names).equals("a s b c ") {
+        fail_with(borrow t, ref format "names of the broken text: {names}");
+    }
+}
+
+void definitions_follow_names(borrow Tally t, ref Scan builtin) {
+    Scan s = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
+    expect_definition(borrow t, ref s, "Vec2 point", ScanKind::Struct, offset_of(ref test_src, "Vec2"));
+    expect_definition(borrow t, ref s, "Circle r", ScanKind::EnumMember, offset_of(ref test_src, "Circle"));
+    expect_definition(borrow t, ref s, "first;", ScanKind::Parameter, offset_of(ref test_src, "first"));
+    expect_definition(borrow t, ref s, "x;\n    return 0", ScanKind::Property, offset_of(ref test_src, "x;"));
+    List<ScanDecl> none_found = (ref s).definitions(offset_of(ref test_src, "return") + 1);
+    expect_len(borrow t, "definitions at `return`", (ref none_found).len(), 0);
+}
+
+int find_count(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
+    switch by (ref scanned).name_at(offset_of(ref src, ref needle)) {
+        some name => { return (ref (ref library).find(ref name, none)).len(); }
+        none => {}
+    }
+    return -1;
+}
+
+ScanKind first_found_kind(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
+    switch by (ref scanned).name_at(offset_of(ref src, ref needle)) {
+        some name => {
+            List<ScanDecl> found = (ref library).find(ref name, none);
+            if (ref found).len() > 0 {
+                return copy found[0].kind;
+            }
+        }
+        none => {}
+    }
+    return ScanKind::Keyword;
+}
+
+void imported_declarations_are_known(borrow Tally t, ref Scan builtin) {
+    str library_src = "public type Rect {\n    public int width;\n}\n\npublic int double_area(ref Rect rect) {\n    return 0;\n}\n";
+    Scan library = scan_file(ref library_src, ref builtin, new List<ScanDecl>());
+    str src = "import geometry::shapes;\n\nint main() {\n    Rect room = new Rect(4);\n    return double_area(ref room);\n}\n";
+    Scan s = scan_file(ref src, ref builtin, ref library.decls);
+    expect_kind(borrow t, ref s, ref src, "geometry", ScanKind::Namespace, 0);
+    expect_kind(borrow t, ref s, ref src, "shapes", ScanKind::Namespace, 0);
+    expect_kind(borrow t, ref s, ref src, "Rect room", ScanKind::Struct, 0);
+    expect_kind(borrow t, ref s, ref src, "room =", ScanKind::Variable, mod_declaration);
+    // A name can carry its module in front.
+    str qualified = "import geometry::shapes;\n\nint main() {\n    shapes::Rect room = new geometry::shapes::Rect(4);\n    return shapes::double_area(ref room) + max::<int>(1, 2);\n}\n";
+    Scan scanned = scan_file(ref qualified, ref builtin, ref library.decls);
+    expect_kind(borrow t, ref scanned, ref qualified, "shapes::Rect room", ScanKind::Namespace, 0);
+    expect_kind(borrow t, ref scanned, ref qualified, "Rect room", ScanKind::Struct, 0);
+    expect_kind(borrow t, ref scanned, ref qualified, "geometry::shapes::Rect(4)", ScanKind::Namespace, 0);
+    expect_kind(borrow t, ref scanned, ref qualified, "Rect(4)", ScanKind::Struct, 0);
+    expect_kind(borrow t, ref scanned, ref qualified, "double_area", ScanKind::Function, 0);
+    expect_kind(borrow t, ref scanned, ref qualified, "max", ScanKind::Function, 0);
+    expect_len(borrow t, "library declarations of the qualified `double_area`", find_count(ref library, ref scanned, ref qualified, "double_area"), 1);
+    // A function type is not a declaration.
+    str values = "function<int(copy int)> chosen = double;\n\nint apply(copy function<int(copy int)> f, copy int value) {\n    return f(copy value);\n}\n";
+    Scan value_scan = scan_file(ref values, ref builtin, new List<ScanDecl>());
+    expect_len(borrow t, "declarations with function types", (ref value_scan.decls).len(), 3);
+    expect_decl(borrow t, ref value_scan.decls, 0, "apply", ScanKind::Function, "");
+    expect_decl(borrow t, ref value_scan.decls, 1, "f", ScanKind::Parameter, "");
+    expect_decl(borrow t, ref value_scan.decls, 2, "value", ScanKind::Parameter, "");
+    expect_kind(borrow t, ref value_scan, ref values, "function", ScanKind::Keyword, 0);
+
+    // The document does not declare them, the imported file does.
+    List<ScanDecl> own = (ref s).definitions(offset_of(ref src, "double_area"));
+    expect_len(borrow t, "own definitions of `double_area`", (ref own).len(), 0);
+    expect_len(borrow t, "library declarations of `double_area`", find_count(ref library, ref s, ref src, "double_area"), 1);
+    expect_true(borrow t, "`double_area` is a function of the library", first_found_kind(ref library, ref s, ref src, "double_area") == ScanKind::Function);
+    expect_true(borrow t, "`Rect` is a type of the library", first_found_kind(ref library, ref s, ref src, "Rect room") == ScanKind::Struct);
+}
+
+bool has_decl(ref Scan scanned, ref str name, copy ScanKind kind) {
+    for (ScanDecl d in ref scanned.decls) {
+        if (ref d.name).equals(ref name) && d.kind == kind {
+            return true;
+        }
+    }
+    return false;
+}
+
+void the_built_in_declarations_are_scanned(borrow Tally t, ref Scan builtin) {
+    expect_true(borrow t, "built-in `panic`", has_decl(ref builtin, "panic", ScanKind::Function));
+    expect_true(borrow t, "built-in `Ordered`", has_decl(ref builtin, "Ordered", ScanKind::Interface));
+    expect_true(borrow t, "built-in `Error`", has_decl(ref builtin, "Error", ScanKind::Enum));
+    expect_true(borrow t, "built-in `NotFound`", has_decl(ref builtin, "NotFound", ScanKind::EnumMember));
+    expect_true(borrow t, "built-in `len`", has_decl(ref builtin, "len", ScanKind::Method));
+}
+
+// From main.rs: the legend matches the kinds.
+void the_legend_matches(borrow Tally t) {
+    List<str> types = token_types();
+    List<str> modifiers = token_modifiers();
+    expect_true(borrow t, "keyword", types[scan_kind_index(ScanKind::Keyword)] == "keyword");
+    expect_true(borrow t, "enumMember", types[scan_kind_index(ScanKind::EnumMember)] == "enumMember");
+    expect_true(borrow t, "parameter", types[scan_kind_index(ScanKind::Parameter)] == "parameter");
+    expect_true(borrow t, "number", types[scan_kind_index(ScanKind::Number)] == "number");
+    expect_true(borrow t, "namespace", types[scan_kind_index(ScanKind::Namespace)] == "namespace");
+    expect_true(borrow t, "all types", (ref types).len() == scan_kind_index(ScanKind::Namespace) + 1);
+    expect_true(borrow t, "literal", modifiers[4] == "literal" && mod_literal == 16);
+}
+
+int main() {
+    mut Tally t = new Tally(0, 0);
+    Scan builtin = builtin_scan();
+    declarations_are_found(borrow t, ref builtin);
+    tokens_are_classified(borrow t, ref builtin);
+    the_test_helper_rejects_missing_text(borrow t, ref builtin);
+    broken_lines_do_not_stop_the_colours(borrow t);
+    definitions_follow_names(borrow t, ref builtin);
+    imported_declarations_are_known(borrow t, ref builtin);
+    the_built_in_declarations_are_scanned(borrow t, ref builtin);
+    the_legend_matches(borrow t);
+    int failures = copy t.failures;
+    int checks = copy t.checks;
+    println(ref format "{checks} checks, {failures} failed");
+    return if failures == 0 { 0; } else { 1; };
+}

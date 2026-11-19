@@ -248,7 +248,10 @@ String temp_path(ref str name) {
     String dir = temp_dir();
     str between = path_separator();
     int stamp = now_ms();
-    int more = cpu_ms();
+    // Two compilers that start in the same moment get memory at different places.
+    ptr<uint8> somewhere = hkl_mem_alloc(1);
+    int more = (somewhere as int) % 1000000 + cpu_ms();
+    hkl_mem_free(copy somewhere);
     return format "{dir}{between}hklc-{stamp}-{more}-{name}";
 }
 

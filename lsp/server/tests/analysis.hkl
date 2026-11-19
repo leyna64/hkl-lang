@@ -1,0 +1,724 @@
+// The tests of `lsp/server_legacy/src/analysis.rs`, for `lsp/server/analysis.hkl`.
+// Run from the root of the repository: `build/hklc.exe run lsp/server/tests/analysis.hkl`.
+
+import std::env;
+import std::fs;
+import std::io;
+import std::list;
+import std::map;
+import std::process;
+import std::string;
+import std::text;
+import analysis;
+import hklc::load;
+
+type Tally {
+    int failed;
+    int passed;
+}
+
+void expect(borrow Tally t, copy bool ok_now, ref str what) {
+    if ok_now {
+        t.passed += 1;
+    } else {
+        t.failed += 1;
+        println(ref format "FAIL: {what}");
+    }
+}
+
+void show(ref LspAnalysis a) {
+    for (int i in 0..(ref a.problems).len()) {
+        ref LspProblem p = ref a.problems[i];
+        int s = copy p.start;
+        int e = copy p.end;
+        ref String m = ref p.message;
+        bool w = copy p.warning;
+        println(ref format "    problem {s}..{e} warning={w}: {m}");
+    }
+}
+
+LspAnalysis alone(ref str src) {
+    LspOpenFiles open = new Map<String, String>();
+    return lsp_analyze(ref src, "", ref open);
+}
+
+int rfind(ref str hay, ref str needle) {
+    mut int found = -1;
+    int n = (ref needle).len();
+    mut int i = 0;
+    while i + n <= (ref hay).len() {
+        if hay[i..i + n] == needle {
+            found = copy i;
+        }
+        i += 1;
+    }
+    return found;
+}
+
+int lfind(ref str hay, ref str needle) {
+    switch by find(ref hay, ref needle) {
+        some at => { return copy at; }
+        none => {}
+    }
+    return -1;
+}
+
+String replaced(ref str hay, ref str from, ref str to) {
+    mut String out = new String("");
+    int n = (ref from).len();
+    mut int i = 0;
+    while i < (ref hay).len() {
+        if i + n <= (ref hay).len() && hay[i..i + n] == from {
+            (borrow out).push_str(ref to);
+            i += n;
+        } else {
+            (borrow out).push_byte(copy hay[i]);
+            i += 1;
+        }
+    }
+    return out;
+}
+
+bool no_problems(ref LspAnalysis a) {
+    return (ref a.problems).len() == 0;
+}
+
+String piece(ref str src, copy int start, copy int end) {
+    if start < 0 || end > (ref src).len() || start > end {
+        return new String("<out of range>");
+    }
+    return new String(src[start..end]);
+}
+
+String backslashes(ref str path) {
+    mut String out = new String("");
+    for (int i in 0..(ref path).len()) {
+        if (ref path).byte(copy i) == '/' {
+            (borrow out).push_byte('\\');
+        } else {
+            (borrow out).push_byte((ref path).byte(copy i));
+        }
+    }
+    return out;
+}
+
+// A directory of source files that is removed again.
+type Tree {
+    String root;
+}
+
+Tree tree_new(ref str name, ref List<String> files) {
+    mut String temp = new String(".");
+    switch by env_var("TEMP") {
+        some found => { temp = move found; }
+        none => {}
+    }
+    String root = format "{temp}\\hkl-lsp-test-{name}";
+    if on_windows() {
+        run(ref format "if exist \"{root}\" rmdir /s /q \"{root}\"");
+    } else {
+        run(ref format "rm -rf '{root}'");
+    }
+    mut int i = 0;
+    while i + 1 < (ref files).len() {
+        ref String file = ref files[i];
+        String path = format "{root}\\{file}";
+        String dir_part = new String(ref path);
+        mut int slash = -1;
+        str p = (ref dir_part).as_str();
+        for (int k in 0..(ref p).len()) {
+            if (ref p).byte(copy k) == '/' || (ref p).byte(copy k) == '\\' {
+                slash = copy k;
+            }
+        }
+        String dir = backslashes(ref p[0..slash]);
+        if on_windows() {
+            run(ref format "if not exist \"{dir}\" mkdir \"{dir}\"");
+        } else {
+            run(ref format "mkdir -p '{dir}'");
+        }
+        switch by write_file(ref path, ref files[i + 1]) {
+            ok => {}
+            error => { println(ref format "cannot write {path}"); }
+        }
+        i += 2;
+    }
+    return new Tree(move root);
+}
+
+String tree_path(ref Tree tree, ref str file) {
+    ref String root = ref tree.root;
+    return format "{root}\\{file}";
+}
+
+LspAnalysis tree_check(ref Tree tree, ref str file) {
+    String path = tree_path(ref tree, ref file);
+    mut String text = new String("");
+    switch by read_file(ref path) {
+        ok found => { text = move found; }
+        error => { println(ref format "cannot read {path}"); }
+    }
+    LspOpenFiles open = new Map<String, String>();
+    return lsp_analyze(ref text, ref path, ref open);
+}
+
+void tree_drop(ref Tree tree) {
+    ref String root = ref tree.root;
+    if on_windows() {
+        run(ref format "if exist \"{root}\" rmdir /s /q \"{root}\"");
+    } else {
+        run(ref format "rm -rf '{root}'");
+    }
+}
+
+List<String> three(ref str main, ref str shapes, ref str counter) {
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("main.hkl"));
+    (borrow files).push(new String(ref main));
+    (borrow files).push(new String("geometry/shapes.hkl"));
+    (borrow files).push(new String(ref shapes));
+    (borrow files).push(new String("counter.hkl"));
+    (borrow files).push(new String(ref counter));
+    return files;
+}
+
+const str main_src = "import geometry::shapes;\nimport counter;\n\nint main() {\n    Rect room = new Rect(4, 5);\n    return double_area(ref room) + start();\n}\n";
+const str shapes_src = "public type Rect {\n    public int width;\n    public int height;\n}\n\npublic int double_area(ref Rect rect) {\n    return twice(rect.width * rect.height);\n}\n\nint twice(copy int n) {\n    return n * 2;\n}\n";
+const str counter_src = "public int start() {\n    return 0;\n}\n";
+
+void a_correct_program_has_no_problems(borrow Tally t) {
+    LspAnalysis a = alone("int main() {\n    int a = 1;\n    return a;\n}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "correct: no problems");
+    mut bool has_int = false;
+    for (int i in 0..(ref a.types).len()) {
+        if (ref a.types[i].ty).equals("int") {
+            has_int = true;
+        }
+    }
+    expect(borrow t, copy has_int, "correct: an int type");
+    switch by a.symbols {
+        some symbols => {
+            expect(borrow t, (ref symbols).len() == 1, "correct: one symbol");
+            expect(borrow t, (ref symbols[0].name).equals("main"), "correct: symbol main");
+            expect(borrow t, (ref symbols[0].detail).equals("int main()"), "correct: detail int main()");
+        }
+        none => { expect(borrow t, false, "correct: symbols"); }
+    }
+}
+
+void a_type_error_is_reported_inside_the_document(borrow Tally t) {
+    str src = "int main() {\n    bool b = 1;\n    return 0;\n}\n";
+    LspAnalysis a = alone(ref src);
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "type error: one problem");
+    if (ref a.problems).len() == 1 {
+        ref LspProblem p = ref a.problems[0];
+        expect(borrow t, !p.warning, "type error: not a warning");
+        expect(borrow t, p.start >= lfind(ref src, "bool") && p.end <= lfind(ref src, "return"), "type error: place");
+    }
+    // The rest of the file is still typed, so hover keeps working next to an error.
+    expect(borrow t, (ref a.types).len() > 0, "type error: types");
+}
+
+void a_borrow_error_is_reported(borrow Tally t) {
+    // The value is used after it was moved away.
+    str src = "import std::string;\n\nvoid take(move String s) {\n}\n\nint main() {\n    String name = new String(\"a\");\n    take(move name);\n    take(move name);\n    return 0;\n}\n";
+    LspAnalysis a = alone(ref src);
+    show(ref a);
+    mut int errors = 0;
+    mut int at = -1;
+    for (int i in 0..(ref a.problems).len()) {
+        if !a.problems[i].warning {
+            errors += 1;
+            at = copy a.problems[i].start;
+        }
+    }
+    expect(borrow t, errors == 1, "borrow error: one error");
+    expect(borrow t, at >= rfind(ref src, "take"), "borrow error: place");
+}
+
+void an_unclosed_brace_is_reported_in_the_document(borrow Tally t) {
+    str src = "int main() {\n    return 0;\n";
+    LspAnalysis a = alone(ref src);
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "unclosed: one problem");
+    if (ref a.problems).len() == 1 {
+        ref LspProblem p = ref a.problems[0];
+        expect(borrow t, !contains(ref p.message, "builtin"), "unclosed: not about builtin");
+        expect(borrow t, p.start < p.end && p.end <= (ref src).len(), "unclosed: range");
+    }
+    bool none_symbols = switch by a.symbols { some s => false, none => true, };
+    expect(borrow t, copy none_symbols, "unclosed: no symbols");
+}
+
+void the_helpers_of_the_library_are_private(borrow Tally t) {
+    LspAnalysis a = alone("import std::io;\n\nint main() {\n    unsafe { getchar(); }\n    return 0;\n}\n");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "private helpers: one problem");
+    if (ref a.problems).len() == 1 {
+        expect(borrow t, contains(ref a.problems[0].message, "private"), "private helpers: says private");
+    }
+}
+
+void imports_are_followed(borrow Tally t) {
+    Tree tree = tree_new("imports", ref three(main_src, shapes_src, counter_src));
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "imports: no problems");
+    expect(borrow t, (ref a.imports).len() == 2, "imports: two");
+    if (ref a.imports).len() == 2 {
+        expect(borrow t, (ref a.imports[0].name).equals("geometry/shapes.hkl"), "imports: shapes name");
+        expect(borrow t, (ref a.imports[1].name).equals("counter.hkl"), "imports: counter name");
+        for (int i in 0..2) {
+            bool is_file = switch by a.imports[i].path { some path => file_exists(ref path), none => false, };
+            expect(borrow t, copy is_file, "imports: path is a file");
+            expect(borrow t, copy a.imports[i].direct, "imports: direct");
+        }
+        String via = piece(main_src, copy a.imports[1].via_start, copy a.imports[1].via_end);
+        expect(borrow t, (ref via).equals("import counter;"), "imports: via");
+    }
+    // The outline is the document's own.
+    int count = switch by a.symbols { some s => (ref s).len(), none => -1, };
+    expect(borrow t, count == 1, "imports: one symbol");
+    tree_drop(ref tree);
+}
+
+void what_another_file_keeps_private_cannot_be_used(borrow Tally t) {
+    String main = replaced(main_src, "double_area(ref room)", "twice(2)");
+    Tree tree = tree_new("private", ref three(ref main, shapes_src, counter_src));
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "private: one problem");
+    if (ref a.problems).len() == 1 {
+        ref LspProblem p = ref a.problems[0];
+        expect(borrow t, contains(ref p.message, "`twice` is private to its file"), "private: message");
+        expect(borrow t, (ref piece(ref main, copy p.start, copy p.end)).equals("twice"), "private: place");
+    }
+    tree_drop(ref tree);
+}
+
+void an_error_in_an_imported_file_is_shown_at_the_import(borrow Tally t) {
+    String counter = replaced(counter_src, "return 0;", "return true;");
+    Tree tree = tree_new("elsewhere", ref three(main_src, shapes_src, ref counter));
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "elsewhere: one problem");
+    if (ref a.problems).len() == 1 {
+        ref LspProblem p = ref a.problems[0];
+        expect(borrow t, (ref piece(main_src, copy p.start, copy p.end)).equals("import counter;"), "elsewhere: at the import");
+        expect(borrow t, ends_with(ref p.message, "(in `counter.hkl`, line 2)"), "elsewhere: names file and line");
+    }
+    // The file itself shows the error where it is.
+    LspAnalysis own = tree_check(ref tree, "counter.hkl");
+    show(ref own);
+    expect(borrow t, (ref own.problems).len() == 1, "elsewhere: own one problem");
+    if (ref own.problems).len() == 1 {
+        expect(borrow t, (ref piece(ref counter, copy own.problems[0].start, copy own.problems[0].end)).equals("true"), "elsewhere: own place");
+    }
+    tree_drop(ref tree);
+}
+
+void text_open_in_the_editor_wins_over_the_file_on_disk(borrow Tally t) {
+    Tree tree = tree_new("open", ref three(main_src, shapes_src, counter_src));
+    // `start` is renamed in the editor and not saved.
+    mut LspOpenFiles open = new Map<String, String>();
+    (borrow open).insert(path_key(ref tree_path(ref tree, "counter.hkl")), replaced(counter_src, "start", "begin"));
+    LspAnalysis a = lsp_analyze(main_src, ref tree_path(ref tree, "main.hkl"), ref open);
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "open: one problem");
+    if (ref a.problems).len() == 1 {
+        expect(borrow t, (ref piece(main_src, copy a.problems[0].start, copy a.problems[0].end)).equals("start"), "open: place");
+    }
+    // A file that exists only in the editor can be imported too.
+    (borrow open).insert(path_key(ref tree_path(ref tree, "extra.hkl")), new String("public int extra() {\n    return 1;\n}\n"));
+    str main = "import extra;\n\nint main() {\n    return extra();\n}\n";
+    LspAnalysis b = lsp_analyze(ref main, ref tree_path(ref tree, "main.hkl"), ref open);
+    show(ref b);
+    expect(borrow t, no_problems(ref b), "open: only in the editor");
+    tree_drop(ref tree);
+}
+
+void a_module_deeper_in_the_tree_finds_the_root(borrow Tally t) {
+    // `geometry/solids.hkl` imports as the main file would: from the top.
+    str solids = "import geometry::shapes;\nimport counter;\n\npublic int volume(ref Rect base, copy int height) {\n    return base.width * base.height * height + start();\n}\n";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("geometry/solids.hkl"));
+    (borrow files).push(new String(ref solids));
+    (borrow files).push(new String("geometry/shapes.hkl"));
+    (borrow files).push(new String(shapes_src));
+    (borrow files).push(new String("counter.hkl"));
+    (borrow files).push(new String(counter_src));
+    Tree tree = tree_new("deeper", ref files);
+    LspAnalysis a = tree_check(ref tree, "geometry/solids.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "deeper: no problems");
+    tree_drop(ref tree);
+}
+
+void a_missing_module_is_reported_at_its_import(borrow Tally t) {
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("main.hkl"));
+    (borrow files).push(new String("import nowhere::at_all;\n\nint main() {\n    return 0;\n}\n"));
+    Tree tree = tree_new("missing", ref files);
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "missing: one problem");
+    if (ref a.problems).len() == 1 {
+        expect(borrow t, (ref a.problems[0].message).equals("cannot find module `nowhere::at_all`: there is no file `nowhere/at_all.hkl`"), "missing: message");
+        expect(borrow t, a.problems[0].start == 0, "missing: at 0");
+    }
+    // A document without a file has nowhere to look.
+    LspAnalysis unsaved = alone("import counter;\n");
+    show(ref unsaved);
+    expect(borrow t, (ref unsaved.problems).len() > 0 && contains(ref unsaved.problems[0].message, "save this file first"), "missing: unsaved");
+    tree_drop(ref tree);
+}
+
+void importing_is_not_passed_on(borrow Tally t) {
+    // `main` imports `outer`, which imports `inner`: `main` does not see `inner`.
+    str main = "import outer;\n\nint main() {\n    return outer_value() + inner_value();\n}\n";
+    str outer = "import inner;\n\npublic int outer_value() {\n    return inner_value() + helper();\n}\n\nint helper() {\n    return 1;\n}\n";
+    str inner = "public int inner_value() {\n    return 2;\n}\n\nint helper() {\n    return 3;\n}\n";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("main.hkl"));
+    (borrow files).push(new String(ref main));
+    (borrow files).push(new String("outer.hkl"));
+    (borrow files).push(new String(ref outer));
+    (borrow files).push(new String("inner.hkl"));
+    (borrow files).push(new String(ref inner));
+    Tree tree = tree_new("passing", ref files);
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "passing: one problem");
+    if (ref a.problems).len() == 1 {
+        ref LspProblem p = ref a.problems[0];
+        expect(borrow t, (ref piece(ref main, copy p.start, copy p.end)).equals("inner_value"), "passing: place");
+        expect(borrow t, contains(ref p.message, "import inner;"), "passing: the message names the import to add");
+    }
+    // Both files are part of the program; only one is imported by the document.
+    expect(borrow t, (ref a.imports).len() == 2, "passing: two imports");
+    if (ref a.imports).len() == 2 {
+        expect(borrow t, (ref a.imports[0].name).equals("outer.hkl") && a.imports[0].direct, "passing: outer direct");
+        expect(borrow t, (ref a.imports[1].name).equals("inner.hkl") && !a.imports[1].direct, "passing: inner not direct");
+    }
+    // With the import, and each file's private `helper`, everything is right.
+    String fixed = format "import inner;\n{main}";
+    LspOpenFiles open = new Map<String, String>();
+    LspAnalysis b = lsp_analyze(ref fixed, ref tree_path(ref tree, "main.hkl"), ref open);
+    show(ref b);
+    expect(borrow t, no_problems(ref b), "passing: fixed");
+    tree_drop(ref tree);
+}
+
+void a_name_can_carry_its_module(borrow Tally t) {
+    str main = "import geometry::shapes;\nimport counter;\n\nint main() {\n    shapes::Rect room = new geometry::shapes::Rect(4, 5);\n    return shapes::double_area(ref room) + counter::start();\n}\n";
+    Tree tree = tree_new("qualified", ref three(ref main, shapes_src, counter_src));
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "qualified: no problems");
+    tree_drop(ref tree);
+}
+
+void the_standard_library_is_imported_from_the_compiler(borrow Tally t) {
+    str src = "import std::text;\nimport std::math;\nimport std::string;\nimport std::io;\n\nint main() {\n    String shown = int_to_text(max(3, 4));\n    println((ref shown).as_str());\n    return 0;\n}\n";
+    LspAnalysis a = alone(ref src);
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "std: no problems");
+    mut String found = new String("");
+    for (int i in 0..(ref a.imports).len()) {
+        ref String name = ref a.imports[i].name;
+        bool embedded = switch by a.imports[i].path { some p => false, none => true, };
+        (borrow found).push_str(ref format "{name}:{embedded} ");
+    }
+    println(ref format "    std imports: {found}");
+    expect(borrow t, (ref found).equals("std/text.hkl:true std/math.hkl:true std/string.hkl:true std/io.hkl:true std/list.hkl:true "), "std: imports");
+    // Without the import the name is unknown, and a module that does not exist is named.
+    LspAnalysis b = alone(ref replaced(ref src, "import std::text;\n", ""));
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "std: without the import");
+    LspAnalysis missing = alone("import std::nothing;\n");
+    show(ref missing);
+    expect(borrow t, (ref missing.problems).len() > 0 && contains(ref missing.problems[0].message, "the standard library has"), "std: missing module");
+}
+
+void the_standard_library_is_the_compilers(borrow Tally t) {
+    // Every module the compiler knows can be imported.
+    mut int i = 0;
+    while (ref std_name(copy i)).len() > 0 {
+        str name = std_name(copy i);
+        LspAnalysis a = alone(ref format "import std::{name};\n");
+        for (int k in 0..(ref a.problems).len()) {
+            expect(borrow t, !contains(ref a.problems[k].message, "cannot find module"), ref format "std: the server has no `std::{name}`");
+        }
+        i += 1;
+    }
+}
+
+void packages_and_their_dependencies(borrow Tally t) {
+    str app = "import report;\nimport mathlib;\nimport mathlib::stats;\n\nint main() {\n    return total() + double(mean(4, 6));\n}\n";
+    str report = "import mathlib;\n\npublic int total() {\n    return double(21);\n}\n";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("app/hkl.toml"));
+    (borrow files).push(new String("name = \"app\"\n\n[dependencies]\nmathlib = \"../mathlib\"  # a path\n"));
+    (borrow files).push(new String("app/src/main.hkl"));
+    (borrow files).push(new String(ref app));
+    (borrow files).push(new String("app/report.hkl"));
+    (borrow files).push(new String(ref report));
+    (borrow files).push(new String("mathlib/hkl.toml"));
+    (borrow files).push(new String("name = \"mathlib\"\n"));
+    (borrow files).push(new String("mathlib/lib.hkl"));
+    (borrow files).push(new String("public int double(copy int n) {\n    return n * 2;\n}\n"));
+    (borrow files).push(new String("mathlib/stats.hkl"));
+    (borrow files).push(new String("public int mean(copy int a, copy int b) {\n    return (a + b) / 2;\n}\n"));
+    Tree tree = tree_new("packages", ref files);
+    // The document is below the root of its package: `report` is found from the root.
+    LspAnalysis a = tree_check(ref tree, "app/src/main.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "packages: no problems");
+    mut String names = new String("");
+    for (int i in 0..(ref a.imports).len()) {
+        ref String name = ref a.imports[i].name;
+        (borrow names).push_str(ref format "{name} ");
+    }
+    println(ref format "    package imports: {names}");
+    expect(borrow t, (ref names).equals("report.hkl ../mathlib/lib.hkl ../mathlib/stats.hkl "), "packages: names");
+    // A package sees its own dependencies only: `mathlib` cannot import from `app`.
+    str stats = "import report;\n\npublic int mean(copy int a, copy int b) {\n    return (a + b) / 2;\n}\n";
+    LspOpenFiles open = new Map<String, String>();
+    LspAnalysis b = lsp_analyze(ref stats, ref tree_path(ref tree, "mathlib/stats.hkl"), ref open);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "packages: one problem");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, (ref b.problems[0].message).equals("cannot find module `report`: there is no file `report.hkl`"), "packages: message");
+    }
+    tree_drop(ref tree);
+}
+
+void files_that_import_each_other_are_read_once(borrow Tally t) {
+    str a_src = "import b;\n\npublic int one() {\n    return 1;\n}\n\nint main() {\n    return two();\n}\n";
+    str b_src = "import a;\n\npublic int two() {\n    return one() + 1;\n}\n";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("a.hkl"));
+    (borrow files).push(new String(ref a_src));
+    (borrow files).push(new String("b.hkl"));
+    (borrow files).push(new String(ref b_src));
+    Tree tree = tree_new("cycle", ref files);
+    // `b` imports `a` back, which is the document and must not be read a second time.
+    LspAnalysis a = tree_check(ref tree, "a.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "cycle: no problems");
+    tree_drop(ref tree);
+}
+
+// Whether `at` is where a character starts.
+bool char_boundary(ref str text, copy int at) {
+    if at >= (ref text).len() {
+        return true;
+    }
+    int b = (ref text).byte(copy at) as int;
+    return b < 128 || b >= 192;
+}
+
+void half_typed_text_never_takes_the_server_down(borrow Tally t) {
+    mut List<String> names = new List<String>();
+    (borrow names).push(new String("examples/hello.hkl"));
+    (borrow names).push(new String("examples/borrow.hkl"));
+    for (int n in 0..(ref names).len()) {
+        mut String program = new String("");
+        switch by read_file(ref names[n]) {
+            ok found => { program = move found; }
+            error => { expect(borrow t, false, "half typed: cannot read the example"); }
+        }
+        str text = (ref program).as_str();
+        // Every prefix of a real program, cut at a line or in the middle of one.
+        mut List<int> cuts = new List<int>();
+        for (int i in 0..(ref text).len()) {
+            if (ref text).byte(copy i) == '\n' {
+                (borrow cuts).push(copy i);
+            }
+        }
+        mut int step = 0;
+        while step < (ref text).len() {
+            (borrow cuts).push(copy step);
+            step += 37;
+        }
+        ref String name = ref names[n];
+        int count = (ref cuts).len();
+        println(ref format "    {name}: {count} cuts");
+        for (int i in 0..(ref cuts).len()) {
+            int cut = copy cuts[i];
+            if char_boundary(ref text, copy cut) {
+                LspOpenFiles open = new Map<String, String>();
+                LspAnalysis a = lsp_analyze_guarded(ref text[0..cut], "", ref open);
+                for (int k in 0..(ref a.problems).len()) {
+                    expect(borrow t, !contains(ref a.problems[k].message, "compiler bug"), ref format "half typed: {name} cut at {cut}");
+                }
+            }
+        }
+    }
+}
+
+// The messages of `hklc` on stderr: the text after `error: ` or `warning: ` on each
+// line that does not start with a space. `errors_only` keeps the errors alone.
+List<String> compiler_messages(ref str command, copy bool errors_only) {
+    String answer = new String("build/lsp-analysis-answer.txt");
+    run(ref format "{command} > nul 2> {answer}");
+    mut List<String> out = new List<String>();
+    mut String said = new String("");
+    switch by read_file(ref answer) {
+        ok found => { said = move found; }
+        error => {}
+    }
+    List<str> lines = split(ref said, '\n');
+    for (int i in 0..(ref lines).len()) {
+        str line = copy lines[i];
+        if (ref line).len() == 0 || (ref line).byte(0) == ' ' {
+            continue;
+        }
+        mut int end = (ref line).len();
+        if end > 0 && (ref line).byte(end - 1) == '\r' {
+            end -= 1;
+        }
+        int e = lfind(ref line, ": error: ");
+        int w = lfind(ref line, ": warning: ");
+        if e >= 0 && (w < 0 || e < w) {
+            (borrow out).push(new String(line[(e + 9)..end]));
+        } else if w >= 0 && !errors_only {
+            (borrow out).push(new String(line[(w + 11)..end]));
+        }
+    }
+    return out;
+}
+
+// Whether two lists hold the same texts, each counted once.
+bool same_set(ref List<String> a, ref List<String> b) {
+    for (int i in 0..(ref a).len()) {
+        if !(ref b).contains(ref a[i]) {
+            return false;
+        }
+    }
+    for (int i in 0..(ref b).len()) {
+        if !(ref a).contains(ref b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void every_example_checks_like_the_compiler_says(borrow Tally t) {
+    // Every file below `examples/`, each taken as the main file of a program.
+    run("dir /s /b examples\\*.hkl > build\\lsp-analysis-examples.txt");
+    // Not in Rust: a few programs with errors and warnings, so that the comparison
+    // has messages to compare.
+    run("dir /s /b lsp\\server\\tests\\cases\\*.hkl >> build\\lsp-analysis-examples.txt");
+    mut String listing = new String("");
+    switch by read_file("build/lsp-analysis-examples.txt") {
+        ok found => { listing = move found; }
+        error => {}
+    }
+    List<str> lines = split(ref listing, '\n');
+    mut int count = 0;
+    for (int i in 0..(ref lines).len()) {
+        str line = trim(ref lines[i]);
+        if (ref line).len() == 0 {
+            continue;
+        }
+        count += 1;
+        mut String src = new String("");
+        switch by read_file(ref line) {
+            ok found => { src = move found; }
+            error => {}
+        }
+        LspOpenFiles open = new Map<String, String>();
+        LspAnalysis a = lsp_analyze(ref src, ref line, ref open);
+        mut List<String> all_problems = new List<String>();
+        mut List<String> error_problems = new List<String>();
+        for (int k in 0..(ref a.problems).len()) {
+            (borrow all_problems).push(new String(ref a.problems[k].message));
+            if !a.problems[k].warning {
+                (borrow error_problems).push(new String(ref a.problems[k].message));
+            }
+        }
+        // The same messages as `hklc build` prints; the server only drops exact
+        // repeats at one place. Errors are exactly those of `hklc check`.
+        List<String> all = compiler_messages(ref format "build\\hklc.exe emit-llvm \"{line}\"", false);
+        List<String> check_errors = compiler_messages(ref format "build\\hklc.exe check \"{line}\"", true);
+        bool same_all = same_set(ref all_problems, ref all);
+        bool same_errors = same_set(ref error_problems, ref check_errors);
+        int p = (ref all_problems).len();
+        int c = (ref all).len();
+        println(ref format "    {line}: {p} problems, compiler {c}");
+        if !same_all || !same_errors {
+            show(ref a);
+            for (int k in 0..(ref all).len()) {
+                ref String m = ref all[k];
+                println(ref format "    compiler: {m}");
+            }
+        }
+        expect(borrow t, copy same_all, ref format "examples: all messages of {line}");
+        expect(borrow t, copy same_errors, ref format "examples: errors of {line}");
+    }
+    expect(borrow t, count >= 12, "examples: at least 12 files");
+}
+
+void an_unknown_name_is_reported(borrow Tally t) {
+    LspAnalysis a = alone("int main() {\n    return missing;\n}\n");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1, "unknown name: one problem");
+}
+
+int main() {
+    mut Tally t = new Tally(0, 0);
+    List<String> wanted = args();
+    bool slow = (ref wanted).len() > 1 && (ref wanted[1]).equals("all");
+    println("a_correct_program_has_no_problems");
+    a_correct_program_has_no_problems(borrow t);
+    println("a_type_error_is_reported_inside_the_document");
+    a_type_error_is_reported_inside_the_document(borrow t);
+    println("a_borrow_error_is_reported");
+    a_borrow_error_is_reported(borrow t);
+    println("an_unclosed_brace_is_reported_in_the_document");
+    an_unclosed_brace_is_reported_in_the_document(borrow t);
+    println("the_helpers_of_the_library_are_private");
+    the_helpers_of_the_library_are_private(borrow t);
+    println("imports_are_followed");
+    imports_are_followed(borrow t);
+    println("what_another_file_keeps_private_cannot_be_used");
+    what_another_file_keeps_private_cannot_be_used(borrow t);
+    println("an_error_in_an_imported_file_is_shown_at_the_import");
+    an_error_in_an_imported_file_is_shown_at_the_import(borrow t);
+    println("text_open_in_the_editor_wins_over_the_file_on_disk");
+    text_open_in_the_editor_wins_over_the_file_on_disk(borrow t);
+    println("a_module_deeper_in_the_tree_finds_the_root");
+    a_module_deeper_in_the_tree_finds_the_root(borrow t);
+    println("a_missing_module_is_reported_at_its_import");
+    a_missing_module_is_reported_at_its_import(borrow t);
+    println("importing_is_not_passed_on");
+    importing_is_not_passed_on(borrow t);
+    println("a_name_can_carry_its_module");
+    a_name_can_carry_its_module(borrow t);
+    println("the_standard_library_is_imported_from_the_compiler");
+    the_standard_library_is_imported_from_the_compiler(borrow t);
+    println("the_standard_library_is_the_compilers");
+    the_standard_library_is_the_compilers(borrow t);
+    println("packages_and_their_dependencies");
+    packages_and_their_dependencies(borrow t);
+    println("files_that_import_each_other_are_read_once");
+    files_that_import_each_other_are_read_once(borrow t);
+    println("an_unknown_name_is_reported");
+    an_unknown_name_is_reported(borrow t);
+    if slow {
+        println("every_example_checks_like_the_compiler_says");
+        every_example_checks_like_the_compiler_says(borrow t);
+        println("half_typed_text_never_takes_the_server_down");
+        half_typed_text_never_takes_the_server_down(borrow t);
+    }
+    int passed = copy t.passed;
+    int failed = copy t.failed;
+    println(ref format "{passed} passed, {failed} failed");
+    if failed > 0 {
+        return 1;
+    }
+    return 0;
+}

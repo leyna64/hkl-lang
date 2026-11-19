@@ -5,6 +5,52 @@ import std::string;
 
 extern "C" {
     int32 getchar();
+    // Only on Windows: whether a file of the C library turns "\r\n" into "\n" and back.
+    int32 hkl_set_file_mode(copy int32 file, copy int32 translation) as "_setmode";
+}
+
+// Reads the input byte for byte as it comes. On Windows the C library otherwise
+// turns "\r\n" into "\n" and takes a Ctrl+Z for the end of the input; elsewhere
+// it does neither, and this does nothing.
+public void input_as_bytes() {
+    if on_windows() {
+        unsafe {
+            hkl_set_file_mode(0, 32768);
+        }
+    }
+}
+
+// Writes the output byte for byte as it is given. On Windows the C library
+// otherwise writes every "\n" as "\r\n"; elsewhere this does nothing.
+public void output_as_bytes() {
+    hkl_flush();
+    if on_windows() {
+        unsafe {
+            hkl_set_file_mode(1, 32768);
+        }
+    }
+}
+
+// Exactly `count` bytes of the input, as they are. Gives `none` if the input ends
+// before that many have come.
+public String? read_bytes(copy int count) {
+    // What was printed is seen before the input is waited for.
+    hkl_flush();
+    mut String bytes = new String("");
+    for (int i in 0..count) {
+        int32 byte = unsafe { getchar(); };
+        if byte < 0 {
+            return none;
+        }
+        (borrow bytes).push_byte(byte as uint8);
+    }
+    return bytes;
+}
+
+// Sends out what was printed so far, instead of when the buffer is full or the
+// program ends.
+public void flush() {
+    hkl_flush();
 }
 
 // The next line of the input, without its line break. Gives `none` at the end.

@@ -74,7 +74,7 @@ async function build(context, file, kind) {
                 child.on('error', (error) => {
                     out.appendLine(
                         `cannot run the compiler (${compiler}): ${error.message}\n` +
-                            'Build it with `cargo build --release` in the hkl source tree, or set "hkl.compiler.path".',
+                            'Build it with `bootstrap.ps1` in the hkl source tree, or set "hkl.compiler.path".',
                     );
                     resolve(-1);
                 });

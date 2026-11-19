@@ -1,13 +1,13 @@
 // The hkl compiler, written in hkl. So far it has the lexer and the parser:
 //
-//   hklc2 tokens <file.hkl>    print the tokens of a file
-//   hklc2 tree <file.hkl>      print the syntax tree of a file
-//   hklc2 linked <file.hkl>    print the tree of a program with all its modules
-//   hklc2 resolved <file.hkl>  print what name resolution says about a program
-//   hklc2 expanded <file.hkl>  print the tree with constants, aliases, `format` and `auto` put in
-//   hklc2 typed <file.hkl>     print what the type checker says about a program
-//   hklc2 borrowed <file.hkl>  print what the borrow checker says about a program
-//   hklc2 ir <file.hkl>        print the LLVM IR of a program (also ir-all, ir-typed, ir-release, ir-debug)
+//   hklc tokens <file.hkl>    print the tokens of a file
+//   hklc tree <file.hkl>      print the syntax tree of a file
+//   hklc linked <file.hkl>    print the tree of a program with all its modules
+//   hklc resolved <file.hkl>  print what name resolution says about a program
+//   hklc expanded <file.hkl>  print the tree with constants, aliases, `format` and `auto` put in
+//   hklc typed <file.hkl>     print what the type checker says about a program
+//   hklc borrowed <file.hkl>  print what the borrow checker says about a program
+//   hklc ir <file.hkl>        print the LLVM IR of a program (also ir-all, ir-typed, ir-release, ir-debug)
 //
 // What it prints is the same, line for line, as what the same command of the compiler
 // written in Rust prints, which is how the two are kept in step. The standard library
@@ -155,18 +155,18 @@ int! main(copy str[] args) {
     }
     bool is_ir = (ref args).len() == 3 && (args[1] == "ir" || args[1] == "ir-all" || args[1] == "ir-typed" || args[1] == "ir-release" || args[1] == "ir-debug");
     if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked" && args[1] != "resolved" && args[1] != "expanded" && args[1] != "typed" && args[1] != "borrowed" && !is_ir) {
-        eprintln("usage: hklc2 check <file.hkl>");
-        eprintln("       hklc2 emit-llvm <file.hkl>");
-        eprintln("       hklc2 build <file.hkl> [-o <exe>]   (also --release, --debug, --shared-libc, --keep-llvm)");
-        eprintln("       hklc2 run <file.hkl>");
-        eprintln("       hklc2 tokens <file.hkl>");
-        eprintln("       hklc2 tree <file.hkl>");
-        eprintln("       hklc2 linked <file.hkl>");
-        eprintln("       hklc2 resolved <file.hkl>");
-        eprintln("       hklc2 expanded <file.hkl>");
-        eprintln("       hklc2 typed <file.hkl>");
-        eprintln("       hklc2 borrowed <file.hkl>");
-        eprintln("       hklc2 ir <file.hkl>");
+        eprintln("usage: hklc check <file.hkl>");
+        eprintln("       hklc emit-llvm <file.hkl>");
+        eprintln("       hklc build <file.hkl> [-o <exe>]   (also --release, --debug, --shared-libc, --keep-llvm)");
+        eprintln("       hklc run <file.hkl>");
+        eprintln("       hklc tokens <file.hkl>");
+        eprintln("       hklc tree <file.hkl>");
+        eprintln("       hklc linked <file.hkl>");
+        eprintln("       hklc resolved <file.hkl>");
+        eprintln("       hklc expanded <file.hkl>");
+        eprintln("       hklc typed <file.hkl>");
+        eprintln("       hklc borrowed <file.hkl>");
+        eprintln("       hklc ir <file.hkl>");
         return 2;
     }
     if is_ir {

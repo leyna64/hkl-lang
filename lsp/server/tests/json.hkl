@@ -1,0 +1,278 @@
+import std::io;
+import std::list;
+import std::string;
+import std::text;
+import json;
+import text;
+
+mut int failures = 0;
+
+void check(copy bool good, ref str what) {
+    if !good {
+        println(ref format "FAIL: {what}");
+        failures += 1;
+    }
+}
+
+// Parses `input` and writes it back; `expected` is the text written, or "ERR" if
+// the input must be refused.
+void round(ref str input, ref str expected) {
+    switch by json_try_parse(ref input) {
+        ok value => {
+            String written = json_to_text(ref value);
+            if !(ref written).equals(ref expected) {
+                println(ref format "FAIL: {input}\n   gave     {written}\n   expected {expected}");
+                failures += 1;
+                return;
+            }
+            // What was written reads back as the same value.
+            switch by json_parse(ref written) {
+                some again => {
+                    check(again == value, ref format "again: {written}");
+                }
+                none => {
+                    check(false, ref format "reparse: {written}");
+                }
+            }
+            println(ref format "ok   {input}  =>  {written}");
+        }
+        error why => {
+            if expected != "ERR" {
+                println(ref format "FAIL: {input}\n   refused at {why.offset}: {why.message}\n   expected {expected}");
+                failures += 1;
+                return;
+            }
+            println(ref format "ok   {input}  =>  error at {why.offset}: {why.message}");
+        }
+    }
+}
+
+void json_tests() {
+    round("{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}", "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}");
+    round(" \t\r\n{ \"x\" : [ 1 , 2 ] , \"y\" :{ } }\n", "{\"x\":[1,2],\"y\":{}}");
+    round("[]", "[]");
+    round("{}", "{}");
+    round("[[],{},[[]],{\"\":[]}]", "[[],{},[[]],{\"\":[]}]");
+    round("  null  ", "null");
+    round("true", "true");
+    round("\"\"", "\"\"");
+    round("{\"a\":1,\"b\":2,\"a\":3}", "{\"a\":3,\"b\":2}");
+    // Escapes.
+    round("\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\"", "\"a\\\"b\\\\c/d\\b\\f\\n\\r\\t\"");
+    round("\"\\u0041\\u00e9\\u20AC\\ud83d\\ude00\"", "\"Aé€😀\"");
+    round("\"\\u0001\\u001f\\u007f\"", "\"\\u0001\\u001f\u{7f}\"");
+    round("\"héllo wörld 😀 日本\"", "\"héllo wörld 😀 日本\"");
+    // Surrogates without their partner.
+    round("\"\\ud800x\"", "\"\u{fffd}x\"");
+    round("\"\\ude00\"", "\"\u{fffd}\"");
+    round("\"\\ud83d\\u0041\"", "\"\u{fffd}A\"");
+    // Numbers.
+    round("[0,-0,123,-45,9223372036854775807,-9223372036854775808]", "[0,0,123,-45,9223372036854775807,-9223372036854775808]");
+    round("[1.5,-2.25e3,1e2,0.1,1E-7,2.5E+3,0.0]", "[1.5,-2250.0,100.0,0.1,1e-07,2500.0,0.0]");
+    round("9223372036854775808", "9.223372036854776e+18");
+    round("0.30000000000000004", "0.30000000000000004");
+    round("1e400", "ERR");
+    round("-1e400", "ERR");
+    round("1e-400", "0.0");
+    // Bad input.
+    round("", "ERR");
+    round("   ", "ERR");
+    round("{", "ERR");
+    round("[1,]", "ERR");
+    round("[1 2]", "ERR");
+    round("{\"a\" 1}", "ERR");
+    round("{\"a\":1,}", "ERR");
+    round("{1:2}", "ERR");
+    round("01", "ERR");
+    round("1.", "ERR");
+    round(".5", "ERR");
+    round("-", "ERR");
+    round("1e", "ERR");
+    round("+1", "ERR");
+    round("\"abc", "ERR");
+    round("tru", "ERR");
+    round("nul", "ERR");
+    round("[1] x", "ERR");
+    round("\"\\x\"", "ERR");
+    round("\"\\u12\"", "ERR");
+    round("\"a\nb\"", "ERR");
+    round("'a'", "ERR");
+    // Invalid UTF-8 inside a text.
+    mut String bad = new String("\"a");
+    (borrow bad).push_byte(255);
+    (borrow bad).push_str("\"");
+    check(!json_ok(ref bad), "byte 255 is refused");
+    mut String overlong = new String("\"");
+    (borrow overlong).push_byte(192);
+    (borrow overlong).push_byte(175);
+    (borrow overlong).push_str("\"");
+    check(!json_ok(ref overlong), "an overlong form is refused");
+    mut String cut = new String("\"");
+    (borrow cut).push_byte(226);
+    (borrow cut).push_byte(130);
+    check(!json_ok(ref cut), "a cut character is refused");
+    // Nesting.
+    mut String deep_ok = new String("");
+    mut String deep_bad = new String("");
+    for (int i in 0..128) {
+        (borrow deep_ok).push_byte('[');
+    }
+    for (int i in 0..128) {
+        (borrow deep_ok).push_byte(']');
+    }
+    for (int i in 0..129) {
+        (borrow deep_bad).push_byte('[');
+    }
+    for (int i in 0..129) {
+        (borrow deep_bad).push_byte(']');
+    }
+    check(json_ok(ref deep_ok), "128 levels are read");
+    check(!json_ok(ref deep_bad), "129 levels are refused");
+    mut String very_deep = new String("");
+    for (int i in 0..100000) {
+        (borrow very_deep).push_byte('{');
+    }
+    check(!json_ok(ref very_deep), "a very deep text is refused without running out of stack");
+}
+
+JsonValue parsed(ref str text) {
+    switch by json_parse(ref text) {
+        some value => {
+            return move value;
+        }
+        none => {}
+    }
+    return json_null();
+}
+
+int place(ref str text, ref str part) {
+    return switch by find(ref text, ref part) {
+        some at => copy at,
+        none => -1,
+    };
+}
+
+bool json_ok(ref str text) {
+    return switch by json_parse(ref text) {
+        some => true,
+        none => false,
+    };
+}
+
+void access_tests() {
+    str body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"position\":{\"line\":3,\"character\":5},\"contentChanges\":[{\"text\":\"one\"},{\"text\":\"two\"}]}}";
+    mut JsonValue message = parsed(ref body);
+    check(json_text(json_get(ref message, "method")) == "textDocument/hover", "method");
+    check(json_text(json_path(ref message, "params.textDocument.uri")) == "file:///a", "uri");
+    check(json_int(json_path(ref message, "params.position.line")) == 3, "line");
+    check(json_int(json_path(ref message, "params.position.character")) == 5, "character");
+    check(json_int(json_get(ref message, "id")) == 7, "id");
+    check(json_is_null(json_get(ref message, "missing")), "missing key");
+    check(json_is_null(json_path(ref message, "params.nothing.deeper")), "missing path");
+    check(json_text(json_get(ref message, "id")) == "", "text of a number");
+    check(json_int(json_get(ref message, "method")) == 0, "number of a text");
+    check(!json_bool(json_get(ref message, "method")), "bool of a text");
+    check(json_has(ref message, "id"), "has id");
+    check(!json_has(ref message, "error"), "has no error");
+    ref JsonValue changes = json_path(ref message, "params.contentChanges");
+    check(json_len(ref changes) == 2, "two changes");
+    check(json_text(json_get(json_item(ref changes, json_len(ref changes) - 1), "text")) == "two", "last change");
+    check(json_is_null(json_item(ref changes, 2)), "item past the end");
+    check(json_len(json_get(ref message, "params")) == 3, "members of params");
+    check(json_key(json_get(ref message, "params"), 1) == "position", "second key");
+    JsonValue id = json_copy(json_get(ref message, "id"));
+    JsonValue version = json_copy(json_path(ref message, "params.textDocument.version"));
+
+    // Taking a value out leaves null in its place.
+    mut JsonValue params = json_take(borrow message, "params");
+    check(json_is_null(json_get(ref message, "params")), "params taken");
+    check(json_has(ref message, "params"), "params still named");
+    mut JsonValue document = json_take(borrow params, "textDocument");
+    JsonValue uri = json_take(borrow document, "uri");
+    check(json_text(ref uri) == "file:///a", "taken uri");
+
+    // Building, the way the protocol code needs it.
+    JsonValue start = json_put(json_put(json_object(), "line", json_of_int(1)), "character", json_of_int(2));
+    JsonValue end = json_put(json_put(json_object(), "line", json_of_int(3)), "character", json_of_int(4));
+    JsonValue range = json_put(json_put(json_object(), "start", move start), "end", move end);
+    mut JsonValue diagnostic = json_object();
+    json_set(borrow diagnostic, "range", move range);
+    json_set(borrow diagnostic, "severity", json_of_int(2));
+    json_set(borrow diagnostic, "source", json_of_str("hkl"));
+    json_set(borrow diagnostic, "message", json_of_string(new String("a \"quoted\" name\n")));
+    mut JsonValue diagnostics = json_array();
+    json_push(borrow diagnostics, deep diagnostic);
+    json_push(borrow diagnostics, move diagnostic);
+    mut JsonValue reply = json_object();
+    json_set(borrow reply, "jsonrpc", json_of_str("2.0"));
+    json_set(borrow reply, "id", move id);
+    json_set(borrow reply, "version", move version);
+    json_set(borrow reply, "diagnostics", move diagnostics);
+    json_set(borrow reply, "empty", json_array());
+    json_set(borrow reply, "nothing", json_null());
+    json_set(borrow reply, "flags", json_append(json_append(json_array(), json_of_bool(true)), json_of_bool(false)));
+    mut List<int> data = new List<int>();
+    (borrow data).push(0);
+    (borrow data).push(4);
+    (borrow data).push(-1);
+    json_set(borrow reply, "data", json_of_ints(ref data));
+    json_set(borrow reply, "half", json_of_float(0.5));
+    json_set(borrow reply, "id", json_of_int(8));
+    String written = format "{reply}";
+    str expected = "{\"jsonrpc\":\"2.0\",\"id\":8,\"version\":3,\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":3,\"character\":4}},\"severity\":2,\"source\":\"hkl\",\"message\":\"a \\\"quoted\\\" name\\n\"},{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":3,\"character\":4}},\"severity\":2,\"source\":\"hkl\",\"message\":\"a \\\"quoted\\\" name\\n\"}],\"empty\":[],\"nothing\":null,\"flags\":[true,false],\"data\":[0,4,-1],\"half\":0.5}";
+    check((ref written).equals(ref expected), ref format "built: {written}");
+    // Setting a member of something that is not an object makes it one.
+    mut JsonValue plain = json_of_int(1);
+    json_set(borrow plain, "k", json_null());
+    check(json_to_text(ref plain) == new String("{\"k\":null}"), "set on a number");
+    println(ref format "ok   built {written}");
+}
+
+void line_index_tests() {
+    // round_trips_ascii_and_wide_characters
+    str text = "int a;\n// 😀 x\r\nlast";
+    LineIndex index = new LineIndex(ref text);
+    int x = place(ref text, "x");
+    int cr = place(ref text, "\r");
+    check(same_pos((ref index).position(ref text, 0), 0, 0), "position 0");
+    check(same_pos((ref index).position(ref text, 4), 0, 4), "position 4");
+    // `// ` is 3 units, the emoji is 2, then a space.
+    check(same_pos((ref index).position(ref text, copy x), 1, 6), "position of x");
+    check((ref index).offset(ref text, 1, 6) == x, "offset of x");
+    check(same_pos((ref index).position(ref text, (ref text).len()), 2, 4), "position of the end");
+    check((ref index).offset(ref text, 2, 99) == (ref text).len(), "offset past the last line's end");
+    check((ref index).offset(ref text, 9, 0) == (ref text).len(), "offset past the last line");
+    // Past the end of a line stops before the line break.
+    check((ref index).offset(ref text, 0, 99) == 6, "offset past line 0");
+    check((ref index).offset(ref text, 1, 99) == cr, "offset past line 1");
+    // Inside the emoji moves back to its start; past the end moves to the end.
+    check(same_pos((ref index).position(ref text, 12), 1, 3), "inside a character");
+    check(same_pos((ref index).position(ref text, 1000), 2, 4), "past the end");
+    // Column 4 is inside the emoji, which ends at byte 14.
+    check((ref index).offset(ref text, 1, 4) == 14, "offset inside the emoji");
+    str empty = "";
+    LineIndex none_index = new LineIndex(ref empty);
+    check(same_pos((ref none_index).position(ref empty, 0), 0, 0), "empty text");
+    check((ref none_index).offset(ref empty, 0, 5) == 0, "empty text offset");
+    println("ok   line index");
+}
+
+bool same_pos(ref LinePosition at, copy int line, copy int character) {
+    if at.line != line || at.character != character {
+        println(ref format "   got ({at.line}, {at.character}), expected ({line}, {character})");
+        return false;
+    }
+    return true;
+}
+
+int main() {
+    json_tests();
+    access_tests();
+    line_index_tests();
+    if failures > 0 {
+        println(ref format "{failures} failures");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+}

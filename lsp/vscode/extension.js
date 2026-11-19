@@ -24,14 +24,14 @@ function findServer(context) {
         return configured;
     }
     const candidates = [path.join(context.extensionPath, 'server', EXE)];
-    // When the extension runs from the compiler's source tree, or a `.hkl` file of
-    // that tree is open, a server built there is used.
-    const roots = [path.join(context.extensionPath, '..', 'server')];
+    // When the extension runs from the compiler's source tree, or a folder of that
+    // tree is open, a server built there (`build/hkl-lsp.exe`) is used.
+    const roots = [path.join(context.extensionPath, '..', '..')];
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
-        roots.push(path.join(folder.uri.fsPath, 'lsp', 'server'));
+        roots.push(folder.uri.fsPath);
     }
     for (const root of roots) {
-        candidates.push(path.join(root, 'target', 'release', EXE), path.join(root, 'target', 'debug', EXE));
+        candidates.push(path.join(root, 'build', EXE));
     }
     return candidates.find((candidate) => fs.existsSync(candidate)) ?? EXE;
 }
@@ -39,7 +39,7 @@ function findServer(context) {
 /**
  * Runs a copy of the server instead of the file itself. A running program cannot be
  * overwritten on Windows, and the server is rebuilt whenever the compiler changes:
- * with a copy, `cargo build` works while the editor is open, and
+ * with a copy, the server can be rebuilt while the editor is open, and
  * "hkl: Restart Language Server" picks up the new build.
  */
 function copyForRunning(server, context) {
@@ -81,7 +81,8 @@ async function start(context) {
         client = undefined;
         vscode.window.showErrorMessage(
             `hkl: could not start the language server (${found}). Build it with ` +
-                '`cargo build --release` in lsp/server, or set "hkl.server.path". Syntax colours still work. ' +
+                '`build/hklc.exe build lsp/server/main.hkl -o build/hkl-lsp.exe` in the hkl source tree, ' +
+                'or set "hkl.server.path". Syntax colours still work. ' +
                 `(${error})`,
         );
     }

@@ -1,0 +1,112 @@
+// Messages of the Language Server Protocol on the input and the output: each is a
+// few header lines, each ending in "\r\n", an empty line, and a body of as many
+// bytes as the `Content-Length` header says.
+
+import std::io;
+import std::string;
+import std::text;
+
+// Makes the input and the output carry bytes as they are; on Windows the C library
+// would otherwise change line ends. Called once, before the first message.
+public void wire_start() {
+    input_as_bytes();
+    output_as_bytes();
+}
+
+// Reads one `Content-Length` framed message and gives its body. `none` at the end
+// of the input.
+public String? wire_read() {
+    mut int length = -1;
+    while true {
+        String? read = read_line();
+        mut bool ended = false;
+        switch by move read {
+            some line => {
+                // `read_line` keeps a "\r" that is not the last byte; the line is
+                // trimmed at its end anyway.
+                str whole = (ref line).as_str();
+                str trimmed = wire_trim_end(ref whole);
+                if (ref trimmed).len() == 0 {
+                    ended = true;
+                } else {
+                    int header = wire_header_length(ref trimmed);
+                    if header != -2 {
+                        length = copy header;
+                    }
+                }
+            }
+            none => {
+                return none;
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    if length < 0 {
+        return none;
+    }
+    return read_bytes(copy length);
+}
+
+// For a `Content-Length` header, its number, or -1 if it is not one; -2 for any
+// other line.
+int wire_header_length(ref str line) {
+    switch by find(ref line, ":") {
+        some colon => {
+            str name = line[0..colon];
+            if !wire_same_ascii(ref name, "content-length") {
+                return -2;
+            }
+            mut str value = trim(line[(colon + 1)..(ref line).len()]);
+            // A number of bytes may be written with a `+`, never with a `-`.
+            if (ref value).len() > 0 && value[0] == '+' {
+                value = value[1..(ref value).len()];
+            }
+            if (ref value).len() > 0 && value[0] == '-' {
+                return -1;
+            }
+            return switch by parse_int(ref value) {
+                some n => copy n,
+                none => -1,
+            };
+        }
+        none => {}
+    }
+    return -2;
+}
+
+// Whether `text` is `lower` with any letters in either case.
+bool wire_same_ascii(ref str text, ref str lower) {
+    int length = (ref text).len();
+    if length != (ref lower).len() {
+        return false;
+    }
+    for (int i in 0..length) {
+        mut uint8 b = copy text[i];
+        if b >= 'A' && b <= 'Z' {
+            b = b + 32;
+        }
+        if b != lower[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// `text` without the spaces, tabs and line breaks at its end.
+str wire_trim_end(ref str text) {
+    mut int end = (ref text).len();
+    while end > 0 && is_space(copy text[end - 1]) {
+        end -= 1;
+    }
+    return text[0..end];
+}
+
+// Writes one message with its header, and sends it out at once.
+public void wire_write(ref str body) {
+    int length = (ref body).len();
+    print(ref format "Content-Length: {length}\r\n\r\n");
+    print(ref body);
+    flush();
+}

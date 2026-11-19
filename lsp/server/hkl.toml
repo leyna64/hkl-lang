@@ -1,0 +1,5 @@
+[package]
+name = "hkl_lsp"
+
+[dependencies]
+hklc = "../../src"

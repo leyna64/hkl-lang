@@ -1,0 +1,998 @@
+// Runs the hkl compiler's front end on a document.
+//
+// This is the only file that calls the parser, name resolution, the type checker,
+// the borrow checker and the code generator, so a change in the compiler's API is
+// fixed here. (`scan.hkl` uses the lexer and nothing else.)
+//
+// It follows `load` of the compiler: the document is the main file, every file it
+// imports is loaded after it, and the built-in declarations comes last. The difference is where the
+// text comes from: a file that is open in the editor is read from the editor, saved
+// or not, and only the others from disk.
+//
+// Paths are texts. Inside this file they are written with `/` between their parts;
+// the paths given back in `LspImported.path` are written that way too.
+
+import std::fs;
+import std::list;
+import std::map;
+import std::string;
+import std::text;
+import hklc::ast;
+import hklc::borrowck;
+import hklc::codegen;
+import hklc::expand;
+import hklc::link;
+import hklc::load;
+import hklc::parser;
+import hklc::resolve;
+import hklc::stdlib;
+import hklc::token;
+import hklc::typeck;
+import hklc::types;
+
+// An error or warning, as byte offsets into the document.
+public type LspProblem {
+    public int start;
+    public int end;
+    public String message;
+    public bool warning;
+}
+
+// The type of the expression at `start..end`.
+public type LspTypeAt {
+    public int start;
+    public int end;
+    public String ty;
+}
+
+// An entry of the outline. `kind` is an LSP `SymbolKind` number.
+public type LspSymbol {
+    public String name;
+    public String detail;
+    public int kind;
+    public int start;
+    public int end;
+    public List<LspSymbol> children;
+}
+
+// A file of the program other than the document and the built-in declarations: a module the
+// document imports, directly or through another import.
+public type LspImported {
+    // `none` for a module of the standard library, which is part of the compiler.
+    public String? path;
+    // How messages name the file: `geometry/shapes.hkl`, `std/text.hkl`.
+    public String name;
+    public String text;
+    // The `import` statement of the document that led to this file (Rust: `via: (usize, usize)`).
+    public int via_start;
+    public int via_end;
+    // Whether that statement names this very file.
+    public bool direct;
+}
+
+public type LspAnalysis {
+    public List<LspProblem> problems;
+    // Empty when the program did not get as far as the type checker.
+    public List<LspTypeAt> types;
+    // `none` when the document does not parse.
+    public List<LspSymbol>? symbols;
+    // Empty when the document does not parse.
+    public List<LspImported> imports;
+}
+
+// The text of the files open in the editor, by `path_key`.
+public type LspOpenFiles = Map<String, String>;
+
+const int lsp_sym_method = 6;
+const int lsp_sym_field = 8;
+const int lsp_sym_enum = 10;
+const int lsp_sym_interface = 11;
+const int lsp_sym_function = 12;
+const int lsp_sym_variable = 13;
+const int lsp_sym_constant = 14;
+const int lsp_sym_object = 19;
+const int lsp_sym_enum_member = 22;
+const int lsp_sym_struct = 23;
+
+// How far above the document the root of its package is looked for.
+const int lsp_root_search_depth = 8;
+
+// The name of the file that describes a package (`driver::MANIFEST` in Rust).
+const str lsp_manifest = "hkl.toml";
+
+// What identifies the built-in declarations among the files of a program
+// (`driver::BUILTIN_KEY` in Rust).
+const str lsp_builtin_key = "builtin";
+
+LspAnalysis lsp_empty_analysis() {
+    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>());
+}
+
+// ----- paths -----
+
+// A path in the form used to compare paths: Windows ignores case and accepts `/`.
+public String path_key(ref str path) {
+    if on_windows() {
+        mut String out = new String("");
+        for (int i in 0..(ref path).len()) {
+            uint8 b = (ref path).byte(copy i);
+            if b == '/' {
+                (borrow out).push_byte('\\');
+            } else {
+                (borrow out).push_byte(copy b);
+            }
+        }
+        return to_lower(ref out);
+    }
+    return new String(ref path);
+}
+
+// A path with `/` between its parts, whatever the system writes.
+String lsp_slashes(ref str path) {
+    mut String out = new String("");
+    for (int i in 0..(ref path).len()) {
+        uint8 b = (ref path).byte(copy i);
+        if b == '\\' {
+            (borrow out).push_byte('/');
+        } else {
+            (borrow out).push_byte(copy b);
+        }
+    }
+    return out;
+}
+
+// Whether a path stands on its own: `/a`, `C:/a`.
+bool lsp_is_absolute(ref str path) {
+    int size = (ref path).len();
+    if size > 0 && ((ref path).byte(0) == '/' || (ref path).byte(0) == '\\') {
+        return true;
+    }
+    return size > 1 && (ref path).byte(1) == ':';
+}
+
+// A path below a directory, as `Path::join` makes it. An empty directory is the current one.
+String lsp_join(ref str dir, ref str rest) {
+    if (ref dir).len() == 0 || lsp_is_absolute(ref rest) {
+        return new String(ref rest);
+    }
+    mut String out = new String(ref dir);
+    if (ref dir).byte((ref dir).len() - 1) != '/' {
+        (borrow out).push_byte('/');
+    }
+    (borrow out).push_str(ref rest);
+    return out;
+}
+
+// Whether a path has a directory above it: not the empty path, a drive or the root.
+bool lsp_has_parent(ref str path) {
+    int size = (ref path).len();
+    if size == 0 || (ref path).byte(size - 1) == ':' {
+        return false;
+    }
+    return !(size == 1 && (ref path).byte(0) == '/');
+}
+
+// The directory a path is in, or the empty path if it names no directory.
+String lsp_parent(ref str path) {
+    mut int at = -1;
+    for (int i in 0..(ref path).len()) {
+        if (ref path).byte(copy i) == '/' {
+            at = copy i;
+        }
+    }
+    if at < 0 {
+        return new String("");
+    }
+    if at == 0 {
+        return new String("/");
+    }
+    return new String(path[0..at]);
+}
+
+// The directories from `dir` up to the top, `dir` first, at most `limit` of them
+// (all of them for a negative limit): `Path::ancestors`.
+List<String> lsp_ancestors(ref str dir, copy int limit) {
+    mut List<String> out = new List<String>();
+    mut String candidate = new String(ref dir);
+    while limit < 0 || (ref out).len() < limit {
+        (borrow out).push(new String(ref candidate));
+        if !lsp_has_parent(ref candidate) {
+            break;
+        }
+        candidate = lsp_parent(ref candidate);
+    }
+    return out;
+}
+
+bool lsp_exists(ref str path, ref LspOpenFiles open) {
+    return (ref open).contains(ref path_key(ref path)) || file_exists(ref path);
+}
+
+// Reads a file into `text`, from the editor if it is open there. Gives false if it
+// cannot be read.
+bool lsp_read(ref str path, ref LspOpenFiles open, borrow String text) {
+    String key = path_key(ref path);
+    if (ref open).contains(ref key) {
+        (borrow text).push_str(ref (ref open).at(ref key));
+        return true;
+    }
+    switch by read_file(ref path) {
+        ok found => {
+            (borrow text).push_str(ref found);
+            return true;
+        }
+        error => {}
+    }
+    return false;
+}
+
+// ----- the files of the program -----
+
+// One file of the program being checked. The document is the first, at position 0.
+type LspLoadedFile {
+    // How messages name the file: `geometry/shapes.hkl`.
+    String name;
+    int start;
+    String text;
+    // The `import` statement of the document that led here; none for the built-in declarations.
+    bool has_via;
+    Span via;
+}
+
+int lsp_next_start(ref List<LspLoadedFile> files) {
+    int count = (ref files).len();
+    if count == 0 {
+        return 0;
+    }
+    return files[count - 1].start + (ref files[count - 1].text).len() + 1;
+}
+
+// The index of the file that a position belongs to (`ast::file_index` in Rust).
+int lsp_file_index(ref List<LspLoadedFile> files, copy Span span) {
+    mut int found = 0;
+    for (int i in 0..(ref files).len()) {
+        if files[i].start <= span.start {
+            found = copy i;
+        }
+    }
+    return found;
+}
+
+// Turns a compiler message into a problem of the document. A message about
+// another file is shown at the `import` that brought the file in.
+LspProblem lsp_problem(ref List<LspLoadedFile> files, ref Diag diag) {
+    int index = lsp_file_index(ref files, copy diag.span);
+    ref LspLoadedFile file = ref files[index];
+    str src = (ref files[0].text).as_str();
+    int size = (ref src).len();
+    if index > 0 {
+        mut int local = diag.span.start - file.start;
+        if local < 0 {
+            local = 0;
+        }
+        if local > (ref file.text).len() {
+            local = (ref file.text).len();
+        }
+        str own = (ref file.text).as_str();
+        mut int line = 1;
+        for (int i in 0..local) {
+            if (ref own).byte(copy i) == '\n' {
+                line += 1;
+            }
+        }
+        mut int start = 0;
+        mut int end = if size < 1 { size; } else { 1; };
+        if file.has_via {
+            start = copy file.via.start;
+            end = copy file.via.end;
+        }
+        ref String msg = ref diag.message;
+        ref String name = ref file.name;
+        return new LspProblem(copy start, copy end, format "{msg} (in `{name}`, line {line})", copy diag.is_warning);
+    }
+    mut int start = copy diag.span.start;
+    if start > size {
+        start = copy size;
+    }
+    if start < 0 {
+        start = 0;
+    }
+    mut int end = copy diag.span.end;
+    if end < start {
+        end = copy start;
+    }
+    if end > size {
+        end = copy size;
+    }
+    // An empty range is invisible in an editor.
+    if start == end {
+        if end < size {
+            end += 1;
+        } else if start > 0 {
+            start -= 1;
+        }
+    }
+    return new LspProblem(copy start, copy end, new String(ref diag.message), copy diag.is_warning);
+}
+
+// ----- packages -----
+
+type LspDependency {
+    String name;
+    String root;
+}
+
+// A package: a directory of modules, and the other packages it may import from.
+type LspPackage {
+    String root;
+    // The packages named under `[dependencies]` in `hkl.toml`, by name.
+    List<LspDependency> dependencies;
+}
+
+// Reads `hkl.toml` the way the compiler's driver does.
+LspPackage lsp_open_package(move String root) {
+    mut List<LspDependency> dependencies = new List<LspDependency>();
+    mut String manifest_text = new String("");
+    bool found = switch by read_file(ref lsp_join(ref root, lsp_manifest)) {
+        ok text => {
+            (borrow manifest_text).push_str(ref text);
+            true;
+        }
+        error => false,
+    };
+    if found {
+        mut bool in_dependencies = false;
+        List<str> lines = split(ref manifest_text, '\n');
+        for (int i in 0..(ref lines).len()) {
+            List<str> before_comment = split(ref lines[i], '#');
+            str line = trim(ref before_comment[0]);
+            if (ref line).len() > 0 && (ref line).byte(0) == '[' {
+                in_dependencies = line == "[dependencies]";
+                continue;
+            }
+            mut int equals = -1;
+            switch by find(ref line, "=") {
+                some at => { equals = copy at; }
+                none => {}
+            }
+            if equals < 0 {
+                continue;
+            }
+            if !in_dependencies {
+                continue;
+            }
+            str name = trim(line[0..equals]);
+            str value = line[equals + 1..(ref line).len()];
+            // `name = "path"` or `name = { path = "path" }`: the path is the text
+            // between the last pair of quotes.
+            List<str> pieces = split(ref value, '"');
+            if (ref pieces).len() >= 2 {
+                str path = copy pieces[(ref pieces).len() - 2];
+                // A later entry with the same name replaces an earlier one.
+                mut int existing = -1;
+                for (int k in 0..(ref dependencies).len()) {
+                    if (ref dependencies[k].name).equals(ref name) {
+                        existing = copy k;
+                    }
+                }
+                if existing >= 0 {
+                    (borrow dependencies).remove(copy existing);
+                }
+                (borrow dependencies).push(new LspDependency(new String(ref name), lsp_join(ref root, ref path)));
+            }
+        }
+    }
+    return new LspPackage(move root, move dependencies);
+}
+
+// The path `import a::b;` names below `root`, from segment `from` on. `import dependency;`
+// alone is its `lib.hkl`.
+String lsp_module_path(ref str root, ref List<String> segments, copy int from) {
+    mut String path = new String(ref root);
+    if from >= (ref segments).len() {
+        path = lsp_join(ref path, "lib");
+    }
+    for (int i in from..(ref segments).len()) {
+        path = lsp_join(ref path, ref segments[i]);
+    }
+    (borrow path).push_str(".hkl");
+    return path;
+}
+
+// The root of the package the document belongs to.
+//
+// The compiler takes the nearest directory above the main file with an `hkl.toml`,
+// and without one the directory of the main file. The document need not be the main
+// file, though: in a program without `hkl.toml`, `geometry/solids.hkl` that imports
+// `counter` means `counter.hkl` one level up. So without a manifest, the nearest
+// directory in which all the document's imports exist is taken.
+String lsp_package_root(ref str path, ref List<List<String>> imports, ref LspOpenFiles open) {
+    String own = lsp_parent(ref path);
+    List<String> all = lsp_ancestors(ref own, -1);
+    for (int i in 0..(ref all).len()) {
+        if file_exists(ref lsp_join(ref all[i], lsp_manifest)) {
+            return new String(ref all[i]);
+        }
+    }
+    List<String> near = lsp_ancestors(ref own, lsp_root_search_depth);
+    for (int i in 0..(ref near).len()) {
+        mut bool every = true;
+        for (int k in 0..(ref imports).len()) {
+            if !(ref imports[k][0]).equals("std") && !lsp_exists(ref lsp_module_path(ref near[i], ref imports[k], 0), ref open) {
+                every = false;
+            }
+        }
+        if every {
+            return new String(ref near[i]);
+        }
+    }
+    return own;
+}
+
+// A module that still has to be read.
+type LspPending {
+    // Identifies the module, so that it is read only once.
+    String key;
+    // The name shown in messages.
+    String name;
+    // Where the text of the module comes from: the file it is read from, or, for a
+    // module that is part of the compiler, its name in the standard library.
+    String path;
+    bool embedded;
+    // The package the module belongs to, as an index into the list of packages, or
+    // -1 for the standard library.
+    int package;
+}
+
+// A module to read, with the `import` asking for it, the document's `import` it
+// descends from (if any), and whether those two are the same.
+type LspQueued {
+    LspPending pending;
+    Span asked_by;
+    bool has_via;
+    Span via;
+    bool direct;
+}
+
+// An import of a file, with the key of the module it names.
+type LspWanted {
+    List<String> qualifier;
+    List<String>? names;
+    String key;
+    Span span;
+}
+
+// Finds the module that `import a::b::c;` names, for a file of `package`, and puts it
+// in `found`. Gives what is wrong if there is no such module, and an empty text
+// otherwise. The rules are those of `find_module` in the compiler's driver.
+String lsp_find_module(ref List<String> segments, copy int package, borrow List<LspPackage> packages, ref LspOpenFiles open, borrow LspPending found) {
+    mut String written = new String("");
+    for (int i in 0..(ref segments).len()) {
+        if i > 0 {
+            (borrow written).push_str("::");
+        }
+        (borrow written).push_str(ref segments[i]);
+    }
+    if (ref segments[0]).equals("std") {
+        mut String wanted = new String("");
+        for (int i in 1..(ref segments).len()) {
+            if i > 1 {
+                (borrow wanted).push_str("/");
+            }
+            (borrow wanted).push_str(ref segments[i]);
+        }
+        mut int i = 0;
+        while (ref std_name(copy i)).len() > 0 {
+            if (ref wanted).equals(std_name(copy i)) {
+                found.key = format "std:{wanted}";
+                found.name = format "std/{wanted}.hkl";
+                found.path = new String(ref wanted);
+                found.embedded = true;
+                found.package = -1;
+                return new String("");
+            }
+            i += 1;
+        }
+        mut String known = new String("");
+        mut int k = 0;
+        while (ref std_name(copy k)).len() > 0 {
+            if k > 0 {
+                (borrow known).push_str(", ");
+            }
+            str name = std_name(copy k);
+            (borrow known).push_str(ref format "`std::{name}`");
+            k += 1;
+        }
+        return format "cannot find module `{written}`: the standard library has {known}";
+    }
+    if package < 0 {
+        return format "cannot find module `{written}`: the standard library can only import from `std`";
+    }
+    if (ref packages).len() == 0 {
+        return format "cannot find module `{written}`: save this file first, modules are looked up next to it";
+    }
+
+    // The package the module is in, and from which segment on its path is written.
+    mut int owner = copy package;
+    mut int skip = 0;
+    mut String dependency_root = new String("");
+    mut bool is_dependency = false;
+    for (int i in 0..(ref packages[package].dependencies).len()) {
+        if packages[package].dependencies[i].name == segments[0] {
+            dependency_root = new String(ref packages[package].dependencies[i].root);
+            is_dependency = true;
+        }
+    }
+    if is_dependency {
+        owner = -1;
+        for (int i in 0..(ref packages).len()) {
+            if owner < 0 && packages[i].root == dependency_root {
+                owner = copy i;
+            }
+        }
+        if owner < 0 {
+            (borrow packages).push(lsp_open_package(move dependency_root));
+            owner = (ref packages).len() - 1;
+        }
+        skip = 1;
+    }
+    String path = lsp_module_path(ref packages[owner].root, ref segments, copy skip);
+    // The path as messages show it: below the root of the document's package.
+    mut String shown = new String(ref path);
+    ref String main_root = ref packages[0].root;
+    String prefix = lsp_join(ref main_root, "");
+    if (ref main_root).len() > 0 && starts_with(ref path, ref prefix) {
+        str whole = (ref path).as_str();
+        shown = new String(whole[(ref prefix).len()..(ref whole).len()]);
+    } else if (ref main_root).len() > 0 && path == main_root {
+        shown = new String("");
+    }
+    if !lsp_exists(ref path, ref open) {
+        return format "cannot find module `{written}`: there is no file `{shown}`";
+    }
+    found.key = path_key(ref path);
+    found.name = move shown;
+    found.path = new String(ref path);
+    found.embedded = false;
+    found.package = copy owner;
+    return new String("");
+}
+
+// ----- checking -----
+
+bool lsp_only_warnings(ref List<Diag> diags) {
+    for (int i in 0..(ref diags).len()) {
+        if !diags[i].is_warning {
+            return false;
+        }
+    }
+    return true;
+}
+
+void lsp_add_diags(borrow List<Diag> into, move List<Diag> given) {
+    mut List<Diag> more = move given;
+    (borrow more).reverse();
+    while (ref more).len() > 0 {
+        (borrow into).push((borrow more).remove((ref more).len() - 1));
+    }
+}
+
+// Moves every item of one list to the end of another, in order.
+void lsp_move_items(borrow List<Item> from, borrow List<Item> into) {
+    (borrow from).reverse();
+    while (ref from).len() > 0 {
+        (borrow into).push((borrow from).remove((ref from).len() - 1));
+    }
+}
+
+List<String>? lsp_copy_names(ref List<String>? names) {
+    mut List<String>? out = none;
+    switch by names {
+        some listed => {
+            mut List<String> copied = new List<String>();
+            for (int i in 0..(ref listed).len()) {
+                (borrow copied).push(new String(ref listed[i]));
+            }
+            out = move copied;
+        }
+        none => {}
+    }
+    return out;
+}
+
+// Checks a document without letting a compiler bug take the server down: that is
+// what the Rust server did, on a thread with a time limit and a roomy stack, catching
+// panics. hkl can neither catch a stopped program nor stop a thread, so here the
+// analysis is simply run; a compiler bug stops the server.
+public LspAnalysis lsp_analyze_guarded(ref str src, ref str path, ref LspOpenFiles open) {
+    return lsp_analyze(ref src, ref path, ref open);
+}
+
+// The same stages as `hklc check`, followed by the code generator's own checks, but
+// keeping what was learned when there are errors. The program is put together as in
+// `load` of the compiler. `path` is the document's file; an empty path means a
+// document that was never saved.
+public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open) {
+    mut LspAnalysis out = lsp_empty_analysis();
+    bool has_path = (ref path).len() > 0;
+    String file_path = lsp_slashes(ref path);
+    String main_name = if has_path { new String(ref path); } else { new String("this file"); };
+    mut List<LspLoadedFile> program = new List<LspLoadedFile>();
+    (borrow program).push(new LspLoadedFile(new String(ref main_name), 0, new String(ref src), false, new Span(0, 0)));
+
+    // `embed` looks for its files beside the file it is in.
+    mut List<Item> items = new List<Item>();
+    mut List<Diag> syntax = new List<Diag>();
+    parse_in(ref src, 0, ref lsp_parent(ref file_path), copy has_path, borrow items, borrow syntax);
+    if (ref syntax).len() > 0 {
+        // As the Rust parser did, only the first syntax error is shown.
+        (borrow out.problems).push(lsp_problem(ref program, ref syntax[0]));
+        return out;
+    }
+    out.symbols = lsp_symbols(ref items, ref src);
+
+    mut List<List<String>> written = new List<List<String>>();
+    for (int i in 0..(ref items).len()) {
+        switch by items[i].kind {
+            ItemKind::Import decl => {
+                mut List<String> segments = new List<String>();
+                for (int k in 0..(ref decl.path).len()) {
+                    (borrow segments).push(new String(ref decl.path[k]));
+                }
+                (borrow written).push(move segments);
+            }
+            default => {}
+        }
+    }
+    // A document that was never saved has no package: it can import `std` only.
+    mut List<LspPackage> packages = new List<LspPackage>();
+    if has_path {
+        (borrow packages).push(lsp_open_package(lsp_package_root(ref file_path, ref written, ref open)));
+    }
+
+    mut List<Diag> errors = new List<Diag>();
+    mut List<LinkFile> files = new List<LinkFile>();
+    mut List<String> names = new List<String>();
+    (borrow names).push(new String(ref main_name));
+    // The key of every file that was read, with its index.
+    mut Map<String, int> indices = new Map<String, int>();
+    if has_path {
+        (borrow indices).insert(path_key(ref file_path), 0);
+    } else {
+        (borrow indices).insert(new String("main"), 0);
+    }
+    // For every file, the modules it imports: the path as written and the module's key.
+    mut List<List<LspWanted>> wanted = new List<List<LspWanted>>();
+    // Modules still to read.
+    mut List<LspQueued> queue = new List<LspQueued>();
+    LspPending builtin = new LspPending(new String(lsp_builtin_key), new String("std/builtin.hkl"), new String("builtin"), true, -1);
+    (borrow queue).push(new LspQueued(move builtin, new Span(0, 0), false, new Span(0, 0), false));
+
+    mut int package = 0;
+    mut bool has_via = false;
+    mut Span via = new Span(0, 0);
+    while true {
+        // The declarations of the file just read, and the modules it asks for.
+        mut LinkFile file = new LinkFile(new List<Item>(), new List<LinkImport>());
+        mut List<LspWanted> imports = new List<LspWanted>();
+        bool is_document = (ref files).len() == 0;
+        (borrow items).reverse();
+        while (ref items).len() > 0 {
+            Item item = (borrow items).remove((ref items).len() - 1);
+            switch by item.kind {
+                ItemKind::Import decl => {
+                    mut LspPending found = new LspPending(new String(""), new String(""), new String(""), false, -1);
+                    String wrong = lsp_find_module(ref decl.path, copy package, borrow packages, ref open, borrow found);
+                    if (ref wrong).len() > 0 {
+                        (borrow errors).push(problem(ref wrong, copy item.span));
+                    } else {
+                        mut List<String> qualifier = new List<String>();
+                        switch by decl.alias {
+                            some alias => { (borrow qualifier).push(new String(ref alias)); }
+                            none => {
+                                for (int i in 0..(ref decl.path).len()) {
+                                    (borrow qualifier).push(new String(ref decl.path[i]));
+                                }
+                            }
+                        }
+                        (borrow imports).push(new LspWanted(move qualifier, lsp_copy_names(ref decl.names), new String(ref found.key), copy item.span));
+                        if is_document {
+                            (borrow queue).push(new LspQueued(move found, copy item.span, true, copy item.span, true));
+                        } else {
+                            (borrow queue).push(new LspQueued(move found, copy item.span, copy has_via, copy via, false));
+                        }
+                    }
+                    continue;
+                }
+                default => {}
+            }
+            (borrow file.items).push(move item);
+        }
+        (borrow files).push(move file);
+        (borrow wanted).push(move imports);
+
+        // The next module that has not been read yet.
+        mut bool read_one = false;
+        while (ref queue).len() > 0 {
+            LspQueued next = (borrow queue).remove(0);
+            ref LspPending pending = ref next.pending;
+            if (ref indices).contains(ref pending.key) {
+                continue;
+            }
+            mut String text = new String("");
+            if pending.embedded {
+                (borrow text).push_str(std_text(ref pending.path));
+            } else if !lsp_read(ref pending.path, ref open, borrow text) {
+                String shown = new String(ref pending.name);
+                (borrow errors).push(problem(ref format "cannot read `{shown}`", copy next.asked_by));
+                continue;
+            }
+            int start = lsp_next_start(ref program);
+            mut List<Item> parsed = new List<Item>();
+            mut List<Diag> parse_errors = new List<Diag>();
+            parse_in(ref text, copy start, ref lsp_parent(ref pending.path), !pending.embedded, borrow parsed, borrow parse_errors);
+            if !(ref pending.key).equals(lsp_builtin_key) {
+                mut String? imported_path = none;
+                if !pending.embedded {
+                    imported_path = new String(ref pending.path);
+                }
+                mut int via_start = 0;
+                mut int via_end = 0;
+                if next.has_via {
+                    via_start = copy next.via.start;
+                    via_end = copy next.via.end;
+                }
+                (borrow out.imports).push(new LspImported(move imported_path, new String(ref pending.name), new String(ref text), copy via_start, copy via_end, copy next.direct));
+            }
+            (borrow indices).insert(new String(ref pending.key), (ref program).len());
+            (borrow names).push(new String(ref pending.name));
+            (borrow program).push(new LspLoadedFile(new String(ref pending.name), copy start, move text, copy next.has_via, copy next.via));
+            package = copy pending.package;
+            has_via = copy next.has_via;
+            via = copy next.via;
+            if (ref parse_errors).len() > 0 {
+                // The file takes part without declarations, as in the driver.
+                (borrow errors).push((borrow parse_errors).remove(0));
+            } else {
+                items = move parsed;
+            }
+            read_one = true;
+            break;
+        }
+        if !read_one {
+            break;
+        }
+    }
+
+    for (int i in 0..(ref files).len()) {
+        for (int k in 0..(ref wanted[i]).len()) {
+            ref LspWanted import_decl = ref wanted[i][k];
+            if (ref indices).contains(ref import_decl.key) {
+                int target = (ref indices).at(ref import_decl.key);
+                mut List<String> qualifier = new List<String>();
+                for (int n in 0..(ref import_decl.qualifier).len()) {
+                    (borrow qualifier).push(new String(ref import_decl.qualifier[n]));
+                }
+                (borrow files[i].imports).push(new LinkImport(move qualifier, copy target, lsp_copy_names(ref import_decl.names), copy import_decl.span));
+            }
+        }
+    }
+
+    mut int builtin_file = -1;
+    String builtin_key = new String(lsp_builtin_key);
+    if (ref indices).contains(ref builtin_key) {
+        builtin_file = (ref indices).at(ref builtin_key);
+    }
+    mut List<Diag> diags = move errors;
+    if (ref diags).len() == 0 {
+        // Gives every file its own view of the names: what it declares, what the
+        // modules it imports make public, and the built-in declarations.
+        link(borrow files, copy builtin_file, borrow diags);
+    }
+    if (ref diags).len() == 0 {
+        mut List<Item> all_items = new List<Item>();
+        mut List<int> file_starts = new List<int>();
+        mut List<List<FileImport>> file_imports = new List<List<FileImport>>();
+        for (int i in 0..(ref program).len()) {
+            (borrow file_starts).push(copy program[i].start);
+        }
+        for (int i in 0..(ref files).len()) {
+            mut List<FileImport> taken = new List<FileImport>();
+            for (int k in 0..(ref files[i].imports).len()) {
+                (borrow taken).push(new FileImport(copy files[i].imports[k].target, lsp_copy_names(ref files[i].imports[k].names)));
+            }
+            (borrow file_imports).push(move taken);
+            lsp_move_items(borrow files[i].items, borrow all_items);
+        }
+        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, copy builtin_file, new List<Written>());
+
+        mut Resolved resolved = resolve(ref module);
+        diags = replace(borrow resolved.diags, new List<Diag>());
+        // As in the compiler's driver: constants and type aliases are put in next.
+        if lsp_only_warnings(ref diags) {
+            lsp_add_diags(borrow diags, expand(borrow module));
+        }
+        // Types are only checked once every name is known, as in the compiler's driver.
+        if lsp_only_warnings(ref diags) {
+            mut Typed result = check_types(ref module, ref resolved.block_modes);
+            int size = (ref src).len();
+            for (int i in 0..(ref result.info.types).len()) {
+                ref Span span = ref (ref result.info.types).key_at(copy i);
+                if span.end <= size && span.start < span.end {
+                    (borrow out.types).push(new LspTypeAt(copy span.start, copy span.end, type_text(ref (ref result.info.types).value_at(copy i))));
+                }
+            }
+            // Borrows are only checked once every type is right.
+            if (ref result.diags).len() == 0 {
+                lsp_add_diags(borrow diags, check_borrows(ref module, ref result.info, ref resolved.block_modes));
+            }
+            lsp_add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
+            relocate(ref module, borrow diags);
+            // What the code generator cannot compile yet would fail `hklc build`, so it
+            // is shown too: as a warning, because the program itself is correct and
+            // `hklc check` accepts it.
+            if lsp_only_warnings(ref diags) {
+                TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>()));
+                mut Generated made = generate(ref module, move info, ref resolved.block_modes, plain_options());
+                for (int i in 0..(ref made.diags).len()) {
+                    made.diags[i].is_warning = true;
+                }
+                lsp_add_diags(borrow diags, replace(borrow made.diags, new List<Diag>()));
+            }
+        }
+    }
+
+    mut List<LspProblem> problems = new List<LspProblem>();
+    for (int i in 0..(ref diags).len()) {
+        (borrow problems).push(lsp_problem(ref program, ref diags[i]));
+    }
+    // In the order of where they are; problems at one place keep their order.
+    for (int i in 1..(ref problems).len()) {
+        mut int at = copy i;
+        while at > 0 && problems[at - 1].start > problems[at].start {
+            (borrow problems).swap(at - 1, copy at);
+            at -= 1;
+        }
+    }
+    // The same message at the same place is shown once.
+    for (int i in 0..(ref problems).len()) {
+        ref LspProblem p = ref problems[i];
+        mut bool seen = false;
+        for (int k in 0..(ref out.problems).len()) {
+            ref LspProblem q = ref out.problems[k];
+            if q.start == p.start && q.end == p.end && q.message == p.message {
+                seen = true;
+            }
+        }
+        if !seen {
+            (borrow out.problems).push(new LspProblem(copy p.start, copy p.end, new String(ref p.message), copy p.warning));
+        }
+    }
+    return out;
+}
+
+// ----- the outline -----
+
+// The text of `span` in `src`, with every run of white space made one space.
+String lsp_span_text(ref str src, copy Span span) {
+    mut String out = new String("");
+    if span.start < 0 || span.end > (ref src).len() || span.start > span.end {
+        return out;
+    }
+    mut bool gap = false;
+    for (int i in span.start..span.end) {
+        uint8 b = (ref src).byte(copy i);
+        if is_space(copy b) || b == 11 || b == 12 {
+            gap = (ref out).len() > 0;
+        } else {
+            if gap {
+                (borrow out).push_byte(' ');
+                gap = false;
+            }
+            (borrow out).push_byte(copy b);
+        }
+    }
+    return out;
+}
+
+LspSymbol lsp_symbol(move String name, move String detail, copy int kind, copy Span span, move List<LspSymbol> children) {
+    return new LspSymbol(move name, move detail, copy kind, copy span.start, copy span.end, move children);
+}
+
+LspSymbol lsp_fn_symbol(ref FnDecl f, copy int kind, ref str src) {
+    // Everything before the body: `float32 area(ref self)`.
+    mut int header_end = copy f.span.end;
+    switch by f.body {
+        some body => { header_end = copy body.span.start; }
+        none => {}
+    }
+    if header_end < f.span.start {
+        header_end = copy f.span.start;
+    }
+    String header = lsp_span_text(ref src, new Span(copy f.span.start, copy header_end));
+    str whole = (ref header).as_str();
+    mut int end = (ref whole).len();
+    while end > 0 && (ref whole).byte(end - 1) == ';' {
+        end -= 1;
+    }
+    return lsp_symbol(new String(ref f.name), new String(trim(whole[0..end])), copy kind, copy f.span, new List<LspSymbol>());
+}
+
+List<LspSymbol> lsp_methods(ref List<FnDecl> fns, copy int kind, ref str src) {
+    mut List<LspSymbol> out = new List<LspSymbol>();
+    for (int i in 0..(ref fns).len()) {
+        (borrow out).push(lsp_fn_symbol(ref fns[i], copy kind, ref src));
+    }
+    return out;
+}
+
+// The outline of the document, whose declarations are `items`.
+List<LspSymbol> lsp_symbols(ref List<Item> items, ref str src) {
+    mut List<LspSymbol> out = new List<LspSymbol>();
+    for (int i in 0..(ref items).len()) {
+        ref Item item = ref items[i];
+        switch by item.kind {
+            ItemKind::Import decl => {}
+            ItemKind::Alias decl => {
+                (borrow out).push(lsp_symbol(new String(ref decl.name), lsp_span_text(ref src, copy decl.target.span), lsp_sym_struct, copy item.span, new List<LspSymbol>()));
+            }
+            ItemKind::Type decl => {
+                mut List<LspSymbol> fields = new List<LspSymbol>();
+                for (int k in 0..(ref decl.fields).len()) {
+                    ref Field f = ref decl.fields[k];
+                    (borrow fields).push(lsp_symbol(new String(ref f.name), lsp_span_text(ref src, copy f.ty.span), lsp_sym_field, copy f.span, new List<LspSymbol>()));
+                }
+                (borrow out).push(lsp_symbol(new String(ref decl.name), new String("type"), lsp_sym_struct, copy item.span, move fields));
+            }
+            ItemKind::Enum decl => {
+                mut List<LspSymbol> variants = new List<LspSymbol>();
+                for (int k in 0..(ref decl.variants).len()) {
+                    ref Variant v = ref decl.variants[k];
+                    mut String payload = new String("");
+                    for (int n in 0..(ref v.payload).len()) {
+                        if n > 0 {
+                            (borrow payload).push_str(", ");
+                        }
+                        (borrow payload).push_str(ref lsp_span_text(ref src, copy v.payload[n].span));
+                    }
+                    (borrow variants).push(lsp_symbol(new String(ref v.name), move payload, lsp_sym_enum_member, copy v.span, new List<LspSymbol>()));
+                }
+                (borrow out).push(lsp_symbol(new String(ref decl.name), new String("enum"), lsp_sym_enum, copy item.span, move variants));
+            }
+            ItemKind::Interface decl => {
+                (borrow out).push(lsp_symbol(new String(ref decl.name), new String("interface"), lsp_sym_interface, copy item.span, lsp_methods(ref decl.methods, lsp_sym_method, ref src)));
+            }
+            ItemKind::Extend decl => {
+                String target = lsp_span_text(ref src, copy decl.target.span);
+                mut String name = format "extend {target}";
+                switch by decl.implements {
+                    some interface_ty => {
+                        String with_text = lsp_span_text(ref src, copy interface_ty.span);
+                        (borrow name).push_str(ref format " with {with_text}");
+                    }
+                    none => {}
+                }
+                mut List<LspSymbol> children = new List<LspSymbol>();
+                if !decl.is_auto {
+                    children = lsp_methods(ref decl.methods, lsp_sym_method, ref src);
+                }
+                (borrow out).push(lsp_symbol(move name, new String(""), lsp_sym_object, copy item.span, move children));
+            }
+            ItemKind::Fn f => {
+                mut LspSymbol sym = lsp_fn_symbol(ref f, lsp_sym_function, ref src);
+                sym.start = copy item.span.start;
+                sym.end = copy item.span.end;
+                (borrow out).push(move sym);
+            }
+            ItemKind::Global var => {
+                int kind = if var.mutable { lsp_sym_variable; } else { lsp_sym_constant; };
+                (borrow out).push(lsp_symbol(new String(ref var.name), lsp_span_text(ref src, copy var.ty.span), copy kind, copy item.span, new List<LspSymbol>()));
+            }
+            ItemKind::Extern block => {
+                ref String abi = ref block.abi;
+                (borrow out).push(lsp_symbol(format "extern \"{abi}\"", new String(""), lsp_sym_object, copy item.span, lsp_methods(ref block.fns, lsp_sym_function, ref src)));
+            }
+        }
+    }
+    return out;
+}

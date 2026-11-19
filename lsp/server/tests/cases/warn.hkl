@@ -1,0 +1,10 @@
+mut int counter = 0;
+
+routine void work() {
+    counter = 1;
+}
+
+int main() {
+    work();
+    return counter;
+}

@@ -9,13 +9,14 @@ const COMPILER = WINDOWS ? 'hklc.exe' : 'hklc';
 
 /**
  * The places the compiler may be, best first: the one that comes with the extension,
- * then one built in the compiler's source tree (the extension's own, or an open folder).
+ * then one built in the compiler's source tree (the extension's own, or an open
+ * folder) by `bootstrap.ps1`: `build/hklc.exe`.
  */
 function compilerCandidates(extensionPath, folders) {
     const candidates = [path.join(extensionPath, 'server', COMPILER)];
     const roots = [path.join(extensionPath, '..', '..'), ...folders];
     for (const root of roots) {
-        candidates.push(path.join(root, 'target', 'release', COMPILER), path.join(root, 'target', 'debug', COMPILER));
+        candidates.push(path.join(root, 'build', COMPILER));
     }
     return candidates;
 }

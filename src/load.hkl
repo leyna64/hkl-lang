@@ -15,7 +15,7 @@ import token;
 // The modules of the standard library: the name of each after `std::`.
 const int std_count = 11;
 
-str std_name(copy int index) {
+public str std_name(copy int index) {
     return switch by index {
         0 => "io",
         1 => "list",

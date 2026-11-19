@@ -1,0 +1,101 @@
+// Converts between the compiler's byte offsets and the editor's positions
+// (line, UTF-16 column).
+
+import std::list;
+
+public type LineIndex {
+    // Byte offset of the start of every line.
+    List<int> starts;
+}
+
+// A position as the editor counts it: the line, and the column in UTF-16 units.
+public type LinePosition {
+    public int line;
+    public int character;
+}
+
+extend LineIndex {
+    public LineIndex new(ref str text) {
+        mut List<int> starts = new List<int>();
+        (borrow starts).push(0);
+        int length = (ref text).len();
+        for (int i in 0..length) {
+            if text[i] == 10 {
+                (borrow starts).push(i + 1);
+            }
+        }
+        return LineIndex { starts = move starts; };
+    }
+
+    // The position of a byte offset. Offsets past the end or inside a character are
+    // moved back to the nearest valid place.
+    public LinePosition position(ref self, ref str text, copy int offset) {
+        int length = (ref text).len();
+        mut int at = if offset > length { copy length; } else { copy offset; };
+        if at < 0 {
+            at = 0;
+        }
+        while at > 0 && at < length && line_index_inside(copy text[at]) {
+            at -= 1;
+        }
+        // The last line that starts at or before `at`.
+        mut int low = 0;
+        mut int high = (ref self.starts).len();
+        while high - low > 1 {
+            int middle = (low + high) / 2;
+            if self.starts[middle] <= at {
+                low = copy middle;
+            } else {
+                high = copy middle;
+            }
+        }
+        int line = copy low;
+        mut int col = 0;
+        for (int i in self.starts[line]..at) {
+            uint8 b = copy text[i];
+            if b >= 240 {
+                col += 2;
+            } else if !line_index_inside(copy b) {
+                col += 1;
+            }
+        }
+        return new LinePosition(copy line, copy col);
+    }
+
+    // The byte offset of a position. A column past the end of the line gives the end
+    // of the line; a line past the end of the text gives the end of the text.
+    public int offset(ref self, ref str text, copy int line, copy int character) {
+        int length = (ref text).len();
+        if line < 0 || line >= (ref self.starts).len() {
+            return length;
+        }
+        int start = copy self.starts[line];
+        mut int units = 0;
+        mut int i = copy start;
+        while i < length {
+            uint8 b = copy text[i];
+            if units >= character || b == 10 || b == 13 {
+                return i;
+            }
+            if b >= 240 {
+                units += 2;
+                i += 4;
+            } else if b >= 224 {
+                units += 1;
+                i += 3;
+            } else if b >= 192 {
+                units += 1;
+                i += 2;
+            } else {
+                units += 1;
+                i += 1;
+            }
+        }
+        return length;
+    }
+}
+
+// Whether a byte is not the first of its character in UTF-8.
+bool line_index_inside(copy uint8 b) {
+    return b >= 128 && b < 192;
+}
