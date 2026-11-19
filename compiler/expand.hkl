@@ -9,14 +9,9 @@ import std::list;
 import std::map;
 import std::string;
 import ast;
-import rewrite;
+import walk;
 import token;
 import wide;
-
-public type Expanded {
-    public Module module;
-    public List<Diag> diags;
-}
 
 // The value of a constant.
 enum Value {
@@ -96,7 +91,8 @@ void sort_diags(borrow List<Diag> diags) {
     }
 }
 
-public Expanded expand(ref Module module) {
+// Puts constants, aliases, `format` and `auto` into a module, and gives what is wrong.
+public List<Diag> expand(borrow Module module) {
     mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0);
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
@@ -113,9 +109,7 @@ public Expanded expand(ref Module module) {
             default => {}
         }
     }
-    mut List<Item> first = new List<Item>();
-    mut List<Written> written = new List<Written>();
-    write_autos(ref module, borrow first, borrow written, borrow x.diags);
+    write_autos(borrow module, borrow x.diags);
 
     // Every constant is worked out, in the order they are written.
     mut List<int> order = new List<int>();
@@ -126,23 +120,37 @@ public Expanded expand(ref Module module) {
         value_of(borrow x, ref name, copy span);
     }
 
-    mut List<Item> items = new List<Item>();
-    for (int i in 0..(ref first).len()) {
-        expand_item(borrow x, ref first[i], borrow items);
+    for (int i in 0..(ref module.items).len()) {
+        expand_item(borrow x, borrow module.items[i]);
     }
+    // An alias is left out from here on: nothing mentions it any more.
+    mut List<Item> all = replace(borrow module.items, new List<Item>());
+    (borrow all).reverse();
+    while (ref all).len() > 0 {
+        Item item = (borrow all).remove((ref all).len() - 1);
+        bool is_alias = switch by item.kind {
+            ItemKind::Alias decl => true,
+            default => false,
+        };
+        if !is_alias {
+            (borrow module.items).push(move item);
+        }
+    }
+
     sort_diags(borrow x.diags);
     // The same message at the same place is said once.
     mut List<Diag> diags = new List<Diag>();
-    (borrow x.diags).reverse();
-    while (ref x.diags).len() > 0 {
-        Diag next = (borrow x.diags).remove((ref x.diags).len() - 1);
+    mut List<Diag> found = replace(borrow x.diags, new List<Diag>());
+    (borrow found).reverse();
+    while (ref found).len() > 0 {
+        Diag next = (borrow found).remove((ref found).len() - 1);
         int count = (ref diags).len();
         if count > 0 && diags[count - 1].message == next.message && diags[count - 1].span.start == next.span.start && diags[count - 1].span.end == next.span.end && diags[count - 1].is_warning == next.is_warning {
             continue;
         }
         (borrow diags).push(move next);
     }
-    return new Expanded(module_like(ref module, move items, move written), move diags);
+    return diags;
 }
 
 // The constants that count, by where they are declared.
@@ -599,36 +607,39 @@ Expr typed_number(ref Expander x, copy int at, move Expr number, copy bool negat
 
 // ----- aliases -----
 
+bool is_lifetime_type(ref Type ty) {
+    return switch by ty.kind {
+        TypeKind::Lifetime name => true,
+        default => false,
+    };
+}
+
 // Puts the generic arguments of an alias into the type it stands for.
 type Substituter {
     List<String> params;
     List<Type> args;
 }
 
-extend Substituter with Rewriter {
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
-        return false;
-    }
-
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
+extend Substituter with TypeWalker {
+    void walk_type(borrow self, borrow Type ty) {
+        mut int at = -1;
         switch by ty.kind {
             TypeKind::Path path => {
                 if (ref path.segments).len() == 1 && (ref path.generics).len() == 0 {
                     for (int i in 0..(ref self.params).len()) {
-                        if self.params[i] == path.segments[0] {
-                            (borrow out).push(deep self.args[i]);
-                            return true;
+                        if at < 0 && self.params[i] == path.segments[0] {
+                            at = copy i;
                         }
                     }
                 }
             }
             default => {}
         }
-        return false;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
-        return false;
+        if at >= 0 {
+            ty = deep self.args[at];
+            return;
+        }
+        each_inner(borrow self, borrow ty);
     }
 }
 
@@ -638,46 +649,27 @@ type Retargeter {
     Span span;
 }
 
-extend Retargeter with Rewriter {
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
-        return false;
-    }
-
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
-        mut Type made = copy_type_parts(borrow self, ref ty);
-        made.span = copy self.span;
-        (borrow out).push(move made);
-        return true;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
-        return false;
+extend Retargeter with TypeWalker {
+    void walk_type(borrow self, borrow Type ty) {
+        ty.span = copy self.span;
+        each_inner(borrow self, borrow ty);
     }
 }
 
-bool is_lifetime_type(ref Type ty) {
-    return switch by ty.kind {
-        TypeKind::Lifetime name => true,
-        default => false,
-    };
-}
-
-// The type an alias stands for when it is used with these generic arguments. It is
-// pushed on `out`; false if there is none.
-bool alias_target(borrow Expander x, ref str name, ref List<Type> args, copy Span span, copy int depth, borrow List<Type> out) {
+// The type an alias stands for when it is used with these generic arguments.
+Type? alias_target(borrow Expander x, ref str name, ref List<Type> args, copy Span span, copy int depth) {
     int at = index_in(ref x.alias_at, ref name);
     if at < 0 {
-        return false;
+        return none;
     }
     if depth > 32 {
         fail(borrow x, ref format "the type alias `{name}` stands for itself", copy span);
-        return false;
+        return none;
     }
-    AliasDecl alias = deep x.aliases[at];
     mut List<String> params = new List<String>();
-    for (int i in 0..(ref alias.generics).len()) {
-        if !alias.generics[i].is_lifetime {
-            (borrow params).push(new String(ref alias.generics[i].name));
+    for (int i in 0..(ref x.aliases[at].generics).len()) {
+        if !x.aliases[at].generics[i].is_lifetime {
+            (borrow params).push(new String(ref x.aliases[at].generics[i].name));
         }
     }
     mut List<Type> given = new List<Type>();
@@ -687,217 +679,383 @@ bool alias_target(borrow Expander x, ref str name, ref List<Type> args, copy Spa
         }
     }
     if (ref params).len() != (ref given).len() {
-        return false;
+        return none;
     }
+    mut Type target = deep x.aliases[at].target;
     mut Substituter substituter = new Substituter(move params, move given);
-    Type filled = copy_type(borrow substituter, ref alias.target);
+    (borrow substituter).walk_type(borrow target);
     mut Retargeter retargeter = new Retargeter(copy span);
-    Type placed = copy_type(borrow retargeter, ref filled);
+    (borrow retargeter).walk_type(borrow target);
     int outer = copy x.depth;
     x.depth = depth + 1;
-    Type target = copy_type(borrow x, ref placed);
+    expand_type(borrow x, borrow target);
     x.depth = copy outer;
-    (borrow out).push(move target);
-    return true;
-}
-
-// The first part of a path in an expression or a pattern: `Alias::new`,
-// `Alias::Variant`. The name and the generic arguments that stand there from now on
-// are added to `new_name` and `new_generics`.
-void head(borrow Expander x, ref String name, ref List<Type> generics, copy Span span, borrow String new_name, borrow List<Type> new_generics) {
-    mut List<Type> written = copy_types(borrow x, ref generics);
-    mut List<Type> target = new List<Type>();
-    if index_in(ref x.alias_at, ref name) >= 0 && alias_target(borrow x, ref name, ref written, copy span, 0, borrow target) {
-        mut bool fits = false;
-        switch by target[0].kind {
-            TypeKind::Path real => {
-                if (ref real.segments).len() == 1 {
-                    fits = true;
-                    (borrow new_name).push_str(ref real.segments[0]);
-                    for (int i in 0..(ref real.generics).len()) {
-                        (borrow new_generics).push(deep real.generics[i]);
-                    }
-                }
-            }
-            default => {}
-        }
-        if fits {
-            return;
-        }
-        fail(borrow x, ref format "`{name}` stands for a type that has nothing to name after `::`", copy span);
-    }
-    (borrow new_name).push_str(ref name);
-    (borrow written).reverse();
-    while (ref written).len() > 0 {
-        (borrow new_generics).push((borrow written).remove((ref written).len() - 1));
-    }
+    return target;
 }
 
 // ----- walking the program -----
 
-extend Expander with Rewriter {
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
-        Span span = copy ty.span;
-        switch by ty.kind {
-            TypeKind::Path path => {
-                mut List<Type> generics = copy_types(borrow self, ref path.generics);
-                ref String name = ref path.segments[0];
-                mut List<Type> target = new List<Type>();
-                if index_in(ref self.alias_at, ref name) < 0 || !alias_target(borrow self, ref name, ref generics, copy span, copy self.depth, borrow target) {
-                    (borrow out).push(new Type(TypeKind::Path(new TypePath(same_names(ref path.segments), move generics)), copy span));
-                    return true;
-                }
-                if (ref path.segments).len() == 1 {
-                    (borrow out).push((borrow target).remove(0));
-                    return true;
-                }
-                // `Alias::Variant`: the alias names an enum.
-                mut List<String> segments = new List<String>();
-                mut bool is_path = false;
-                switch by target[0].kind {
-                    TypeKind::Path real => {
-                        is_path = true;
-                        (borrow segments).push(new String(ref real.segments[0]));
-                        generics = deep real.generics;
-                    }
-                    default => {}
-                }
-                if !is_path {
-                    String member = new String(ref path.segments[1]);
-                    fail(borrow self, ref format "`{name}` stands for a type that has no `{member}`", copy span);
-                    (borrow segments).push(new String(ref name));
-                }
-                for (int i in 1..(ref path.segments).len()) {
-                    (borrow segments).push(new String(ref path.segments[i]));
-                }
-                (borrow out).push(new Type(TypeKind::Path(new TypePath(move segments, move generics)), copy span));
-                return true;
-            }
-            TypeKind::ArrayNamed (held, length) => {
-                Type inner = copy_type(borrow self, ref held);
-                Value value = value_of(borrow self, ref length, copy span);
-                switch by value {
-                    Value::Int found => {
-                        if !found.negative {
-                            (borrow out).push(new Type(TypeKind::Array(heap move inner, copy found.lo), copy span));
-                            return true;
-                        }
-                    }
-                    default => {}
-                }
-                if !is_nothing(ref value) {
-                    fail(borrow self, ref format "the length of an array is a whole number that is not negative, but `{length}` is not", copy span);
-                }
-                (borrow out).push(new Type(TypeKind::ArrayNamed(heap move inner, new String(ref length)), copy span));
-                return true;
-            }
-            default => {}
-        }
-        return false;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
-        switch by pattern.kind {
-            PatternKind::Variant (path, parts) => {
-                mut String name = new String("");
-                mut List<Type> generics = new List<Type>();
-                head(borrow self, ref path.segments[0], ref path.generics, copy pattern.span, borrow name, borrow generics);
-                mut List<String> segments = new List<String>();
-                (borrow segments).push(move name);
-                for (int i in 1..(ref path.segments).len()) {
-                    (borrow segments).push(new String(ref path.segments[i]));
-                }
-                List<Pattern> new_parts = copy_patterns(borrow self, ref parts);
-                (borrow out).push(new Pattern(PatternKind::Variant(new TypePath(move segments, move generics), move new_parts), copy pattern.span));
-                return true;
-            }
-            default => {}
-        }
-        return false;
-    }
-
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
-        Span span = copy expr.span;
-        // A constant, with or without a mode in front, is its value.
-        mut String named = const_name(ref self, ref expr);
-        switch by expr.kind {
-            ExprKind::Passed (passing, inner) => { named = const_name(ref self, ref inner); }
-            default => {}
-        }
-        if (ref named).len() > 0 {
-            if !literal(borrow self, ref named, copy span, borrow out) {
-                (borrow out).push(deep expr);
-            }
-            return true;
-        }
-        switch by expr.kind {
-            ExprKind::Path segments => {
-                mut String name = new String("");
-                mut List<Type> generics = new List<Type>();
-                head(borrow self, ref segments[0].name, ref segments[0].generics, copy span, borrow name, borrow generics);
-                mut List<PathSegment> written = new List<PathSegment>();
-                (borrow written).push(new PathSegment(move name, move generics));
-                for (int i in 1..(ref segments).len()) {
-                    (borrow written).push(new PathSegment(new String(ref segments[i].name), copy_types(borrow self, ref segments[i].generics)));
-                }
-                (borrow out).push(new Expr(ExprKind::Path(move written), copy span));
-                return true;
-            }
-            ExprKind::Assign (op, target, value) => {
-                String name = const_name(ref self, ref target);
-                mut List<Expr> made = new List<Expr>();
-                if (ref name).len() > 0 {
-                    fail(borrow self, ref format "`{name}` is a constant: it cannot be given another value", copy target.span);
-                    (borrow made).push(same_expr(ref target));
-                } else {
-                    (borrow made).push(copy_expr(borrow self, ref target));
-                }
-                Expr new_value = copy_expr(borrow self, ref value);
-                Expr new_target = (borrow made).remove(0);
-                (borrow out).push(new Expr(ExprKind::Assign(copy op, heap move new_target, heap move new_value), copy span));
-                return true;
-            }
-            ExprKind::Repeat (value, count) => {
-                Expr new_value = copy_expr(borrow self, ref value);
-                // How many places there are is worked out here.
-                Value places = eval(borrow self, ref count);
-                mut List<Expr> made = new List<Expr>();
-                switch by places {
-                    Value::Int found => {
-                        if !found.negative && found.hi == 0 && found.lo <= 0xFFFFFFFF {
-                            (borrow made).push(new Expr(ExprKind::Int(copy found.lo), copy count.span));
-                        }
-                    }
-                    default => {}
-                }
-                if (ref made).len() == 0 {
-                    if !is_nothing(ref places) {
-                        fail(borrow self, "the number of places of an array is a whole number that is not negative", copy count.span);
-                    }
-                    (borrow made).push(same_expr(ref count));
-                }
-                Expr new_count = (borrow made).remove(0);
-                (borrow out).push(new Expr(ExprKind::Repeat(heap move new_value, heap move new_count), copy span));
-                return true;
-            }
-            ExprKind::Format parts => {
-                (borrow out).push(build_text(borrow self, ref parts, copy span));
-                return true;
-            }
-            ExprKind::FieldLoop (name, body) => {
-                fail(borrow self, "`for field in self` belongs in an `auto` method of an interface", copy span);
-                (borrow out).push(deep expr);
-                return true;
-            }
-            default => {}
-        }
-        return false;
+extend Expander with TypeWalker {
+    void walk_type(borrow self, borrow Type ty) {
+        expand_type(borrow self, borrow ty);
     }
 }
 
-// A copy of an expression as it is.
-Expr same_expr(ref Expr expr) {
-    return deep expr;
+void expand_types(borrow Expander x, borrow List<Type> types) {
+    for (int i in 0..(ref types).len()) {
+        expand_type(borrow x, borrow types[i]);
+    }
+}
+
+// What a type is, as far as this pass cares.
+int type_shape(ref Type ty) {
+    return switch by ty.kind {
+        TypeKind::Path path => 0,
+        TypeKind::ArrayNamed (held, length) => 1,
+        default => 2,
+    };
+}
+
+void expand_type(borrow Expander x, borrow Type ty) {
+    Span span = copy ty.span;
+    int shape = type_shape(ref ty);
+    if shape == 2 {
+        each_inner(borrow x, borrow ty);
+        return;
+    }
+    if shape == 1 {
+        // The length of the array is the value of a constant.
+        mut bool known = false;
+        mut uint64 places = 0;
+        switch by borrow ty.kind {
+            TypeKind::ArrayNamed (held, length) => {
+                expand_type(borrow x, borrow held);
+                Value value = value_of(borrow x, ref length, copy span);
+                mut bool wrong = !is_nothing(ref value);
+                switch by value {
+                    Value::Int found => {
+                        if !found.negative {
+                            known = true;
+                            wrong = false;
+                            places = copy found.lo;
+                        }
+                    }
+                    default => {}
+                }
+                if wrong {
+                    String name = new String(ref length);
+                    fail(borrow x, ref format "the length of an array is a whole number that is not negative, but `{name}` is not", copy span);
+                }
+            }
+            default => {}
+        }
+        if known {
+            ty.kind = switch by replace(borrow ty.kind, TypeKind::Tuple(new List<Type>())) {
+                TypeKind::ArrayNamed (held, length) => TypeKind::Array(move held, copy places),
+                default => TypeKind::Tuple(new List<Type>()),
+            };
+        }
+        return;
+    }
+
+    // A named type: it may be an alias.
+    mut String name = new String("");
+    mut int count = 0;
+    switch by borrow ty.kind {
+        TypeKind::Path path => {
+            expand_types(borrow x, borrow path.generics);
+            name = new String(ref path.segments[0]);
+            count = (ref path.segments).len();
+        }
+        default => {}
+    }
+    if index_in(ref x.alias_at, ref name) < 0 {
+        return;
+    }
+    mut List<Type> found = new List<Type>();
+    switch by ty.kind {
+        TypeKind::Path path => {
+            switch by alias_target(borrow x, ref name, ref path.generics, copy span, copy x.depth) {
+                some target => { (borrow found).push(move target); }
+                none => {}
+            }
+        }
+        default => {}
+    }
+    if (ref found).len() == 0 {
+        return;
+    }
+    if count == 1 {
+        ty = (borrow found).remove(0);
+        return;
+    }
+    // `Alias::Variant`: the alias names an enum.
+    mut bool fits = false;
+    switch by borrow ty.kind {
+        TypeKind::Path path => {
+            switch by borrow found[0].kind {
+                TypeKind::Path real => {
+                    fits = true;
+                    path.segments[0] = new String(ref real.segments[0]);
+                    path.generics = replace(borrow real.generics, new List<Type>());
+                }
+                default => {}
+            }
+            if !fits {
+                String member = new String(ref path.segments[1]);
+                fail(borrow x, ref format "`{name}` stands for a type that has no `{member}`", copy span);
+            }
+        }
+        default => {}
+    }
+}
+
+// The first part of a path in an expression or a pattern: `Alias::new`,
+// `Alias::Variant`.
+void head(borrow Expander x, borrow String name, borrow List<Type> generics, copy Span span) {
+    expand_types(borrow x, borrow generics);
+    if index_in(ref x.alias_at, ref name) < 0 {
+        return;
+    }
+    switch by alias_target(borrow x, ref name, ref generics, copy span, 0) {
+        some target => {
+            mut Type real_type = move target;
+            mut bool fits = false;
+            switch by borrow real_type.kind {
+                TypeKind::Path real => {
+                    if (ref real.segments).len() == 1 {
+                        fits = true;
+                        name = new String(ref real.segments[0]);
+                        generics = replace(borrow real.generics, new List<Type>());
+                    }
+                }
+                default => {}
+            }
+            if !fits {
+                String shown = new String(ref name);
+                fail(borrow x, ref format "`{shown}` stands for a type that has nothing to name after `::`", copy span);
+            }
+        }
+        none => {}
+    }
+}
+
+void head_of_segment(borrow Expander x, borrow PathSegment segment, copy Span span) {
+    head(borrow x, borrow segment.name, borrow segment.generics, copy span);
+}
+
+void head_of_path(borrow Expander x, borrow TypePath path, copy Span span) {
+    // The first name is taken out while it is looked at, and put back.
+    mut String first = replace(borrow path.segments[0], new String(""));
+    head(borrow x, borrow first, borrow path.generics, copy span);
+    path.segments[0] = move first;
+}
+
+void expand_block(borrow Expander x, borrow Block block) {
+    for (int i in 0..(ref block.stmts).len()) {
+        switch by borrow block.stmts[i] {
+            Stmt::Let decl => { expand_var(borrow x, borrow decl); }
+            Stmt::Run value => { expand_expr(borrow x, borrow value); }
+        }
+    }
+}
+
+void expand_var(borrow Expander x, borrow VarDecl decl) {
+    expand_type(borrow x, borrow decl.ty);
+    switch by borrow decl.init {
+        some init => { expand_expr(borrow x, borrow init); }
+        none => {}
+    }
+}
+
+void expand_pattern(borrow Expander x, borrow Pattern pattern) {
+    Span span = copy pattern.span;
+    switch by borrow pattern.kind {
+        PatternKind::Variant (path, parts) => {
+            head_of_path(borrow x, borrow path, copy span);
+            for (int i in 0..(ref parts).len()) {
+                expand_pattern(borrow x, borrow parts[i]);
+            }
+        }
+        PatternKind::Case (outcome, held) => {
+            switch by borrow held {
+                some inner => { expand_pattern(borrow x, borrow inner); }
+                none => {}
+            }
+        }
+        PatternKind::Literal literal => { expand_expr(borrow x, borrow literal); }
+        PatternKind::Default => {}
+        PatternKind::Binding name => {}
+    }
+}
+
+void expand_exprs(borrow Expander x, borrow List<Expr> exprs) {
+    for (int i in 0..(ref exprs).len()) {
+        expand_expr(borrow x, borrow exprs[i]);
+    }
+}
+
+void expand_params(borrow Expander x, borrow List<Param> params) {
+    for (int i in 0..(ref params).len()) {
+        switch by borrow params[i].kind {
+            ParamKind::Named (ty, name) => { expand_type(borrow x, borrow ty); }
+            ParamKind::SelfParam => {}
+        }
+    }
+}
+
+void expand_expr(borrow Expander x, borrow Expr expr) {
+    Span span = copy expr.span;
+    // A constant, with or without a mode in front, is its value.
+    mut String named = const_name(ref x, ref expr);
+    switch by expr.kind {
+        ExprKind::Passed (passing, inner) => { named = const_name(ref x, ref inner); }
+        default => {}
+    }
+    if (ref named).len() > 0 {
+        mut List<Expr> made = new List<Expr>();
+        if literal(borrow x, ref named, copy span, borrow made) {
+            expr = (borrow made).remove(0);
+        }
+        return;
+    }
+    mut bool is_format = false;
+    switch by borrow expr.kind {
+        ExprKind::Path segments => {
+            head_of_segment(borrow x, borrow segments[0], copy span);
+            for (int i in 1..(ref segments).len()) {
+                expand_types(borrow x, borrow segments[i].generics);
+            }
+        }
+        ExprKind::New (ty, args) => {
+            expand_type(borrow x, borrow ty);
+            expand_exprs(borrow x, borrow args);
+        }
+        ExprKind::Init (ty, fields) => {
+            expand_type(borrow x, borrow ty);
+            for (int i in 0..(ref fields).len()) {
+                expand_expr(borrow x, borrow fields[i].value);
+            }
+        }
+        ExprKind::Call (callee, args) => {
+            expand_expr(borrow x, borrow callee);
+            expand_exprs(borrow x, borrow args);
+        }
+        ExprKind::MethodCall (receiver, name, args) => {
+            expand_expr(borrow x, borrow receiver);
+            expand_exprs(borrow x, borrow args);
+        }
+        ExprKind::Cast (value, ty) => {
+            expand_expr(borrow x, borrow value);
+            expand_type(borrow x, borrow ty);
+        }
+        ExprKind::Field (receiver, name) => { expand_expr(borrow x, borrow receiver); }
+        ExprKind::TupleField (receiver, index) => { expand_expr(borrow x, borrow receiver); }
+        ExprKind::Try value => { expand_expr(borrow x, borrow value); }
+        ExprKind::Passed (passing, value) => { expand_expr(borrow x, borrow value); }
+        ExprKind::Heap value => { expand_expr(borrow x, borrow value); }
+        ExprKind::Unary (op, value) => { expand_expr(borrow x, borrow value); }
+        ExprKind::Return value => {
+            switch by borrow value {
+                some found => { expand_expr(borrow x, borrow found); }
+                none => {}
+            }
+        }
+        ExprKind::Assign (op, target, value) => {
+            String name = const_name(ref x, ref target);
+            if (ref name).len() > 0 {
+                fail(borrow x, ref format "`{name}` is a constant: it cannot be given another value", copy target.span);
+            } else {
+                expand_expr(borrow x, borrow target);
+            }
+            expand_expr(borrow x, borrow value);
+        }
+        ExprKind::Index (receiver, index) => {
+            expand_expr(borrow x, borrow receiver);
+            expand_expr(borrow x, borrow index);
+        }
+        ExprKind::Binary (op, left, right) => {
+            expand_expr(borrow x, borrow left);
+            expand_expr(borrow x, borrow right);
+        }
+        ExprKind::Range (lo, hi) => {
+            expand_expr(borrow x, borrow lo);
+            expand_expr(borrow x, borrow hi);
+        }
+        ExprKind::Tuple items => { expand_exprs(borrow x, borrow items); }
+        ExprKind::Array items => { expand_exprs(borrow x, borrow items); }
+        ExprKind::Repeat (value, count) => {
+            expand_expr(borrow x, borrow value);
+            // How many places there are is worked out here.
+            Value places = eval(borrow x, ref count);
+            mut bool fits = false;
+            switch by places {
+                Value::Int found => {
+                    if !found.negative && found.hi == 0 && found.lo <= 0xFFFFFFFF {
+                        fits = true;
+                        count.kind = ExprKind::Int(copy found.lo);
+                    }
+                }
+                default => {}
+            }
+            if !fits && !is_nothing(ref places) {
+                fail(borrow x, "the number of places of an array is a whole number that is not negative", copy count.span);
+            }
+        }
+        ExprKind::Nested block => { expand_block(borrow x, borrow block); }
+        ExprKind::Unsafe block => { expand_block(borrow x, borrow block); }
+        ExprKind::ModeBlock (passing, vars, body) => { expand_block(borrow x, borrow body); }
+        ExprKind::If (cond, then, otherwise) => {
+            expand_expr(borrow x, borrow cond);
+            expand_block(borrow x, borrow then);
+            switch by borrow otherwise {
+                some value => { expand_expr(borrow x, borrow value); }
+                none => {}
+            }
+        }
+        ExprKind::While (cond, body) => {
+            expand_expr(borrow x, borrow cond);
+            expand_block(borrow x, borrow body);
+        }
+        ExprKind::For loop => {
+            expand_type(borrow x, borrow loop.ty);
+            expand_expr(borrow x, borrow loop.iter);
+            expand_block(borrow x, borrow loop.body);
+        }
+        ExprKind::Switch (subject, arms) => {
+            expand_expr(borrow x, borrow subject);
+            for (int i in 0..(ref arms).len()) {
+                expand_pattern(borrow x, borrow arms[i].pattern);
+                expand_expr(borrow x, borrow arms[i].body);
+            }
+        }
+        ExprKind::Format parts => {
+            for (int i in 0..(ref parts).len()) {
+                switch by borrow parts[i] {
+                    FormatPart::Value value => { expand_expr(borrow x, borrow value); }
+                    FormatPart::Text text => {}
+                }
+            }
+            is_format = true;
+        }
+        ExprKind::FieldLoop (name, body) => {
+            fail(borrow x, "`for field in self` belongs in an `auto` method of an interface", copy span);
+        }
+        ExprKind::Closure closure => {
+            expand_type(borrow x, borrow closure.ret.ty);
+            expand_params(borrow x, borrow closure.params);
+            expand_exprs(borrow x, borrow closure.captures);
+            expand_block(borrow x, borrow closure.body);
+        }
+        default => {}
+    }
+    if is_format {
+        // The text and its values become the calls that build it.
+        expr.kind = switch by replace(borrow expr.kind, ExprKind::None) {
+            ExprKind::Format parts => build_text(move parts, copy span),
+            default => ExprKind::None,
+        };
+    }
 }
 
 bool is_passed(ref Expr expr) {
@@ -914,15 +1072,8 @@ bool is_passed(ref Expr expr) {
 //
 // The parts made here get places of their own, which no part of the program has: the
 // stages after this one tell expressions apart by where they are.
-Expr build_text(borrow Expander x, ref List<FormatPart> parts, copy Span span) {
-    // The values are looked at first, in the order they are written.
-    mut List<Expr> values = new List<Expr>();
-    for (int i in 0..(ref parts).len()) {
-        switch by parts[i] {
-            FormatPart::Value value => { (borrow values).push(copy_expr(borrow x, ref value)); }
-            default => {}
-        }
-    }
+ExprKind build_text(move List<FormatPart> given, copy Span span) {
+    mut List<FormatPart> parts = move given;
     int start = copy span.start;
     String name = format "format__{start}";
     mut List<Stmt> stmts = new List<Stmt>();
@@ -930,16 +1081,15 @@ Expr build_text(borrow Expander x, ref List<FormatPart> parts, copy Span span) {
     (borrow empty).push(new Expr(ExprKind::Str(new String("")), placed(copy span, 1)));
     Expr made = new Expr(ExprKind::New(string_type(copy span), move empty), placed(copy span, 2));
     (borrow stmts).push(Stmt::Let(new VarDecl(false, true, Storage::Auto, string_type(copy span), new String(ref name), move made, placed(copy span, 0))));
-    for (int i in 0..(ref parts).len()) {
-        switch by parts[i] {
+    (borrow parts).reverse();
+    while (ref parts).len() > 0 {
+        mut List<Expr> args = new List<Expr>();
+        switch by (borrow parts).remove((ref parts).len() - 1) {
             FormatPart::Text text => {
-                mut List<Expr> args = new List<Expr>();
-                (borrow args).push(new Expr(ExprKind::Str(new String(ref text)), placed(copy span, 5)));
+                (borrow args).push(new Expr(ExprKind::Str(move text), placed(copy span, 5)));
                 (borrow stmts).push(Stmt::Run(new Expr(ExprKind::MethodCall(heap borrowed_text(ref name, copy span), new String("push_str"), move args), placed(copy span, 6))));
             }
-            FormatPart::Value original => {
-                Expr value = (borrow values).remove(0);
-                mut List<Expr> args = new List<Expr>();
+            FormatPart::Value value => {
                 (borrow args).push(borrowed_text(ref name, copy span));
                 // A value that already says how it is passed is taken as it is.
                 if is_passed(ref value) {
@@ -953,7 +1103,7 @@ Expr build_text(borrow Expander x, ref List<FormatPart> parts, copy Span span) {
         }
     }
     (borrow stmts).push(Stmt::Run(text_var(ref name, copy span, 7)));
-    return new Expr(ExprKind::Nested(new Block(move stmts, copy span)), copy span);
+    return ExprKind::Nested(new Block(move stmts, copy span));
 }
 
 // A place of its own for a part that `format` makes.
@@ -978,75 +1128,48 @@ Expr borrowed_text(ref str name, copy Span span) {
     return new Expr(ExprKind::Passed(Mode::Borrow, heap text_var(ref name, copy span, 3)), placed(copy span, 4));
 }
 
-FnDecl expand_function(borrow Expander x, ref FnDecl decl) {
-    RetSpec ret = copy_ret(borrow x, ref decl.ret);
-    List<Param> params = copy_params(borrow x, ref decl.params);
-    mut Block? body = none;
-    switch by decl.body {
-        some found => { body = copy_block(borrow x, ref found); }
+void expand_function(borrow Expander x, borrow FnDecl decl) {
+    expand_type(borrow x, borrow decl.ret.ty);
+    expand_params(borrow x, borrow decl.params);
+    switch by borrow decl.body {
+        some body => { expand_block(borrow x, borrow body); }
         none => {}
     }
-    return new FnDecl(copy decl.is_public, move ret, new String(ref decl.name), deep decl.generics, move params, move body, same_optional(ref decl.c_name), copy decl.span, copy decl.variadic);
 }
 
-List<FnDecl> expand_functions(borrow Expander x, ref List<FnDecl> functions) {
-    mut List<FnDecl> out = new List<FnDecl>();
+void expand_functions(borrow Expander x, borrow List<FnDecl> functions) {
     for (int i in 0..(ref functions).len()) {
-        (borrow out).push(expand_function(borrow x, ref functions[i]));
+        expand_function(borrow x, borrow functions[i]);
     }
-    return out;
 }
 
-// One declaration with constants and aliases put in, added to `out`. An alias itself
-// is left out: nothing mentions it any more.
-void expand_item(borrow Expander x, ref Item item, borrow List<Item> out) {
-    switch by item.kind {
-        ItemKind::Alias decl => {
-            // What it stands for is looked at for what is wrong with it.
-            copy_type(borrow x, ref decl.target);
-            return;
-        }
+// Puts constants and aliases into one declaration.
+void expand_item(borrow Expander x, borrow Item item) {
+    switch by borrow item.kind {
+        ItemKind::Import decl => {}
+        ItemKind::Alias decl => { expand_type(borrow x, borrow decl.target); }
         ItemKind::Type decl => {
-            mut List<Field> fields = new List<Field>();
             for (int i in 0..(ref decl.fields).len()) {
-                ref Field field = ref decl.fields[i];
-                (borrow fields).push(new Field(copy field.is_public, copy_type(borrow x, ref field.ty), new String(ref field.name), copy field.span));
+                expand_type(borrow x, borrow decl.fields[i].ty);
             }
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Type(new TypeDecl(new String(ref decl.name), deep decl.generics, move fields)), copy item.span));
         }
         ItemKind::Enum decl => {
-            mut List<Variant> variants = new List<Variant>();
             for (int i in 0..(ref decl.variants).len()) {
-                ref Variant variant = ref decl.variants[i];
-                (borrow variants).push(new Variant(new String(ref variant.name), copy_types(borrow x, ref variant.payload), copy variant.span));
+                expand_types(borrow x, borrow decl.variants[i].payload);
             }
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Enum(new EnumDecl(new String(ref decl.name), deep decl.generics, move variants)), copy item.span));
         }
-        ItemKind::Interface decl => {
-            List<FnDecl> methods = expand_functions(borrow x, ref decl.methods);
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Interface(new InterfaceDecl(new String(ref decl.name), deep decl.generics, deep decl.supers, move methods, deep decl.autos)), copy item.span));
-        }
+        ItemKind::Interface decl => { expand_functions(borrow x, borrow decl.methods); }
         ItemKind::Extend decl => {
-            Type target = copy_type(borrow x, ref decl.target);
-            mut Type? implements = none;
-            switch by decl.implements {
-                some found => { implements = copy_type(borrow x, ref found); }
+            expand_type(borrow x, borrow decl.target);
+            switch by borrow decl.implements {
+                some interface_type => { expand_type(borrow x, borrow interface_type); }
                 none => {}
             }
-            List<FnDecl> methods = expand_functions(borrow x, ref decl.methods);
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Extend(new ExtendDecl(deep decl.generics, move target, move implements, copy decl.is_auto, move methods)), copy item.span));
+            expand_functions(borrow x, borrow decl.methods);
         }
-        ItemKind::Fn decl => {
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Fn(expand_function(borrow x, ref decl)), copy item.span));
-        }
-        ItemKind::Global decl => {
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Global(copy_var(borrow x, ref decl)), copy item.span));
-        }
-        ItemKind::Extern block => {
-            List<FnDecl> functions = expand_functions(borrow x, ref block.fns);
-            (borrow out).push(new Item(copy item.is_public, ItemKind::Extern(new ExternBlock(new String(ref block.abi), move functions)), copy item.span));
-        }
-        ItemKind::Import decl => { (borrow out).push(deep item); }
+        ItemKind::Fn decl => { expand_function(borrow x, borrow decl); }
+        ItemKind::Global decl => { expand_var(borrow x, borrow decl); }
+        ItemKind::Extern block => { expand_functions(borrow x, borrow block.fns); }
     }
 }
 
@@ -1087,8 +1210,8 @@ String shown_name(ref str name) {
     return new String(ref name);
 }
 
-// What is known about the `type` or `enum` with a name; false if there is none.
-bool shape_of(ref Module module, ref str name, borrow List<Shape> out) {
+// What is known about the `type` or `enum` with a name, if there is one.
+Shape? shape_of(ref Module module, ref str name) {
     mut int type_at = -1;
     mut int enum_at = -1;
     for (int i in 0..(ref module.items).len()) {
@@ -1108,7 +1231,7 @@ bool shape_of(ref Module module, ref str name, borrow List<Shape> out) {
     }
     int at = if type_at >= 0 { copy type_at; } else { copy enum_at; };
     if at < 0 {
-        return false;
+        return none;
     }
     mut List<String> members = new List<String>();
     mut List<int> carried = new List<int>();
@@ -1117,18 +1240,18 @@ bool shape_of(ref Module module, ref str name, borrow List<Shape> out) {
             for (int i in 0..(ref decl.fields).len()) {
                 (borrow members).push(new String(ref decl.fields[i].name));
             }
-            (borrow out).push(new Shape(false, new String(ref decl.name), move members, move carried));
+            return new Shape(false, new String(ref decl.name), move members, move carried);
         }
         ItemKind::Enum decl => {
             for (int i in 0..(ref decl.variants).len()) {
                 (borrow members).push(new String(ref decl.variants[i].name));
                 (borrow carried).push((ref decl.variants[i].payload).len());
             }
-            (borrow out).push(new Shape(true, new String(ref decl.name), move members, move carried));
+            return new Shape(true, new String(ref decl.name), move members, move carried);
         }
         default => {}
     }
-    return true;
+    return none;
 }
 
 // The interface with `auto` methods that has a name: where it is declared, or -1.
@@ -1147,43 +1270,52 @@ int auto_interface(ref Module module, ref str name) {
     return found;
 }
 
-bool has_auto_interfaces(ref Module module) {
+// Writes the methods of every `extend Type with Interface auto;` whose interface says
+// how: the `auto` methods of the interface, with their loops over the fields replaced
+// by one copy of the body for every field of the type.
+void write_autos(borrow Module module, borrow List<Diag> diags) {
+    // First what is to be written, then the declarations that get it.
+    mut List<int> targets = new List<int>();
+    mut List<List<FnDecl>> written_methods = new List<List<FnDecl>>();
+    mut List<Written> pieces = new List<Written>();
+    mut bool any = false;
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
             ItemKind::Interface decl => {
                 if (ref decl.autos).len() > 0 {
-                    return true;
+                    any = true;
                 }
             }
             default => {}
         }
     }
-    return false;
-}
-
-// Writes the methods of every `extend Type with Interface auto;` whose interface says
-// how: the `auto` methods of the interface, with their loops over the fields replaced
-// by one copy of the body for every field of the type. The declarations of the
-// module are added to `items`, the ones of such an `extend` with their methods.
-void write_autos(ref Module module, borrow List<Item> items, borrow List<Written> written, borrow List<Diag> diags) {
-    bool any = has_auto_interfaces(ref module);
+    if !any {
+        return;
+    }
     for (int i in 0..(ref module.items).len()) {
-        ref Item item = ref module.items[i];
-        mut bool done = false;
-        if any {
-            switch by item.kind {
-                ItemKind::Extend decl => {
-                    if decl.is_auto {
-                        done = write_auto(ref module, ref item, ref decl, borrow items, borrow written, borrow diags);
+        switch by module.items[i].kind {
+            ItemKind::Extend decl => {
+                if decl.is_auto {
+                    mut List<FnDecl> methods = new List<FnDecl>();
+                    if write_auto(ref module, copy module.items[i].span, ref decl, borrow methods, borrow pieces, borrow diags) {
+                        (borrow targets).push(copy i);
+                        (borrow written_methods).push(move methods);
                     }
                 }
-                default => {}
             }
-        }
-        if !done {
-            (borrow items).push(deep item);
+            default => {}
         }
     }
+    for (int k in 0..(ref targets).len()) {
+        switch by borrow module.items[targets[k]].kind {
+            ItemKind::Extend decl => {
+                decl.methods = replace(borrow written_methods[k], new List<FnDecl>());
+                decl.is_auto = false;
+            }
+            default => {}
+        }
+    }
+    module.written = move pieces;
 }
 
 // The name of the type a type path names, or an empty text if the type is not a path.
@@ -1195,9 +1327,9 @@ String path_name(ref Type ty) {
     return new String("");
 }
 
-// One `extend Type with Interface auto;`. True if the declaration was written with
-// its methods and added to `items`.
-bool write_auto(ref Module module, ref Item item, ref ExtendDecl decl, borrow List<Item> items, borrow List<Written> written, borrow List<Diag> diags) {
+// The methods of one `extend Type with Interface auto;`, added to `methods`. False if
+// the interface does not say how they are written, or they cannot be.
+bool write_auto(ref Module module, copy Span span, ref ExtendDecl decl, borrow List<FnDecl> methods, borrow List<Written> written, borrow List<Diag> diags) {
     mut String wanted = new String("");
     switch by decl.implements {
         some interface_type => { wanted = path_name(ref interface_type); }
@@ -1210,14 +1342,19 @@ bool write_auto(ref Module module, ref Item item, ref ExtendDecl decl, borrow Li
     if at < 0 {
         return false;
     }
-    Span span = copy item.span;
     String name = path_name(ref decl.target);
     mut List<Shape> shapes = new List<Shape>();
-    if (ref name).len() == 0 || !shape_of(ref module, ref name, borrow shapes) {
+    if (ref name).len() > 0 {
+        switch by shape_of(ref module, ref name) {
+            some found => { (borrow shapes).push(move found); }
+            none => {}
+        }
+    }
+    if (ref shapes).len() == 0 {
         (borrow diags).push(problem(ref format "`{wanted}` can only be written out for a `type` or an `enum`", copy span));
         return false;
     }
-    mut List<FnDecl> methods = new List<FnDecl>();
+    String shown = shown_name(ref name);
     switch by module.items[at].kind {
         ItemKind::Interface interface_decl => {
             for (int i in 0..(ref interface_decl.methods).len()) {
@@ -1229,19 +1366,19 @@ bool write_auto(ref Module module, ref Item item, ref ExtendDecl decl, borrow Li
                     }
                 }
                 bool has_body = switch by method.body {
-                    some => true,
+                    some body => true,
                     none => false,
                 };
                 if auto_at >= 0 {
-                    ref FnDecl auto_method = ref interface_decl.autos[auto_at];
-                    mut Block? body = none;
-                    switch by auto_method.body {
-                        some found => { body = instantiate(ref found, ref shapes[0], ref shown_name(ref name), copy span, borrow written, borrow diags); }
-                        none => {}
-                    }
+                    mut FnDecl made = deep interface_decl.autos[auto_at];
                     // The method counts as written where the `extend` is: it may use
                     // the fields of the type like any other method of it.
-                    (borrow methods).push(new FnDecl(copy auto_method.is_public, deep auto_method.ret, new String(ref auto_method.name), deep auto_method.generics, deep auto_method.params, move body, same_optional(ref auto_method.c_name), copy span, copy auto_method.variadic));
+                    made.span = copy span;
+                    switch by borrow made.body {
+                        some body => { instantiate(borrow body, ref shapes[0], ref shown, copy span, borrow written, borrow diags); }
+                        none => {}
+                    }
+                    (borrow methods).push(move made);
                 } else if !has_body {
                     // A method with a body in the interface is used as it is.
                     String method_name = new String(ref method.name);
@@ -1251,12 +1388,6 @@ bool write_auto(ref Module module, ref Item item, ref ExtendDecl decl, borrow Li
         }
         default => {}
     }
-    mut Type? implements = none;
-    switch by decl.implements {
-        some interface_type => { implements = deep interface_type; }
-        none => {}
-    }
-    (borrow items).push(new Item(copy item.is_public, ItemKind::Extend(new ExtendDecl(deep decl.generics, deep decl.target, move implements, false, move methods)), copy span));
     return true;
 }
 
@@ -1273,8 +1404,11 @@ type PartWriter {
     List<Diag> diags;
 }
 
-extend PartWriter with Rewriter {
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
+extend PartWriter with ExprVisitor {
+    bool visit(borrow self, borrow Expr expr) {
+        // 0: not a use of the loop variable, 1: its name, 2: its value, 3: something else of it.
+        mut int what = 0;
+        mut String other = new String("");
         switch by expr.kind {
             ExprKind::Field (receiver, name) => {
                 mut bool of_var = false;
@@ -1282,33 +1416,31 @@ extend PartWriter with Rewriter {
                     ExprKind::Path segments => { of_var = (ref segments).len() == 1 && segments[0].name == self.loop_var; }
                     default => {}
                 }
-                if !of_var {
-                    return false;
+                if of_var {
+                    what = 3;
+                    if (ref name).equals("name") {
+                        what = 1;
+                    } else if (ref name).equals("value") {
+                        what = 2;
+                    } else {
+                        other = new String(ref name);
+                    }
                 }
-                if (ref name).equals("name") {
-                    (borrow out).push(new Expr(ExprKind::Str(new String(ref self.label)), copy expr.span));
-                } else if (ref name).equals("value") {
-                    mut Expr made = deep self.place;
-                    made.span = copy expr.span;
-                    (borrow out).push(move made);
-                } else {
-                    String other = new String(ref name);
-                    (borrow self.diags).push(problem(ref format "a field has a `name` and a `value`, but no `{other}`", copy expr.span));
-                    (borrow out).push(deep expr);
-                }
-                return true;
             }
             default => {}
         }
-        return false;
-    }
-
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
-        return false;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
-        return false;
+        if what == 0 {
+            return false;
+        }
+        if what == 1 {
+            expr.kind = ExprKind::Str(new String(ref self.label));
+        } else if what == 2 {
+            mut Expr made = deep self.place;
+            expr.kind = replace(borrow made.kind, ExprKind::None);
+        } else {
+            (borrow self.diags).push(problem(ref format "a field has a `name` and a `value`, but no `{other}`", copy expr.span));
+        }
+        return true;
     }
 }
 
@@ -1322,21 +1454,11 @@ type Respanner {
 
 const int mark = 1048576;
 
-extend Respanner with Rewriter {
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
-        mut Expr made = copy_expr_parts(borrow self, ref expr);
-        if made.span.end - made.span.start < mark {
-            made.span = new Span(copy made.span.start, made.span.end + self.copy_number * mark);
+extend Respanner with ExprVisitor {
+    bool visit(borrow self, borrow Expr expr) {
+        if expr.span.end - expr.span.start < mark {
+            expr.span = new Span(copy expr.span.start, expr.span.end + self.copy_number * mark);
         }
-        (borrow out).push(move made);
-        return true;
-    }
-
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
-        return false;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
         return false;
     }
 }
@@ -1355,70 +1477,69 @@ type FieldLooper {
 
 // One copy of the body of a loop over the fields, for one field.
 Stmt copy_for(borrow FieldLooper looper, ref Block inner, ref str loop_var, move Expr place, ref str label, move String what, copy Span span) {
+    mut Block copied = deep inner;
     mut PartWriter writer = new PartWriter(new String(ref loop_var), new String(ref label), move place, new List<Diag>());
-    Block copied = copy_block(borrow writer, ref inner);
+    walk_block(borrow writer, borrow copied);
     while (ref writer.diags).len() > 0 {
         (borrow looper.diags).push((borrow writer.diags).remove(0));
     }
     (borrow looper.added).push(new Written(copy looper.at, move what));
     mut Respanner respanner = new Respanner(looper.before + (ref looper.added).len());
-    Block moved = copy_block(borrow respanner, ref copied);
-    return Stmt::Run(new Expr(ExprKind::Nested(move moved), copy span));
+    walk_block(borrow respanner, borrow copied);
+    return Stmt::Run(new Expr(ExprKind::Nested(move copied), copy span));
 }
 
-extend FieldLooper with Rewriter {
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
+extend FieldLooper with ExprVisitor {
+    bool visit(borrow self, borrow Expr expr) {
         Span span = copy expr.span;
+        mut String loop_var = new String("");
+        mut List<Block> bodies = new List<Block>();
         switch by expr.kind {
-            ExprKind::FieldLoop (loop_var, inner) => {
-                String type_name = new String(ref self.type_name);
-                if !self.shape.is_enum {
-                    mut List<Stmt> stmts = new List<Stmt>();
-                    for (int i in 0..(ref self.shape.members).len()) {
-                        String member = new String(ref self.shape.members[i]);
-                        Expr place = new Expr(ExprKind::Field(heap itself(copy span), new String(ref member)), copy span);
-                        (borrow stmts).push(copy_for(borrow self, ref inner, ref loop_var, move place, ref member, format "the field `{member}` of `{type_name}`", copy span));
-                    }
-                    (borrow out).push(new Expr(ExprKind::Nested(new Block(move stmts, copy span)), copy span));
-                    return true;
-                }
-                // For an enum: what the variant the value is in carries.
-                mut List<Arm> arms = new List<Arm>();
-                for (int i in 0..(ref self.shape.members).len()) {
-                    String variant = new String(ref self.shape.members[i]);
-                    int count = copy self.shape.carried[i];
-                    mut List<Pattern> parts = new List<Pattern>();
-                    for (int k in 0..count) {
-                        (borrow parts).push(new Pattern(PatternKind::Binding(format "field__{k}"), copy span));
-                    }
-                    mut List<Stmt> stmts = new List<Stmt>();
-                    for (int k in 0..count) {
-                        mut List<PathSegment> segments = new List<PathSegment>();
-                        (borrow segments).push(new PathSegment(format "field__{k}", new List<Type>()));
-                        Expr place = new Expr(ExprKind::Path(move segments), copy span);
-                        (borrow stmts).push(copy_for(borrow self, ref inner, ref loop_var, move place, ref format "{k}", format "what `{type_name}::{variant}` carries", copy span));
-                    }
-                    mut List<String> segments = new List<String>();
-                    (borrow segments).push(new String(ref self.shape.name));
-                    (borrow segments).push(new String(ref variant));
-                    Pattern pattern = new Pattern(PatternKind::Variant(new TypePath(move segments, new List<Type>()), move parts), copy span);
-                    Expr body = new Expr(ExprKind::Nested(new Block(move stmts, copy span)), copy span);
-                    (borrow arms).push(new Arm(move pattern, move body, copy span));
-                }
-                (borrow out).push(new Expr(ExprKind::Switch(heap itself(copy span), move arms), copy span));
-                return true;
+            ExprKind::FieldLoop (name, body) => {
+                loop_var = new String(ref name);
+                (borrow bodies).push(deep body);
             }
             default => {}
         }
-        return false;
-    }
-
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
-        return false;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
-        return false;
+        if (ref bodies).len() == 0 {
+            return false;
+        }
+        String type_name = new String(ref self.type_name);
+        if !self.shape.is_enum {
+            mut List<Stmt> stmts = new List<Stmt>();
+            for (int i in 0..(ref self.shape.members).len()) {
+                String member = new String(ref self.shape.members[i]);
+                Expr place = new Expr(ExprKind::Field(heap itself(copy span), new String(ref member)), copy span);
+                (borrow stmts).push(copy_for(borrow self, ref bodies[0], ref loop_var, move place, ref member, format "the field `{member}` of `{type_name}`", copy span));
+            }
+            expr.kind = ExprKind::Nested(new Block(move stmts, copy span));
+            return true;
+        }
+        // For an enum: what the variant the value is in carries.
+        mut List<Arm> arms = new List<Arm>();
+        for (int i in 0..(ref self.shape.members).len()) {
+            String variant = new String(ref self.shape.members[i]);
+            int count = copy self.shape.carried[i];
+            mut List<Pattern> parts = new List<Pattern>();
+            for (int k in 0..count) {
+                (borrow parts).push(new Pattern(PatternKind::Binding(format "field__{k}"), copy span));
+            }
+            mut List<Stmt> stmts = new List<Stmt>();
+            for (int k in 0..count) {
+                mut List<PathSegment> segments = new List<PathSegment>();
+                (borrow segments).push(new PathSegment(format "field__{k}", new List<Type>()));
+                Expr place = new Expr(ExprKind::Path(move segments), copy span);
+                (borrow stmts).push(copy_for(borrow self, ref bodies[0], ref loop_var, move place, ref format "{k}", format "what `{type_name}::{variant}` carries", copy span));
+            }
+            mut List<String> segments = new List<String>();
+            (borrow segments).push(new String(ref self.shape.name));
+            (borrow segments).push(new String(ref variant));
+            Pattern pattern = new Pattern(PatternKind::Variant(new TypePath(move segments, new List<Type>()), move parts), copy span);
+            Expr body = new Expr(ExprKind::Nested(new Block(move stmts, copy span)), copy span);
+            (borrow arms).push(new Arm(move pattern, move body, copy span));
+        }
+        expr.kind = ExprKind::Switch(heap itself(copy span), move arms);
+        return true;
     }
 }
 
@@ -1428,56 +1549,53 @@ type Namer {
     String type_name;
 }
 
-extend Namer with Rewriter {
-    bool rewrite_expr(borrow self, ref Expr expr, borrow List<Expr> out) {
+extend Namer with ExprVisitor {
+    bool visit(borrow self, borrow Expr expr) {
         Span span = copy expr.span;
+        // 1: the name of the type, 2: the name of the variant.
+        mut int what = 0;
         switch by expr.kind {
             ExprKind::Path segments => {
-                if (ref segments).len() != 1 {
-                    return false;
+                if (ref segments).len() == 1 {
+                    if (ref segments[0].name).equals("type_name") {
+                        what = 1;
+                    } else if (ref segments[0].name).equals("variant_name") {
+                        what = 2;
+                    }
                 }
-                if (ref segments[0].name).equals("type_name") {
-                    (borrow out).push(new Expr(ExprKind::Str(new String(ref self.type_name)), copy span));
-                    return true;
-                }
-                if !(ref segments[0].name).equals("variant_name") {
-                    return false;
-                }
-                if !self.shape.is_enum {
-                    (borrow out).push(new Expr(ExprKind::Str(new String("")), copy span));
-                    return true;
-                }
-                mut List<Arm> arms = new List<Arm>();
-                for (int i in 0..(ref self.shape.members).len()) {
-                    mut List<String> path = new List<String>();
-                    (borrow path).push(new String(ref self.shape.name));
-                    (borrow path).push(new String(ref self.shape.members[i]));
-                    Pattern pattern = new Pattern(PatternKind::Variant(new TypePath(move path, new List<Type>()), new List<Pattern>()), copy span);
-                    Expr body = new Expr(ExprKind::Str(new String(ref self.shape.members[i])), copy span);
-                    (borrow arms).push(new Arm(move pattern, move body, copy span));
-                }
-                (borrow out).push(new Expr(ExprKind::Switch(heap itself(copy span), move arms), copy span));
-                return true;
             }
             default => {}
         }
-        return false;
-    }
-
-    bool rewrite_type(borrow self, ref Type ty, borrow List<Type> out) {
-        return false;
-    }
-
-    bool rewrite_pattern(borrow self, ref Pattern pattern, borrow List<Pattern> out) {
-        return false;
+        if what == 0 {
+            return false;
+        }
+        if what == 1 {
+            expr.kind = ExprKind::Str(new String(ref self.type_name));
+            return true;
+        }
+        if !self.shape.is_enum {
+            expr.kind = ExprKind::Str(new String(""));
+            return true;
+        }
+        mut List<Arm> arms = new List<Arm>();
+        for (int i in 0..(ref self.shape.members).len()) {
+            mut List<String> path = new List<String>();
+            (borrow path).push(new String(ref self.shape.name));
+            (borrow path).push(new String(ref self.shape.members[i]));
+            Pattern pattern = new Pattern(PatternKind::Variant(new TypePath(move path, new List<Type>()), new List<Pattern>()), copy span);
+            Expr body = new Expr(ExprKind::Str(new String(ref self.shape.members[i])), copy span);
+            (borrow arms).push(new Arm(move pattern, move body, copy span));
+        }
+        expr.kind = ExprKind::Switch(heap itself(copy span), move arms);
+        return true;
     }
 }
 
 // Turns the body of an `auto` method into the body for one type.
-Block instantiate(ref Block body, ref Shape shape, ref str type_name, copy Span at, borrow List<Written> written, borrow List<Diag> diags) {
+void instantiate(borrow Block body, ref Shape shape, ref str type_name, copy Span at, borrow List<Written> written, borrow List<Diag> diags) {
     // Every loop over the fields becomes its body, once per field.
     mut FieldLooper looper = new FieldLooper(deep shape, new String(ref type_name), copy at, (ref written).len(), new List<Written>(), new List<Diag>());
-    Block looped = copy_block(borrow looper, ref body);
+    walk_block(borrow looper, borrow body);
     while (ref looper.added).len() > 0 {
         (borrow written).push((borrow looper.added).remove(0));
     }
@@ -1486,10 +1604,10 @@ Block instantiate(ref Block body, ref Shape shape, ref str type_name, copy Span 
     }
     // The names the method knows the type by.
     mut Namer namer = new Namer(deep shape, new String(ref type_name));
-    Block named = copy_block(borrow namer, ref looped);
+    walk_block(borrow namer, borrow body);
     (borrow written).push(new Written(copy at, format "`{type_name}`"));
     mut Respanner respanner = new Respanner((ref written).len());
-    return copy_block(borrow respanner, ref named);
+    walk_block(borrow respanner, borrow body);
 }
 
 // Messages about code that `extend ... auto;` wrote point into the `auto` method of

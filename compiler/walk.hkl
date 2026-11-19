@@ -1,0 +1,193 @@
+// Going through a syntax tree to change it in place.
+
+import std::list;
+import std::string;
+import ast;
+import token;
+
+// Something that is shown every type inside a type.
+public interface TypeWalker {
+    void walk_type(borrow self, borrow Type ty);
+}
+
+void each_type<W: TypeWalker>(borrow W walker, borrow List<Type> types) {
+    for (int i in 0..(ref types).len()) {
+        (borrow walker).walk_type(borrow types[i]);
+    }
+}
+
+// Shows the walker every type directly inside `ty`: the generic arguments of a
+// named type, what a `heap<T>` holds, the parts of a tuple, and so on.
+public void each_inner<W: TypeWalker>(borrow W walker, borrow Type ty) {
+    switch by borrow ty.kind {
+        TypeKind::Path path => { each_type(borrow walker, borrow path.generics); }
+        TypeKind::Failable held => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Heap held => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Ptr held => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Slice held => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Array (held, length) => { (borrow walker).walk_type(borrow held); }
+        TypeKind::ArrayNamed (held, length) => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Ref (lifetime, held) => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Borrow (lifetime, held) => { (borrow walker).walk_type(borrow held); }
+        TypeKind::Errorable (value, wrong) => {
+            (borrow walker).walk_type(borrow value);
+            switch by borrow wrong {
+                some error_type => { (borrow walker).walk_type(borrow error_type); }
+                none => {}
+            }
+        }
+        TypeKind::Dynamic items => { each_type(borrow walker, borrow items); }
+        TypeKind::Tuple items => { each_type(borrow walker, borrow items); }
+        TypeKind::Function function_type => {
+            for (int i in 0..(ref function_type.params).len()) {
+                (borrow walker).walk_type(borrow function_type.params[i].ty);
+            }
+            (borrow walker).walk_type(borrow function_type.ret);
+        }
+        TypeKind::Primitive prim => {}
+        TypeKind::Lifetime name => {}
+    }
+}
+
+// Something that is shown every expression in a piece of code, outer ones first.
+// Where it says true, it has replaced the expression, and what is inside is not
+// shown to it.
+public interface ExprVisitor {
+    bool visit(borrow self, borrow Expr expr);
+}
+
+public void walk_block<V: ExprVisitor>(borrow V visitor, borrow Block block) {
+    for (int i in 0..(ref block.stmts).len()) {
+        switch by borrow block.stmts[i] {
+            Stmt::Let decl => {
+                switch by borrow decl.init {
+                    some init => { walk_expr(borrow visitor, borrow init); }
+                    none => {}
+                }
+            }
+            Stmt::Run value => { walk_expr(borrow visitor, borrow value); }
+        }
+    }
+}
+
+void walk_exprs<V: ExprVisitor>(borrow V visitor, borrow List<Expr> exprs) {
+    for (int i in 0..(ref exprs).len()) {
+        walk_expr(borrow visitor, borrow exprs[i]);
+    }
+}
+
+void walk_pattern<V: ExprVisitor>(borrow V visitor, borrow Pattern pattern) {
+    switch by borrow pattern.kind {
+        PatternKind::Variant (path, parts) => {
+            for (int i in 0..(ref parts).len()) {
+                walk_pattern(borrow visitor, borrow parts[i]);
+            }
+        }
+        PatternKind::Case (outcome, held) => {
+            switch by borrow held {
+                some inner => { walk_pattern(borrow visitor, borrow inner); }
+                none => {}
+            }
+        }
+        PatternKind::Literal literal => { walk_expr(borrow visitor, borrow literal); }
+        PatternKind::Default => {}
+        PatternKind::Binding name => {}
+    }
+}
+
+public void walk_expr<V: ExprVisitor>(borrow V visitor, borrow Expr expr) {
+    if (borrow visitor).visit(borrow expr) {
+        return;
+    }
+    switch by borrow expr.kind {
+        ExprKind::New (ty, args) => { walk_exprs(borrow visitor, borrow args); }
+        ExprKind::Tuple items => { walk_exprs(borrow visitor, borrow items); }
+        ExprKind::Array items => { walk_exprs(borrow visitor, borrow items); }
+        ExprKind::Init (ty, fields) => {
+            for (int i in 0..(ref fields).len()) {
+                walk_expr(borrow visitor, borrow fields[i].value);
+            }
+        }
+        ExprKind::Call (callee, args) => {
+            walk_expr(borrow visitor, borrow callee);
+            walk_exprs(borrow visitor, borrow args);
+        }
+        ExprKind::MethodCall (receiver, name, args) => {
+            walk_expr(borrow visitor, borrow receiver);
+            walk_exprs(borrow visitor, borrow args);
+        }
+        ExprKind::Field (receiver, name) => { walk_expr(borrow visitor, borrow receiver); }
+        ExprKind::TupleField (receiver, index) => { walk_expr(borrow visitor, borrow receiver); }
+        ExprKind::Try value => { walk_expr(borrow visitor, borrow value); }
+        ExprKind::Cast (value, ty) => { walk_expr(borrow visitor, borrow value); }
+        ExprKind::Passed (passing, value) => { walk_expr(borrow visitor, borrow value); }
+        ExprKind::Heap value => { walk_expr(borrow visitor, borrow value); }
+        ExprKind::Unary (op, value) => { walk_expr(borrow visitor, borrow value); }
+        ExprKind::Return value => {
+            switch by borrow value {
+                some found => { walk_expr(borrow visitor, borrow found); }
+                none => {}
+            }
+        }
+        ExprKind::Index (receiver, index) => {
+            walk_expr(borrow visitor, borrow receiver);
+            walk_expr(borrow visitor, borrow index);
+        }
+        ExprKind::Binary (op, left, right) => {
+            walk_expr(borrow visitor, borrow left);
+            walk_expr(borrow visitor, borrow right);
+        }
+        ExprKind::Assign (op, target, value) => {
+            walk_expr(borrow visitor, borrow target);
+            walk_expr(borrow visitor, borrow value);
+        }
+        ExprKind::Repeat (value, count) => {
+            walk_expr(borrow visitor, borrow value);
+            walk_expr(borrow visitor, borrow count);
+        }
+        ExprKind::Range (lo, hi) => {
+            walk_expr(borrow visitor, borrow lo);
+            walk_expr(borrow visitor, borrow hi);
+        }
+        ExprKind::Nested block => { walk_block(borrow visitor, borrow block); }
+        ExprKind::Unsafe block => { walk_block(borrow visitor, borrow block); }
+        ExprKind::ModeBlock (passing, vars, body) => { walk_block(borrow visitor, borrow body); }
+        ExprKind::FieldLoop (name, body) => { walk_block(borrow visitor, borrow body); }
+        ExprKind::If (cond, then, otherwise) => {
+            walk_expr(borrow visitor, borrow cond);
+            walk_block(borrow visitor, borrow then);
+            switch by borrow otherwise {
+                some value => { walk_expr(borrow visitor, borrow value); }
+                none => {}
+            }
+        }
+        ExprKind::While (cond, body) => {
+            walk_expr(borrow visitor, borrow cond);
+            walk_block(borrow visitor, borrow body);
+        }
+        ExprKind::For loop => {
+            walk_expr(borrow visitor, borrow loop.iter);
+            walk_block(borrow visitor, borrow loop.body);
+        }
+        ExprKind::Switch (subject, arms) => {
+            walk_expr(borrow visitor, borrow subject);
+            for (int i in 0..(ref arms).len()) {
+                walk_pattern(borrow visitor, borrow arms[i].pattern);
+                walk_expr(borrow visitor, borrow arms[i].body);
+            }
+        }
+        ExprKind::Closure closure => {
+            walk_exprs(borrow visitor, borrow closure.captures);
+            walk_block(borrow visitor, borrow closure.body);
+        }
+        ExprKind::Format parts => {
+            for (int i in 0..(ref parts).len()) {
+                switch by borrow parts[i] {
+                    FormatPart::Value value => { walk_expr(borrow visitor, borrow value); }
+                    FormatPart::Text text => {}
+                }
+            }
+        }
+        default => {}
+    }
+}

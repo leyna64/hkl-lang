@@ -1290,8 +1290,9 @@ The built-in declarations and the standard library are described under "Modules 
    borrow checker, then code generation. `tests/corpus` holds every program the
    tests of the Rust compiler check; both compilers must agree on all of them.
    The compiler written in hkl carries the standard library in itself, with
-   `embed`; if `HKL_STD` names a directory, it reads the library from there instead. It does not change a tree in place: a stage that
-   changes names writes the tree anew.
+   `embed`; if `HKL_STD` names a directory, it reads the library from there instead. The stages that change the tree (linking, and putting in
+   constants, aliases, `format` and `auto`) change it in place, through
+   `switch by borrow`.
 6. Planned: concurrency, in the order given under "Concurrency".
 
 ## Open questions

@@ -32,7 +32,7 @@ public void tree(ref Module module, ref List<Diag> diags, borrow String out) {
 // A program with constants, aliases, `format` and `auto` put in: its tree, what is
 // wrong, and the pieces that `auto` wrote. If its names are not right, what name
 // resolution says is printed, and nothing else.
-public void expanded(ref Loaded loaded, borrow String out) {
+public void expanded(borrow Loaded loaded, borrow String out) {
     if (ref loaded.errors).len() > 0 {
         resolved(ref loaded, borrow out);
         return;
@@ -56,13 +56,13 @@ public void expanded(ref Loaded loaded, borrow String out) {
         }
         return;
     }
-    Expanded result = expand(ref loaded.module);
-    tree(ref result.module, ref result.diags, borrow out);
-    for (int i in 0..(ref result.module.written).len()) {
+    List<Diag> wrong_here = expand(borrow loaded.module);
+    tree(ref loaded.module, ref wrong_here, borrow out);
+    for (int i in 0..(ref loaded.module.written).len()) {
         put(borrow out, "written ");
-        put_span(borrow out, copy result.module.written[i].span);
+        put_span(borrow out, copy loaded.module.written[i].span);
         put(borrow out, " ");
-        put(borrow out, ref result.module.written[i].what);
+        put(borrow out, ref loaded.module.written[i].what);
         put(borrow out, "\n");
     }
 }
@@ -140,7 +140,7 @@ Finding finding(ref str word, copy Span span, copy int kind, ref str rest) {
 // What the type checker says about a program: what is wrong, and what it found out
 // for the stages after it, in the order of where things are. If the program does not
 // get as far as the type checker, only what is wrong is printed.
-public void typed(ref Loaded loaded, borrow String out) {
+public void typed(borrow Loaded loaded, borrow String out) {
     if put_errors(ref loaded.errors, borrow out) {
         return;
     }
@@ -148,12 +148,12 @@ public void typed(ref Loaded loaded, borrow String out) {
     if put_errors(ref names.diags, borrow out) {
         return;
     }
-    Expanded made = expand(ref loaded.module);
-    if put_errors(ref made.diags, borrow out) {
+    List<Diag> wrong_here = expand(borrow loaded.module);
+    if put_errors(ref wrong_here, borrow out) {
         return;
     }
-    mut Typed result = check_types(ref made.module, ref names.block_modes);
-    relocate(ref made.module, borrow result.diags);
+    mut Typed result = check_types(ref loaded.module, ref names.block_modes);
+    relocate(ref loaded.module, borrow result.diags);
     for (int i in 1..(ref result.diags).len()) {
         mut int at = copy i;
         while at > 0 && result.diags[at - 1].span.start > result.diags[at].span.start {
