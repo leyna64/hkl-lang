@@ -1,0 +1,85 @@
+// Live values: a routine shows how far it is while it runs.
+//
+//   hklc run examples/concurrency/progress.hkl
+
+import std::io;
+import std::string;
+import std::time;
+
+type Status {
+    int done;
+    int total;
+}
+
+// `progress` is a variable inside the routine. Every assignment is seen by whoever
+// keeps the live value.
+routine<float progress = 0.0> int sum_to(copy int n) {
+    mut int sum = 0;
+    for (int i in 0..n) {
+        sum += i + 1;
+        progress = ((i + 1) as float) / (n as float);
+    }
+    return sum;
+}
+
+// Values that belong together are one live value. It is assigned as a whole.
+routine<Status status = new Status(0, 5)> void download() {
+    for (int i in 0..5) {
+        switch by pause(20) { ok => {} error e => {} }
+        status = new Status(i + 1, 5);
+    }
+}
+
+// Several live values, each kept on its own.
+routine<int step = 0, bool warm = false> void engine() {
+    for (int i in 0..3) {
+        step = i + 1;
+    }
+    warm = true;
+}
+
+int main() {
+    group tasks;
+
+    // 1. One `live<float>` per task. An element of an array is a place of its own
+    //    when its index is the loop variable.
+    live<float>[3] progress;
+    mut int[3] sums = [0; 3];
+    for (int i in 0..3) {
+        sums[i] = invoke<progress[i]> sum_to(1000 * (i + 1)) in tasks;
+    }
+    // Reading a live value gives a copy of it as it is at that moment.
+    while progress[2] < 1.0 {
+        switch by pause(1) { ok => {} error e => {} }
+    }
+    wait tasks;
+    int big = copy sums[2];
+    println(ref format "sum: {big}");
+
+    // 2. `update()` waits for the next change instead of looking again and again.
+    //    The loop ends when the task is done. A reader that is slow misses values
+    //    in between: it is the latest value, not a list of all of them.
+    live<Status> status;
+    invoke<status> download() in tasks;
+    mut int last = 0;
+    for (Status s in (ref status).update()) {
+        last = copy s.done;
+    }
+    wait tasks;
+    println(ref format "downloaded {last} of 5");
+
+    // 3. Two live values of one task.
+    live<int> step;
+    live<bool> warm;
+    invoke<step, warm> engine() in tasks;
+    wait tasks;
+    int steps = copy step;
+    println(ref format "steps: {steps}");
+    println(if warm { "warm"; } else { "cold"; });
+
+    // 4. Naming them is not required. In an ordinary call, and in an `invoke`
+    //    without names, what the routine assigns is dropped.
+    int plain = sum_to(10);
+    println(ref format "plain: {plain}");
+    return 0;
+}

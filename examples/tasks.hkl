@@ -71,12 +71,12 @@ int main() {
     // A channel carries values from task to task. It is closed when the last
     // sending end is gone, and the loop ends then.
     Channel<String> pipe = new Channel<String>(4);
-    Receiver<String> incoming = (ref pipe).receiver();
+    mut Receiver<String> incoming = (ref pipe).receiver();
     invoke produce((ref pipe).sender(), 0, 3) in tasks;
     invoke produce((ref pipe).sender(), 100, 3) in tasks;
     mut int received = 0;
     for (int i in 0..6) {
-        switch by (ref incoming).next() {
+        switch by (borrow incoming).next() {
             some text => { received += 1; }
             none => {}
         }

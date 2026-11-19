@@ -1881,7 +1881,7 @@ int function_tasks(borrow Borrows c) {
     if c.fn_tasks >= 0 {
         return copy c.fn_tasks;
     }
-    (borrow c.vars).push(new Var(new String("the tasks of this function"), 0, State::Set, Kind::Value, false, false, new List<Loan>(), false, 4294967295, false, false, true, false));
+    (borrow c.vars).push(new Var(new String("the tasks of this function"), 1, State::Set, Kind::Value, false, false, new List<Loan>(), false, 4294967295, false, false, true, false));
     c.fn_tasks = (ref c.vars).len() - 1;
     return (ref c.vars).len() - 1;
 }

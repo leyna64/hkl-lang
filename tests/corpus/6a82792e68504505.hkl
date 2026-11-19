@@ -43,12 +43,12 @@ int main() {
     println("");
 
     Channel<String> pipe = new Channel<String>(2);
-    Receiver<String> items = (ref pipe).receiver();
+    mut Receiver<String> items = (ref pipe).receiver();
     invoke produce((ref pipe).sender(), 5) in tasks;
     invoke produce((ref pipe).sender(), 5) in tasks;
     mut int got = 0;
     for (int i in 0..10) {
-        switch by (ref items).next() {
+        switch by (borrow items).next() {
             some text => { got += (ref text).len(); }
             none => {}
         }

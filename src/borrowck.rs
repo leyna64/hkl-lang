@@ -1318,7 +1318,8 @@ impl<'a> Checker<'a> {
         }
         self.vars.push(Var {
             name: "the tasks of this function".to_string(),
-            depth: 0,
+            // They are waited for before the variables of the body are released.
+            depth: 1,
             state: State::Set,
             kind: Kind::Value,
             from_caller: false,

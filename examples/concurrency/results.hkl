@@ -1,0 +1,90 @@
+// Starting tasks and getting their results.
+//
+//   hklc run examples/concurrency/results.hkl
+
+import std::io;
+import std::list;
+import std::string;
+
+// `routine` says that a function may be started as a task. It stays an ordinary
+// function: it can be called like any other.
+routine int count_words(ref str text) {
+    mut int words = 0;
+    mut bool inside = false;
+    for (int i in 0..(ref text).len()) {
+        bool letter = (ref text).byte(copy i) != ' ';
+        if letter && !inside {
+            words += 1;
+        }
+        inside = copy letter;
+    }
+    return words;
+}
+
+// A task can take a `borrow`: until the wait, nothing else may touch the value.
+routine void fill(borrow List<int> numbers, copy int from, copy int count) {
+    for (int i in 0..count) {
+        (borrow numbers).push(from + i);
+    }
+}
+
+routine String greet(copy int n) {
+    return format "hello from task {n}";
+}
+
+// A routine with a stack of its own size, in kilobytes.
+routine<none><256> int depth(copy int n) {
+    if n == 0 {
+        return 0;
+    }
+    return depth(n - 1) + 1;
+}
+
+int main() {
+    str[4] lines = ["one two three", "four", "five six", "seven eight nine ten"];
+
+    // 1. One task per line. Each result goes to the place its `invoke` is assigned
+    //    to; the place is written when the task is done.
+    group tasks;
+    mut int[4] counts = [0; 4];
+    for (int i in 0..4) {
+        counts[i] = invoke count_words(ref lines[i]) in tasks;
+    }
+    // Until here `counts` and `lines` belong to the tasks. After the wait they are free.
+    wait tasks;
+    mut int total = 0;
+    for (int i in 0..4) {
+        total += counts[i];
+    }
+    println(ref format "words: {total}");
+
+    // 2. Two tasks that each change a list of their own.
+    mut List<int> low = new List<int>();
+    mut List<int> high = new List<int>();
+    invoke fill(borrow low, 0, 3) in tasks;
+    invoke fill(borrow high, 100, 3) in tasks;
+    wait tasks;
+    int first = copy low[0];
+    int last = copy high[2];
+    println(ref format "filled {first}..{last}");
+
+    // 3. Where the number of tasks is not known beforehand: handles in a list.
+    mut List<Task<String>> pending = new List<Task<String>>();
+    for (int i in 0..3) {
+        (borrow pending).push(invoke greet(copy i) in tasks);
+    }
+    while (ref pending).len() > 0 {
+        Task<String> next = (borrow pending).remove(0);
+        String text = wait next;
+        println(ref text);
+    }
+
+    // 4. Start one task and wait for it right away.
+    int levels = wait invoke depth(1000);
+    println(ref format "depth: {levels}");
+
+    // 5. Without a group, a task belongs to the function: it is done when the
+    //    function returns.
+    String late = invoke greet(99);
+    return 0;
+}

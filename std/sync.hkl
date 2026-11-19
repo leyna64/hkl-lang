@@ -290,7 +290,8 @@ extend<T> Receiver<T> {
 
     // The same for a `for` loop, which takes values until there are no more: gives
     // `none` when the channel is closed or the task is asked to stop.
-    public T? next(ref self) {
+    // `for (T value in borrow receiver)`.
+    public T? next(borrow self) {
         ptr<Pipe<T>> pipe = copy self.pipe;
         unsafe {
             hkl_sys_lock(copy pipe[0].sys);

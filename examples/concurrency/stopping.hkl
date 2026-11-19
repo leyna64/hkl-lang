@@ -1,0 +1,92 @@
+// Stopping tasks: `cancel`, time limits, and what happens when something fails.
+//
+//   hklc run examples/concurrency/stopping.hkl
+
+import std::io;
+import std::string;
+import std::sync;
+import std::time;
+
+Atomic stopped = new Atomic(0);
+
+// Nothing is stopped by force. A task that was asked to stop finds out where it
+// waits in the standard library: the call fails with `Error::Cancelled`, which is
+// passed on with `?` like every other error.
+routine void! tick(copy int times) {
+    for (int i in 0..times) {
+        pause(10)?;
+    }
+    return;
+}
+
+// A routine that looks at what happened and counts.
+routine void watch(copy int times) {
+    switch by tick(copy times) {
+        ok => {}
+        error e => {
+            if e == Error::Cancelled {
+                (ref stopped).add(1);
+            }
+        }
+    }
+}
+
+int! parse(copy int n) {
+    if n < 0 {
+        return Error::InvalidArgument;
+    }
+    return n;
+}
+
+// Where a function is left because a `?` failed, its own tasks are asked to stop
+// and then waited for.
+int! careful(copy int n) {
+    invoke watch(1000);
+    int value = parse(copy n)?;
+    return value;
+}
+
+// A routine as a value. It can be invoked, called, and used as a plain function.
+routine function<void(copy int)> chosen = watch;
+
+int main() {
+    // 1. Ask the tasks of a group to stop.
+    group tasks;
+    invoke watch(1000) in tasks;
+    invoke watch(1000) in tasks;
+    switch by pause(50) { ok => {} error e => {} }
+    cancel tasks;
+    wait tasks;
+    int first = (ref stopped).get();
+    println(ref format "stopped by cancel: {first}");
+
+    // 2. A group with a time limit: after it, its tasks are asked to stop.
+    group hurried;
+    (ref hurried).limit(50);
+    invoke watch(1000) in hurried;
+    wait hurried;
+    int second = (ref stopped).get() - first;
+    println(ref format "stopped by the limit: {second}");
+
+    // 3. The result of a routine that can fail must be taken.
+    void! quick = invoke tick(1) in tasks;
+    wait tasks;
+    switch by quick {
+        ok => { println("the quick task ran to its end"); }
+        error e => { println("the quick task failed"); }
+    }
+
+    // 4. A failing `?` stops the tasks of its function.
+    switch by careful(-1) {
+        ok value => { println("no failure"); }
+        error e => { println("careful failed, and its task was asked to stop"); }
+    }
+    int third = (ref stopped).get() - first - second;
+    println(ref format "stopped by the failure: {third}");
+
+    // 5. Starting a routine that is kept as a value.
+    invoke chosen(1) in tasks;
+    wait tasks;
+    println("done");
+    return 0;
+}

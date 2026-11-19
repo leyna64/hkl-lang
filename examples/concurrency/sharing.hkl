@@ -1,0 +1,93 @@
+// What tasks share: atomic numbers, locks, channels, and a pointer with several owners.
+//
+//   hklc run examples/concurrency/sharing.hkl
+
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+
+// State that tasks change together is a module-level value without `mut` whose
+// type is made for that. (A `mut` one exists once for every task.)
+Atomic handled = new Atomic(0);
+Lock<List<String>> log = new Lock<List<String>>(new List<String>());
+
+void note(move String line) {
+    // The list is reached only while the lock is held.
+    (ref log).change(function void(borrow List<String> lines) with (ref line) {
+        (borrow lines).push(new String(ref line));
+    });
+}
+
+// A stage of a pipeline: takes numbers, sends their squares on.
+routine void square(move Receiver<int> numbers, move Sender<int> squares) {
+    mut Receiver<int> incoming = move numbers;
+    for (int n in borrow incoming) {
+        switch by (ref squares).send(n * n) {
+            ok => { (ref handled).add(1); }
+            error e => { return; }
+        }
+    }
+    note(new String("a worker is done"));
+}
+
+// Reads a value that several tasks own together.
+routine int longest(ref Shared<List<String>> words) {
+    ref List<String> list = (ref words).get();
+    mut int best = 0;
+    for (int i in 0..(ref list).len()) {
+        if (ref list[i]).len() > best {
+            best = (ref list[i]).len();
+        }
+    }
+    return best;
+}
+
+int main() {
+    group tasks;
+
+    // 1. A pipeline: main sends numbers, two workers square them, main adds up.
+    //    A channel is closed when its last sending end is gone; a `for` loop over
+    //    the receiving end stops then.
+    Channel<int> squares = new Channel<int>(4);
+    mut Receiver<int> results = (ref squares).receiver();
+    {
+        Channel<int> numbers = new Channel<int>(4);
+        invoke square((ref numbers).receiver(), (ref squares).sender()) in tasks;
+        invoke square((ref numbers).receiver(), (ref squares).sender()) in tasks;
+        Sender<int> feed = (ref numbers).sender();
+        for (int i in 0..10) {
+            switch by (ref feed).send(i + 1) { ok => {} error e => {} }
+        }
+        // `feed` and `numbers` die here. Nothing can send numbers any more, so the
+        // loops of the workers end when the channel is empty.
+    }
+    mut int sum = 0;
+    for (int i in 0..10) {
+        switch by (borrow results).next() {
+            some value => { sum += value; }
+            none => {}
+        }
+    }
+    println(ref format "sum of squares: {sum}");
+    wait tasks;
+    int count = (ref handled).get();
+    println(ref format "handled: {count}");
+
+    // 2. What the workers wrote under the lock.
+    List<String> lines = (ref log).get();
+    int notes = (ref lines).len();
+    println(ref format "notes: {notes}");
+
+    // 3. One value, read by two tasks at once.
+    mut List<String> words = new List<String>();
+    (borrow words).push(new String("routine"));
+    (borrow words).push(new String("invoke"));
+    (borrow words).push(new String("wait"));
+    Shared<List<String>> shared = new Shared<List<String>>(move words);
+    int a = invoke longest(ref shared) in tasks;
+    int b = invoke longest(ref shared) in tasks;
+    wait tasks;
+    println(ref format "longest: {a} and {b}");
+    return 0;
+}
