@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/wait_handle_twice.hkl:8:23: error: `handle` was moved away and cannot be used any more
+   |
+ 8 |     int second = wait handle;
+   |                       ^^^^^^
+

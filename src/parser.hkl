@@ -1058,7 +1058,7 @@ Type!Diag parse_base_type(borrow Parser p) {
             return problem("`routine` in a type is followed by a function type: `routine function<int(copy char)>`", copy fn_type.span);
         }
         mut List<String> segments = new List<String>();
-        (borrow segments).push(new String("RoutineFn"));
+        (borrow segments).push(new String("RoutineFunction"));
         mut List<Type> generics = new List<Type>();
         (borrow generics).push(move fn_type);
         return new Type(TypeKind::Path(new TypePath(move segments, move generics)), since(ref p, copy start));
@@ -1596,18 +1596,23 @@ Expr!Diag parse_unary(borrow Parser p) {
         return new Expr(ExprKind::Wait(heap move inner), since(ref p, copy start));
     }
     if eat_kw(borrow p, Kw::Cancel) {
-        // `cancel tasks` asks the tasks of a group to stop: `(ref tasks).stop()`.
+        // `cancel tasks` asks the tasks of a group to stop: `hkl_cancel(ref tasks)`.
         Expr tasks = parse_unary(borrow p)?;
         bool passed = switch by tasks.kind {
             ExprKind::Passed => true,
             default => false,
         };
-        mut Expr recv = move tasks;
+        mut Expr given = move tasks;
         if !passed {
-            Span at = copy recv.span;
-            recv = new Expr(ExprKind::Passed(Mode::Ref, heap move recv), copy at);
+            Span at = copy given.span;
+            given = new Expr(ExprKind::Passed(Mode::Ref, heap move given), copy at);
         }
-        return new Expr(ExprKind::MethodCall(heap move recv, new String("stop"), new List<Expr>()), since(ref p, copy start));
+        mut List<PathSegment> segments = new List<PathSegment>();
+        (borrow segments).push(new PathSegment(new String("hkl_cancel"), new List<Type>()));
+        Expr callee = new Expr(ExprKind::Path(move segments), copy start);
+        mut List<Expr> args = new List<Expr>();
+        (borrow args).push(move given);
+        return new Expr(ExprKind::Call(heap move callee, move args), since(ref p, copy start));
     }
     return parse_postfix(borrow p);
 }

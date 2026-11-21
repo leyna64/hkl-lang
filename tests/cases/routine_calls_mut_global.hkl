@@ -1,0 +1,33 @@
+// A routine is warned about the `mut` module-level variables that the functions it
+// calls use, directly or further down: once per variable, at the routine, naming the
+// call it goes through. The program still compiles and runs: every task has its own.
+// `cancelled()` uses a `mut` variable of the built-in file, which is not warned about.
+import std::io;
+import std::sync;
+
+mut int counter = 0;
+mut int other = 0;
+
+void bump() { counter += 1; }
+void deeper() { bump(); other += 1; bump(); }
+int twice() { bump(); bump(); return counter; }
+
+routine void r() { deeper(); }
+routine int s(copy int n) { return twice() + n; }
+routine int quiet(copy int n) { if cancelled() { return 0; } return n; }
+
+int main() {
+    group tasks;
+    invoke r() in tasks;
+    int got = wait invoke s(10);
+    int calm = wait invoke quiet(7);
+    wait tasks;
+    bump();
+    print_int(copy got);
+    println("");
+    print_int(copy calm);
+    println("");
+    print_int(copy counter);
+    println("");
+    return 0;
+}

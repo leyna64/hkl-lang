@@ -1,0 +1,12 @@
+// A method cannot hand back a handle.
+routine int work(copy int n) { return n * 2; }
+
+type Starter { int n; }
+
+extend Starter {
+    Task<int> start(ref self, ref group tasks) {
+        return invoke work(copy self.n) in tasks;
+    }
+}
+
+int main() { return 0; }

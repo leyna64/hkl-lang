@@ -1,0 +1,11 @@
+// Nor a handle that may be there.
+routine int work(copy int n) { return n * 2; }
+
+Task<int>? maybe_start(ref group tasks, copy bool yes) {
+    if yes {
+        return invoke work(1) in tasks;
+    }
+    return none;
+}
+
+int main() { return 0; }

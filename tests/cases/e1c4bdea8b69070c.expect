@@ -2,6 +2,6 @@ check: 1
 --- messages
 tests/cases/e1c4bdea8b69070c.hkl:4:69: error: `g` is a group, and a group is never moved or handed back: pass it with `ref`
    |
- 4 | Group make() { group g; int x = 5; invoke later(ref x) in g; return g; }
+ 4 | group make() { group g; int x = 5; invoke later(ref x) in g; return g; }
    |                                                                     ^
 

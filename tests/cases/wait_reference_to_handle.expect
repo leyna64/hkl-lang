@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/wait_reference_to_handle.hkl:5:17: error: a handle is waited for once, by the one who owns it: this is a reference to one
+   |
+ 5 |     return wait handle;
+   |                 ^^^^^^
+

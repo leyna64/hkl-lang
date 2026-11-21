@@ -1,0 +1,10 @@
+// A handle is waited for once: the second `wait` finds it moved away.
+routine int work(copy int n) { return n * 2; }
+
+int main() {
+    group tasks;
+    Task<int> handle = invoke work(1) in tasks;
+    int first = wait handle;
+    int second = wait handle;
+    return 0;
+}

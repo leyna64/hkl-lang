@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/cancel_wrong_operand.hkl:3:12: error: expected `ref group`, found `ref whole number`
+   |
+ 3 |     cancel 5;
+   |            ^
+

@@ -1230,6 +1230,11 @@ extend Group {
     }
 }
 
+// What `cancel tasks;` calls.
+public void hkl_cancel(ref Group tasks) {
+    (ref tasks).stop();
+}
+
 extend Group with Drop {
     void drop(borrow self) {
         (ref self).join();
@@ -1446,15 +1451,15 @@ extend<T: Send> Task<T> with Send {
 
 // A routine as a value: `routine function<int(copy char)>`. It is the function and
 // the size of the stack it asks for as a task.
-public type RoutineFn<F> {
+public type RoutineFunction<F> {
     F code;
     int stack_kb;
 }
 
-extend<F> RoutineFn<F> with Send {
+extend<F> RoutineFunction<F> with Send {
 }
 
-extend<F> RoutineFn<F> with Share {
+extend<F> RoutineFunction<F> with Share {
 }
 
 // ----- live values -----

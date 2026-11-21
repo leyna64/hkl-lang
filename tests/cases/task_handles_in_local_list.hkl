@@ -1,0 +1,25 @@
+// Handles stored in a local list are fine: they are waited for in the function that made them.
+import std::io;
+import std::list;
+
+routine int square(copy int n) { return n * n; }
+
+int sum_of_squares(copy int count) {
+    group tasks;
+    mut List<Task<int>> pending = new List<Task<int>>();
+    for (int i in 0..count) {
+        (borrow pending).push(invoke square(copy i) in tasks);
+    }
+    mut int total = 0;
+    while (ref pending).len() > 0 {
+        Task<int> next = (borrow pending).remove(0);
+        total += wait next;
+    }
+    return total;
+}
+
+int main() {
+    print_int(sum_of_squares(10));
+    println("");
+    return 0;
+}

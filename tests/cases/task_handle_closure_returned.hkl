@@ -1,0 +1,9 @@
+// A closure cannot hand back a handle.
+routine int work(copy int n) { return n * 2; }
+
+int main() {
+    group tasks;
+    function<int()> f = function int() { return 1; };
+    heap<function<Task<int>()>> g = heap function Task<int>() with (ref tasks) { return invoke work(1) in tasks; };
+    return f();
+}

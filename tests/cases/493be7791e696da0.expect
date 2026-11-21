@@ -1,6 +1,6 @@
 check: 1
 --- messages
-tests/cases/493be7791e696da0.hkl:2:43: error: this live value is a `float`, so it is kept in a `live<float>`, not in a `Live<int>`
+tests/cases/493be7791e696da0.hkl:2:43: error: this live value is a `float`, so it is kept in a `live<float>`, not in a `live<int>`
    |
  2 | int main() { group g; live<int> w; invoke<w> one() in g; return 0; }
    |                                           ^

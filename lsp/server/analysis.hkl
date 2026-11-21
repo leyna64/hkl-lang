@@ -823,7 +823,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                 }
             }
             // Borrows are only checked once every type is right.
-            if (ref result.diags).len() == 0 {
+            if lsp_only_warnings(ref result.diags) {
                 lsp_add_diags(borrow diags, check_borrows(ref module, ref result.info, ref resolved.block_modes));
             }
             lsp_add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));

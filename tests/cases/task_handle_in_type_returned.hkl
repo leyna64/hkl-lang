@@ -1,0 +1,10 @@
+// A type that holds a handle cannot be handed back: the handle would leave with it.
+routine int work(copy int n) { return n * 2; }
+
+type Pending { Task<int> handle; int n; }
+
+Pending start(ref group tasks) {
+    return new Pending(invoke work(1) in tasks, 1);
+}
+
+int main() { return 0; }

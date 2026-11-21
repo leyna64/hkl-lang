@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/spelling_live_one.hkl:6:19: error: expected `ref live<int>`, found `ref live<float>`
+   |
+ 6 |     show_progress(ref shown);
+   |                   ^^^^^^^^^
+

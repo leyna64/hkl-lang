@@ -107,6 +107,20 @@ void show_list(ref List<Ty> items, borrow String out) {
     }
 }
 
+// What a `live<...>` holds: `live<float, int>` keeps a pair.
+void show_live(ref Ty shown, borrow String out) {
+    switch by shown {
+        Ty::Tuple items => {
+            if (ref items).len() > 1 {
+                show_list(ref items, borrow out);
+                return;
+            }
+        }
+        default => {}
+    }
+    show_type(ref shown, borrow out);
+}
+
 public void show_type(ref Ty ty, borrow String out) {
     switch by ty {
         Ty::Primitive prim => {
@@ -119,6 +133,22 @@ public void show_type(ref Ty ty, borrow String out) {
             }
         }
         Ty::Named (name, args) => {
+            // The types that have a keyword are written the way a program writes them.
+            if (ref name).equals("Group") && (ref args).len() == 0 {
+                (borrow out).push_str("group");
+                return;
+            }
+            if (ref name).equals("RoutineFunction") && (ref args).len() == 1 {
+                (borrow out).push_str("routine ");
+                show_type(ref args[0], borrow out);
+                return;
+            }
+            if (ref name).equals("Live") && (ref args).len() == 1 {
+                (borrow out).push_str("live<");
+                show_live(ref args[0], borrow out);
+                (borrow out).push_str(">");
+                return;
+            }
             (borrow out).push_str(ref name);
             if (ref args).len() > 0 {
                 (borrow out).push_str("<");

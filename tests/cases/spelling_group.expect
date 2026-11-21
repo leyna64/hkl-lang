@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/spelling_group.hkl:3:19: error: expected `group`, found `whole number`
+   |
+ 3 |     group tasks = 5;
+   |                   ^
+

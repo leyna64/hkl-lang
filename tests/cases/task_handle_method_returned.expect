@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/task_handle_method_returned.hkl:7:5: error: the handle of a task cannot leave the function it was made in, so a method cannot hand back a `Task<int>`: wait for it there
+   |
+ 7 |     Task<int> start(ref self, ref group tasks) {
+   |     ^^^^^^^^^
+

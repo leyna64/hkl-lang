@@ -1,0 +1,5 @@
+// `cancel` takes a group: anything else gets the ordinary message about a wrong type.
+int main() {
+    cancel 5;
+    return 0;
+}

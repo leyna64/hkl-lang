@@ -1,0 +1,8 @@
+// A routine as a value is shown as `routine function<...>`.
+routine int slow(copy char c) { return c as int; }
+
+int main() {
+    routine function<int(copy char)> f = slow;
+    int wrong = copy f;
+    return 0;
+}

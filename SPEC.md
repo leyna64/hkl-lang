@@ -712,7 +712,8 @@ The standard library:
 
 Status: being implemented, in both compilers. Done: `routine`, `invoke`, `group` and
 `wait` on threads of the operating system, results that go to places and to handles,
-the stack size, the borrow rules for tasks, `mut` module-level variables per task,
+the stack size, the borrow rules for tasks, handles that cannot leave their
+function, `mut` module-level variables per task with the warning that follows calls,
 the cell type, the checks for what can be sent and shared (`Send`, `Share`),
 `cancel`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`, `Shared`), and live
 values with `update()`, and routines as function values. Not done yet: loops that
@@ -722,20 +723,17 @@ and many tasks that share a few threads. The code for systems other than Windows
 
 How the implementation differs from the text below so far:
 
-- The handle of a task is a `Task<T>`: `Task<int> t = invoke work() in tasks;`, and
-  `int n = wait t;`. An `invoke` gives a handle wherever it is not assigned to a place
-  of the result's type, not used as a statement, and not behind `wait`.
-- An array that tasks fill needs a value first, like every variable that is read
-  later: `mut int[25] results = [0; 25];`.
+- An `invoke` gives a handle wherever it is not assigned to a place of the result's
+  type, not used as a statement, and not behind `wait`.
 - Where a function is left because a `?` failed, its own tasks are asked to stop and
   then waited for. A plain `return` only waits.
-- A type says that it can be sent or shared with `extend T with Send { }` and
-  `extend T with Share { }`; for a generic type the bounds say when:
+- For a generic type, the bounds of `extend ... with Send { }` and
+  `extend ... with Share { }` say when it can be sent or shared:
   `extend<T: Send> Lock<T> with Share { }`.
-- `cancel tasks;` is `(ref tasks).stop()`. A time limit is set with
-  `(ref tasks).limit(milliseconds)`. A task finds out that it was asked to stop in
-  `pause` (`std::time`) and in `send` and `receive` of a channel, which then fail
-  with `Error::Cancelled`.
+- `cancel tasks;` is a call of `hkl_cancel(ref tasks)` in the built-in file, so
+  `cancel 5;` gets the message of any argument of a wrong type. A task finds out that
+  it was asked to stop in `pause` (`std::time`) and in `send` and `receive` of a
+  channel, which then fail with `Error::Cancelled`.
 - The starting value of a live value is a number, a name, a call or something in
   parentheses: `>` ends the list. It is worked out where the `invoke` is written and
   again where the routine starts, so it should not depend on anything but constants.
@@ -744,13 +742,17 @@ How the implementation differs from the text below so far:
   results.
 - A `live<T>` that no `invoke` has named yet stops the program when it is read.
 - A routine is checked together with every function it calls: none of them may use
-  a module-level variable that cannot be shared. Calls through function values and
-  through values of an interface are not followed. The warning about a `mut`
-  module-level variable looks at the routine itself only.
+  a module-level variable that cannot be shared, and for each `mut` one that they use
+  there is a warning at the routine that names the call it goes through. Calls
+  through function values and through values of an interface are not followed. The
+  module-level variables of the built-in file are left out of both.
 - A group is never moved or handed back, as the text below says; the compiler
   rejects it.
 - An element of an array is a place of its own for a result or a live value only if
   its index is the variable of the loop right around the `invoke`.
+- No function, method or closure hands back a type that holds a handle: not a
+  `Task<int>`, a `List<Task<int>>`, a `Task<int>?`, nor a type with a field that
+  holds one. A reference to a handle (`ref Task<int>`) is not handed back either.
 - After `wait tasks;` a group that was cancelled, or had a time limit, is as good as
   new.
 - A task that computes for long asks `cancelled()` (`std::sync`) now and then.
@@ -769,6 +771,11 @@ function whether a task runs it or not, and any function can be called from a ta
 the first version every task is a thread of the operating system.
 
 The words `routine`, `invoke`, `group`, `live`, `wait` and `cancel` become keywords.
+
+`group`, `live<T>` and `routine function<...>` are types of the built-in file
+underneath (`Group`, `Live<T>` and `RoutineFunction<F>`), but the compiler writes
+them in its messages the way a program does: `group`, `live<float>`,
+`live<float, int>`, `routine function<int(char)>`.
 
 ### Routines
 
@@ -790,7 +797,8 @@ int sum = checksum("abc");               // an ordinary call, it runs right here
   For a generic `T` this is checked where the routine is used.
 - Whether a type can be sent, and whether it can be shared, follows from its fields.
   There is no annotation, as with copying. A `ptr<T>` can be neither; a type that is
-  built on `unsafe` says so itself.
+  built on `unsafe` says so itself, with the interfaces `Send` (can be sent) and
+  `Share` (can be shared): `extend T with Send { }`.
 - A method can be a routine; `self` counts as a parameter.
 - Only a named function can be a routine. There is no routine closure.
 
@@ -798,7 +806,7 @@ int sum = checksum("abc");               // an ordinary call, it runs right here
 
 ```
 group tasks;
-int[25] results;
+mut int[25] results = [0; 25];
 for (uint8 i in 0..25) {
     results[i] = invoke checksum(ref texts[i]) in tasks;
 }
@@ -820,9 +828,11 @@ int now = wait invoke checksum("abc");    // start one task and wait for it righ
   written when the task is done, and cannot be used before the wait. In a loop, an
   element of an array can be that place if its index is the loop variable, so that
   no two tasks write the same element.
-- Where the number of tasks is not known beforehand, the `invoke` gives a handle that
-  can be stored, in a list for example; `wait` on the handle gives the result. A
-  handle cannot leave the function it was made in.
+- Where the number of tasks is not known beforehand, the `invoke` gives a handle, a
+  `Task<T>`, that can be stored, in a list for example; `wait` on the handle gives the
+  result: `Task<int> t = invoke work() in tasks;` and `int n = wait t;`. A handle
+  cannot leave the function it was made in: no function, method or closure hands
+  one back.
 - What is passed with `ref` or `borrow` stays borrowed until the wait. So
   `invoke add(borrow total)` twice is an error, and a variable that only lives for one
   round of a loop cannot be passed by reference.
@@ -970,7 +980,9 @@ int main() {
   `Error::Cancelled`. It is passed on with `?` like every other error, and everything
   the task holds is released the usual way.
 - No parameter carries this. Every task knows the group it is in.
-- A group can have a time limit. Groups made by its tasks have it as well.
+- A group can have a time limit: `(ref tasks).limit(milliseconds)` asks its tasks to
+  stop when that many milliseconds from now are over. Groups made by its tasks have
+  it as well.
 
 ### Module-level variables
 
@@ -988,13 +1000,17 @@ int main() {
 These are in the standard library, written in hkl.
 
 - Nothing is changed through a `ref`, also not in `unsafe`, except inside one built-in
-  cell type. The compiler may rely on that. Everything below is built on the cell.
-- A lock owns the value it guards. The value is reached only while the lock is held.
-- Atomic numbers.
-- Channels with a fixed number of places. A channel has a sending and a receiving
-  end, each a value that is owned. It is closed when the last sending end dies.
-  Receiving gives a `T?`, so a `for` loop takes values until the channel is closed.
-- A pointer that counts its owners across tasks. Making one is written out, like `heap`.
+  cell type, `Cell<T>`. The compiler may rely on that. Everything below is built on
+  the cell.
+- A lock, `Lock<T>`, owns the value it guards. The value is reached only while the
+  lock is held.
+- Atomic numbers: `Atomic`.
+- Channels with a fixed number of places: `Channel<T>`. A channel has a sending end,
+  `Sender<T>`, and a receiving end, `Receiver<T>`, each a value that is owned. It is
+  closed when the last sending end dies. Receiving gives a `T?`, so a `for` loop takes
+  values until the channel is closed.
+- A pointer that counts its owners across tasks: `Shared<T>`. Making one is written
+  out, like `heap`.
 - Later: a loop that splits a range into parts and runs them at once, on a fixed
   number of threads. One task per element is too many.
 
@@ -1353,8 +1369,4 @@ The compiler is written in hkl. Its source is the package in `src/`.
 - Package versions and downloading packages: deferred.
 - Concurrency, still to be decided:
   - the usual stack size of a task;
-  - how a type built on `unsafe` says that it can be sent or shared;
-  - the type of a stored task handle, and the names of the cell, the lock, the atomic
-    numbers, the channel and the counting pointer;
-  - how a time limit is given to a group;
   - whether a group can be a field of a type.

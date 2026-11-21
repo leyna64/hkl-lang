@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/task_handle_closure_returned.hkl:7:51: error: the handle of a task cannot leave the function it was made in, so a closure cannot hand back a `Task<int>`: wait for it there
+   |
+ 7 |     heap<function<Task<int>()>> g = heap function Task<int>() with (ref tasks) { return invoke work(1) in tasks; };
+   |                                                   ^^^^^^^^^
+

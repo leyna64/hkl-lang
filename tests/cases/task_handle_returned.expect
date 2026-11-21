@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/task_handle_returned.hkl:4:1: error: the handle of a task cannot leave the function it was made in, so a function cannot hand back a `Task<int>`: wait for it there
+   |
+ 4 | Task<int> start() {
+   | ^^^^^^^^^
+

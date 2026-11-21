@@ -1,0 +1,8 @@
+// `wait` on a reference to a handle says so in its own words, not with the method under it.
+routine int work(copy int n) { return n * 2; }
+
+int finish(borrow Task<int> handle) {
+    return wait handle;
+}
+
+int main() { return 0; }

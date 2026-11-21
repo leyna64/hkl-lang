@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/task_handle_list_returned.hkl:6:1: error: the handle of a task cannot leave the function it was made in, so a function cannot hand back a `List<Task<int>>`, which holds one
+   |
+ 6 | List<Task<int>> start_all(ref group tasks) {
+   | ^^^^^^^^^^^^^^^
+

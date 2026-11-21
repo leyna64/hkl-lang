@@ -1,0 +1,8 @@
+// A `live<float>` is shown as `live<float>`, never by the name of the library type.
+void show_progress(ref live<int> seen) { }
+
+int main() {
+    live<float> shown;
+    show_progress(ref shown);
+    return 0;
+}

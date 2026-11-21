@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/cancel_text_operand.hkl:6:12: error: expected `ref group`, found `ref String`
+   |
+ 6 |     cancel name;
+   |            ^^^^
+

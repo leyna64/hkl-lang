@@ -1,0 +1,7 @@
+check: 0
+tests/cases/cancel_groups.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+2
+3
+--- messages

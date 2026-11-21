@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/spelling_live_pair.hkl:7:12: error: this live value is a `(float, int)`, so it is kept in a `live<float, int>`, not in a `live<int>`
+   |
+ 7 |     invoke<wrong> pair() in tasks;
+   |            ^^^^^
+

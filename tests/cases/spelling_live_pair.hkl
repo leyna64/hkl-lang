@@ -1,0 +1,9 @@
+// A `live` of a pair is written `live<float, int>` in a message, as in a program.
+routine<(float, int) state = (0.0, 0)> void pair() { state = (0.5, 3); }
+
+int main() {
+    group tasks;
+    live<int> wrong;
+    invoke<wrong> pair() in tasks;
+    return 0;
+}

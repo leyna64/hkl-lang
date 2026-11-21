@@ -1,0 +1,10 @@
+// A handle cannot leave the function it was made in, also when the task took no references.
+routine int work(copy int n) { return n * 2; }
+
+Task<int> start() {
+    group tasks;
+    Task<int> handle = invoke work(1) in tasks;
+    return handle;
+}
+
+int main() { return 0; }

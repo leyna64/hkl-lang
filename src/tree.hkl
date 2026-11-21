@@ -69,6 +69,16 @@ public void expanded(borrow Loaded loaded, borrow String out) {
     }
 }
 
+// Whether there is an error among some messages, not only warnings.
+bool has_errors(ref List<Diag> diags) {
+    for (int i in 0..(ref diags).len()) {
+        if !diags[i].is_warning {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The errors among some messages, one per line. True if there is one.
 bool put_errors(ref List<Diag> diags, borrow String out) {
     mut bool any = false;
@@ -155,7 +165,8 @@ public void borrowed(borrow Loaded loaded, borrow String out) {
     }
     mut Typed result = check_types(ref loaded.module, ref names.block_modes);
     mut List<Diag> diags = replace(borrow result.diags, new List<Diag>());
-    if (ref diags).len() == 0 {
+    // Warnings do not stop the later stages; only errors are printed here.
+    if !has_errors(ref diags) {
         diags = check_borrows(ref loaded.module, ref result.info, ref names.block_modes);
     }
     relocate(ref loaded.module, borrow diags);
@@ -187,11 +198,12 @@ public void ir(borrow Loaded loaded, ref str how, borrow String out) {
     }
     mut Typed result = check_types(ref loaded.module, ref names.block_modes);
     mut List<Diag> diags = replace(borrow result.diags, new List<Diag>());
-    if (ref diags).len() == 0 {
+    // Warnings do not stop the later stages; only errors are printed here.
+    if !has_errors(ref diags) {
         diags = check_borrows(ref loaded.module, ref result.info, ref names.block_modes);
     }
     mut String text = new String("");
-    if (ref diags).len() == 0 {
+    if !has_errors(ref diags) {
         mut GenOptions options = plain_options();
         if how == "ir-all" {
             options.everything = true;

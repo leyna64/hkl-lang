@@ -1,0 +1,35 @@
+// `cancel` stops the tasks of a group: directly, and through a group passed by `ref`.
+import std::io;
+import std::sync;
+import std::time;
+
+Atomic stopped = new Atomic(0);
+
+routine void spin() {
+    while !cancelled() {
+        switch by pause(5) { ok => {} error e => {} }
+    }
+    (ref stopped).add(1);
+}
+
+void stop_all(ref group tasks) {
+    cancel tasks;
+}
+
+int main() {
+    group first;
+    invoke spin() in first;
+    invoke spin() in first;
+    cancel first;
+    wait first;
+    print_int((ref stopped).get());
+    println("");
+
+    group second;
+    invoke spin() in second;
+    stop_all(ref second);
+    wait second;
+    print_int((ref stopped).get());
+    println("");
+    return 0;
+}

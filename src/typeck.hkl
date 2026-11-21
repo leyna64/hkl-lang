@@ -260,6 +260,9 @@ type Checker {
     // The module-level variables of the built-in file. The runtime keeps its own
     // state in them and changes it in ways that are safe for tasks.
     List<String> trusted_globals;
+    // For every function: the `mut` module-level variables it uses. Every task has
+    // its own of those.
+    List<ReachUse> reach_mut_uses;
 }
 
 // Checks the types of a module. `block_modes` are the modes that `mode` blocks give
@@ -283,7 +286,7 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1, false, new List<Ty>(),
         false, new List<Ty>(), false, false, new Map<String, int>(), new List<List<List<String>>>(), Naming::View,
         new Map<Span, char>(), move file_starts, 0, new List<bool>(),
-        new List<ReachUse>(), new List<ReachCall>(), new List<RoutineAt>(), new List<String>());
+        new List<ReachUse>(), new List<ReachCall>(), new List<RoutineAt>(), new List<String>(), new List<ReachUse>());
     collect(borrow c, ref module);
     for (int i in 0..(ref module.items).len()) {
         check_item(borrow c, ref module, copy i);
@@ -1007,6 +1010,8 @@ void check_body(borrow Checker c, ref Module module, ref FnDecl decl, move Sig s
     c.current_fn = copy sig.id;
     c.current_file = file_index(ref c, copy decl.span);
     type_bounds(borrow c, ref module, ref sig.ret, copy decl.ret.ty.span);
+    str what = if owned { "a method"; } else { "a function"; };
+    no_task_result(borrow c, ref module, ref sig.ret, ref what, copy decl.ret.ty.span);
 
     mut List<Local> scope = new List<Local>();
     mut int next = 0;
@@ -1226,7 +1231,10 @@ Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Exp
         Ty inside = live_shown(ref bare);
         bool fits = !is_unknown(ref inside) && assignable(ref inside, ref wanted) && assignable(ref wanted, ref inside);
         if !fits && !is_unknown(ref bare) {
-            fail(borrow c, ref format "this live value is a `{wanted}`, so it is kept in a `live<{wanted}>`, not in a `{bare}`", copy lives[i].span);
+            mut List<Ty> kept_args = new List<Ty>();
+            (borrow kept_args).push(deep wanted);
+            Ty kept = Ty::Named(new String("Live"), move kept_args);
+            fail(borrow c, ref format "this live value is a `{wanted}`, so it is kept in a `{kept}`, not in a `{bare}`", copy lives[i].span);
         }
     }
     // A generic routine is checked here, where the types it is used with are known.
@@ -1467,6 +1475,106 @@ bool is_task(ref Ty ty) {
     return named_with_any(ref ty, "Task");
 }
 
+// Whether a value of this type holds the handle of a task: the type names one, or
+// a field of a type it names does.
+bool holds_task(ref Checker c, ref Module module, ref Ty ty, borrow List<String> seen) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref name).equals("Task") {
+                return true;
+            }
+            if any_holds_task(ref c, ref module, ref args, borrow seen) {
+                return true;
+            }
+            String key = format "{ty}";
+            if !see(borrow seen, ref key) {
+                return false;
+            }
+            int struct_item = index_of(ref c.structs, ref name);
+            if struct_item >= 0 {
+                ref TypeDecl decl = struct_at(ref module, copy struct_item);
+                List<String> tparams = type_param_names(ref decl.generics);
+                TyMap map = struct_map(ref decl, ref ty);
+                for (int i in 0..(ref decl.fields).len()) {
+                    Ty written = lower(ref decl.fields[i].ty, ref tparams, false, Ty::Unknown);
+                    Ty field = subst(ref written, ref map);
+                    if holds_task(ref c, ref module, ref field, borrow seen) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            int enum_item = index_of(ref c.enums, ref name);
+            if enum_item >= 0 {
+                ref EnumDecl decl = enum_at(ref module, copy enum_item);
+                List<String> tparams = type_param_names(ref decl.generics);
+                mut TyMap map = no_types();
+                if (ref args).len() == (ref tparams).len() {
+                    for (int i in 0..(ref tparams).len()) {
+                        map_set(borrow map, ref tparams[i], deep args[i]);
+                    }
+                }
+                for (int i in 0..(ref decl.variants).len()) {
+                    for (int k in 0..(ref decl.variants[i].payload).len()) {
+                        Ty written = lower(ref decl.variants[i].payload[k], ref tparams, false, Ty::Unknown);
+                        Ty part = subst(ref written, ref map);
+                        if holds_task(ref c, ref module, ref part, borrow seen) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        Ty::Variant (name, variant) => {
+            Ty whole = Ty::Named(new String(ref name), new List<Ty>());
+            return holds_task(ref c, ref module, ref whole, borrow seen);
+        }
+        Ty::Tuple items => { return any_holds_task(ref c, ref module, ref items, borrow seen); }
+        Ty::Dynamic items => { return any_holds_task(ref c, ref module, ref items, borrow seen); }
+        Ty::Failable inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Heap inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Ptr inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Slice inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Ref inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Borrow inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Range inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Array (inner, length) => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::Errorable (value, wrong) => {
+            return holds_task(ref c, ref module, ref value, borrow seen) || holds_task(ref c, ref module, ref wrong, borrow seen);
+        }
+        Ty::Function (params, ret) => {
+            return any_holds_task(ref c, ref module, ref params, borrow seen) || holds_task(ref c, ref module, ref ret, borrow seen);
+        }
+        default => {}
+    }
+    return false;
+}
+
+bool any_holds_task(ref Checker c, ref Module module, ref List<Ty> items, borrow List<String> seen) {
+    for (int i in 0..(ref items).len()) {
+        if holds_task(ref c, ref module, ref items[i], borrow seen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A handle cannot leave the function it was made in: no function, method or
+// closure hands one back. `what` says which of them it is.
+void no_task_result(borrow Checker c, ref Module module, ref Ty ret, ref str what, copy Span span) {
+    mut List<String> seen = new List<String>();
+    if !holds_task(ref c, ref module, ref ret, borrow seen) {
+        return;
+    }
+    Ty shown = stripped(ref ret);
+    if is_task(ref shown) {
+        fail(borrow c, ref format "the handle of a task cannot leave the function it was made in, so {what} cannot hand back a `{shown}`: wait for it there", copy span);
+    } else {
+        fail(borrow c, ref format "the handle of a task cannot leave the function it was made in, so {what} cannot hand back a `{shown}`, which holds one", copy span);
+    }
+}
+
 // Whether an expression is an `invoke`.
 bool is_invoke_expr(ref Expr e) {
     switch by e.kind {
@@ -1639,7 +1747,7 @@ void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty actual,
     if wants_function {
         switch by strip(ref actual) {
             Ty::Named (name, inside) => {
-                if (ref name).equals("RoutineFn") && (ref inside).len() == 1 {
+                if (ref name).equals("RoutineFunction") && (ref inside).len() == 1 {
                     Ty inner_fn = deep inside[0];
                     coerce(borrow c, ref module, ref expected, ref inner_fn, copy span);
                     return;
@@ -2328,6 +2436,7 @@ Ty check_closure(borrow Checker c, ref Module module, ref Closure closure) {
     }
     Ty ret = with_mode(copy closure.ret.passing, lower_here(ref c, ref closure.ret.ty));
     type_bounds(borrow c, ref module, ref ret, copy closure.ret.ty.span);
+    no_task_result(borrow c, ref module, ref ret, "a closure", copy closure.ret.ty.span);
 
     int outer_base = copy c.scope_base;
     c.scope_base = (ref c.scopes).len();
@@ -2368,6 +2477,10 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
             // A module-level variable that is not `mut` is one value for all tasks.
             bool global = local_scope(ref c, ref first) == -1;
             mut bool unshared = global && !local_mutable(ref c, ref first) && !has_text(ref c.trusted_globals, ref first);
+            // A routine may get to a `mut` one through a call: every task has its own.
+            if global && local_mutable(ref c, ref first) && !has_text(ref c.trusted_globals, ref first) {
+                note_reach_use(borrow c, true, ref first, ref ty);
+            }
             if unshared {
                 mut List<String> seen = new List<String>();
                 unshared = !fits_task(ref c, ref module, ref ty, true, borrow seen);
@@ -2376,15 +2489,7 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
                 fail(borrow c, ref format "the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it", copy span);
             } else if unshared {
                 // A routine may get here through a call.
-                mut bool known = false;
-                for (int i in 0..(ref c.reach_uses).len()) {
-                    if c.reach_uses[i].user == c.current_fn && (ref c.reach_uses[i].name).equals(ref first) {
-                        known = true;
-                    }
-                }
-                if !known {
-                    (borrow c.reach_uses).push(new ReachUse(copy c.current_fn, new String(ref first), deep ty));
-                }
+                note_reach_use(borrow c, false, ref first, ref ty);
             }
             return ty;
         }
@@ -2409,7 +2514,7 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
         if sig.is_routine {
             mut List<Ty> inside = new List<Ty>();
             (borrow inside).push(move fn_ty);
-            return Ty::Named(new String("RoutineFn"), move inside);
+            return Ty::Named(new String("RoutineFunction"), move inside);
         }
         return fn_ty;
     }
@@ -2468,7 +2573,7 @@ Ty call_value(borrow Checker c, ref Module module, ref Ty callee, ref List<Expr>
     // A routine that is kept as a value is called like the function it is.
     switch by strip(ref callee) {
         Ty::Named (name, inside) => {
-            if (ref name).equals("RoutineFn") && (ref inside).len() == 1 {
+            if (ref name).equals("RoutineFunction") && (ref inside).len() == 1 {
                 Ty inner_fn = deep inside[0];
                 Ty ret = call_value(borrow c, ref module, ref inner_fn, ref args, copy span);
                 c.called_routine = 1;
@@ -3531,8 +3636,30 @@ void needs_copy(borrow Checker c, ref Ty ty) {
     }
 }
 
+// Notes that the function being checked uses a module-level variable: one that is
+// `mut` if `mutable`, else one that cannot be shared between tasks.
+void note_reach_use(borrow Checker c, copy bool mutable, ref str name, ref Ty ty) {
+    if mutable {
+        if !reach_known(ref c.reach_mut_uses, copy c.current_fn, ref name) {
+            (borrow c.reach_mut_uses).push(new ReachUse(copy c.current_fn, new String(ref name), deep ty));
+        }
+    } else if !reach_known(ref c.reach_uses, copy c.current_fn, ref name) {
+        (borrow c.reach_uses).push(new ReachUse(copy c.current_fn, new String(ref name), deep ty));
+    }
+}
+
+bool reach_known(ref List<ReachUse> uses, copy int user, ref str name) {
+    for (int i in 0..(ref uses).len()) {
+        if uses[i].user == user && (ref uses[i].name).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // What a routine does, it does in a task, also in the functions it calls: none of
-// them may use a module-level variable that cannot be shared between tasks.
+// them may use a module-level variable that cannot be shared between tasks. One
+// that uses a `mut` module-level variable is warned about: every task has its own.
 void finish_reach(borrow Checker c) {
     List<RoutineAt> routines = replace(borrow c.routines, new List<RoutineAt>());
     for (int r in 0..(ref routines).len()) {
@@ -3542,6 +3669,8 @@ void finish_reach(borrow Checker c) {
         (borrow seen).push(copy one.id);
         mut List<String> said = new List<String>();
         mut List<String> messages = new List<String>();
+        mut List<String> said_mut = new List<String>();
+        mut List<String> warnings = new List<String>();
         // What is still to look at: a function, and the call in the routine that led
         // to it. Taken from the end.
         mut List<int> open = new List<int>();
@@ -3565,10 +3694,20 @@ void finish_reach(borrow Checker c) {
                     (borrow messages).push(format "the routine `{name}` calls {through}, which gets to the module-level variable `{variable}`: that is a `{ty}`, which cannot be shared between tasks");
                 }
             }
+            for (int i in 0..(ref c.reach_mut_uses).len()) {
+                ref ReachUse used = ref c.reach_mut_uses[i];
+                if used.user == callee && see(borrow said_mut, ref used.name) {
+                    ref String variable = ref used.name;
+                    (borrow warnings).push(format "the routine `{name}` calls {through}, which uses the `mut` module-level variable `{variable}`: every task has its own, so what it does there is not seen by other tasks");
+                }
+            }
             reach_push(ref c, copy callee, ref through, false, borrow open, borrow open_through);
         }
         for (int i in 0..(ref messages).len()) {
             fail(borrow c, ref messages[i], copy one.span);
+        }
+        for (int i in 0..(ref warnings).len()) {
+            (borrow c.diags).push(warning(ref warnings[i], copy one.span));
         }
     }
 }

@@ -1,0 +1,12 @@
+check: 1
+--- messages
+tests/cases/routine_calls_mut_global_then_borrows.hkl:8:1: warning: the routine `r` calls `bump`, which uses the `mut` module-level variable `counter`: every task has its own, so what it does there is not seen by other tasks
+   |
+ 8 | routine void r() { bump(); }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/routine_calls_mut_global_then_borrows.hkl:15:16: error: `a` was moved away and cannot be used any more
+    |
+ 15 |     String c = move a;
+    |                ^^^^^^
+

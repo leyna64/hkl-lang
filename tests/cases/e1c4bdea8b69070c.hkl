@@ -1,6 +1,6 @@
 routine int later(ref int n) { return n; }
 routine String name(copy int j) { return format "n{j}"; }
 routine<int step = 0> void work() { step = 1; }
-Group make() { group g; int x = 5; invoke later(ref x) in g; return g; }
+group make() { group g; int x = 5; invoke later(ref x) in g; return g; }
 int main() { return 0; }
 import std::io; import std::list; import std::string;

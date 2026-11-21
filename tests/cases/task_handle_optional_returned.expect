@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/task_handle_optional_returned.hkl:4:1: error: the handle of a task cannot leave the function it was made in, so a function cannot hand back a `Task<int>?`, which holds one
+   |
+ 4 | Task<int>? maybe_start(ref group tasks, copy bool yes) {
+   | ^^^^^^^^^^
+

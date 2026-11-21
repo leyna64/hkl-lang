@@ -1,0 +1,17 @@
+// A warning of the type checker does not stop the borrow checker.
+import std::string;
+
+mut int counter = 0;
+
+void bump() { counter += 1; }
+
+routine void r() { bump(); }
+
+int main() {
+    group tasks;
+    invoke r() in tasks;
+    String a = new String("x");
+    String b = move a;
+    String c = move a;
+    return 0;
+}

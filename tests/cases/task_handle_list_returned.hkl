@@ -1,0 +1,12 @@
+// A list of handles cannot be handed back either.
+import std::list;
+
+routine int work(copy int n) { return n * 2; }
+
+List<Task<int>> start_all(ref group tasks) {
+    mut List<Task<int>> all = new List<Task<int>>();
+    (borrow all).push(invoke work(1) in tasks);
+    return all;
+}
+
+int main() { return 0; }

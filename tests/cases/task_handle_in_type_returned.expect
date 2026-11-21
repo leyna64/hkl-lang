@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/task_handle_in_type_returned.hkl:6:1: error: the handle of a task cannot leave the function it was made in, so a function cannot hand back a `Pending`, which holds one
+   |
+ 6 | Pending start(ref group tasks) {
+   | ^^^^^^^
+

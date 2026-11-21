@@ -1,0 +1,23 @@
+check: 0
+tests/cases/routine_calls_mut_global.hkl: ok, 9 declarations
+--- messages
+tests/cases/routine_calls_mut_global.hkl:15:1: warning: the routine `r` calls `deeper`, which uses the `mut` module-level variable `other`: every task has its own, so what it does there is not seen by other tasks
+    |
+ 15 | routine void r() { deeper(); }
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/routine_calls_mut_global.hkl:15:1: warning: the routine `r` calls `deeper`, which uses the `mut` module-level variable `counter`: every task has its own, so what it does there is not seen by other tasks
+    |
+ 15 | routine void r() { deeper(); }
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/routine_calls_mut_global.hkl:16:1: warning: the routine `s` calls `twice`, which uses the `mut` module-level variable `counter`: every task has its own, so what it does there is not seen by other tasks
+    |
+ 16 | routine int s(copy int n) { return twice() + n; }
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+--- run: 0
+12
+7
+1
+--- messages

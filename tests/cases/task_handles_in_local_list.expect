@@ -1,0 +1,6 @@
+check: 0
+tests/cases/task_handles_in_local_list.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+285
+--- messages

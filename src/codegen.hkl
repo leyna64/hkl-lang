@@ -509,7 +509,7 @@ Ty routine_inner(ref Ty ty) {
 // Whether a type is a routine as a value: `routine function<...>`.
 bool is_routine_value(ref Ty ty) {
     return switch by ty {
-        Ty::Named (name, inside) => (ref name).equals("RoutineFn") && (ref inside).len() == 1,
+        Ty::Named (name, inside) => (ref name).equals("RoutineFunction") && (ref inside).len() == 1,
         default => false,
     };
 }

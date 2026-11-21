@@ -1,0 +1,8 @@
+// `cancel` of something that is not a group says what it wants, in the words of a program.
+import std::string;
+
+int main() {
+    String name = new String("tasks");
+    cancel name;
+    return 0;
+}

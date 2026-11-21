@@ -193,7 +193,7 @@ Checked? check_program(borrow Loaded loaded) {
     if only_warnings(ref diags) {
         mut Typed result = check_types(ref loaded.module, ref names.block_modes);
         // Borrows are only checked once every type is right.
-        if (ref result.diags).len() == 0 {
+        if only_warnings(ref result.diags) {
             add_diags(borrow diags, check_borrows(ref loaded.module, ref result.info, ref names.block_modes));
         }
         add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
