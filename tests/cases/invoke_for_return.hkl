@@ -1,0 +1,13 @@
+// `return` cannot leave the function from the body of an `invoke for`.
+int first_zero(ref int[] values) {
+    invoke for (int i in 0..(ref values).len()) {
+        if values[i] == 0 {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int main() {
+    return 0;
+}

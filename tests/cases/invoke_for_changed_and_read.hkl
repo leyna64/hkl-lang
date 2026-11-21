@@ -1,0 +1,17 @@
+// A place whose elements the parts change is used in the loop only at the loop's
+// own number: reading it as a whole could see what another part is changing.
+int sum(ref int[] values) {
+    mut int total = 0;
+    for (int i in 0..(ref values).len()) {
+        total += values[i];
+    }
+    return total;
+}
+
+int main() {
+    mut int[4] values = [1; 4];
+    invoke for (int i in 0..4) {
+        values[i] = sum(ref values);
+    }
+    return 0;
+}

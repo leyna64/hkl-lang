@@ -1,0 +1,26 @@
+// Every part of an `invoke for` is a task, so it has its own `mut` module-level
+// variables, which start with the declared value. What a part does to them is not
+// seen after the loop; the compiler warns where the body uses one.
+import std::io;
+import std::string;
+
+mut int counter = 5;
+
+int main() {
+    counter = 7;
+    mut int[4] seen = [0; 4];
+    invoke for (int i in 0..4) {
+        // How the range is split depends on the machine; the part's own copy
+        // starts at 5 whatever came before in that part.
+        counter += 1000;
+        seen[i] = counter % 1000;
+    }
+    int after = copy counter;
+    println(ref format "after: {after}");
+    for (int i in 0..4) {
+        int s = copy seen[i];
+        print(ref format "{s} ");
+    }
+    println("");
+    return 0;
+}

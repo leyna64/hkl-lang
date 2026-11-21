@@ -1,0 +1,8 @@
+check: 0
+tests/cases/invoke_for_list.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+sum: 2190
+n0 n1 n4 n9 n16 n25 
+6 6 6 6 6 6 6 6 
+--- messages

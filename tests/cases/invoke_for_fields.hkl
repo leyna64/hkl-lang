@@ -1,0 +1,40 @@
+// A part changes a field of its own element, and passes its element with `borrow`.
+import std::io;
+import std::string;
+import std::list;
+
+type Point {
+    float x;
+    float y;
+}
+
+void move_right(borrow Point p, copy float step) {
+    p.x += step;
+}
+
+int main() {
+    mut Point[6] points = [new Point(0.0, 0.0); 6];
+    invoke for (int i in 0..6) {
+        points[i].x = (i as float) * 1.5;
+        points[i].y = 2.0;
+        move_right(borrow points[i], 1.0);
+    }
+    for (int i in 0..6) {
+        float x = copy points[i].x;
+        float y = copy points[i].y;
+        println(ref format "{x} {y}");
+    }
+
+    mut List<Point> list = new List<Point>();
+    for (int i in 0..3) {
+        (borrow list).push(new Point(1.0, 1.0));
+    }
+    invoke for (int i in 0..3) {
+        list[i].y = (i as float) + 0.5;
+    }
+    for (int i in 0..3) {
+        float y = copy list[i].y;
+        println(ref format "{y}");
+    }
+    return 0;
+}

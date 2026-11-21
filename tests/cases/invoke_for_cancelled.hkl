@@ -1,0 +1,23 @@
+// The parts of an `invoke for` belong to a group in the group of the task that runs
+// the loop: when that task is asked to stop, `cancelled()` says so in the parts too.
+// Without that, the parts below would never end.
+import std::io;
+import std::sync;
+
+routine void spin(copy int parts) {
+    invoke for (int i in 0..parts) {
+        while !cancelled() {
+            mut int n = 0;
+            n += 1;
+        }
+    }
+}
+
+int main() {
+    group tasks;
+    invoke spin(4) in tasks;
+    cancel tasks;
+    wait tasks;
+    println("stopped");
+    return 0;
+}

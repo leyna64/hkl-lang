@@ -1,0 +1,7 @@
+check: 0
+tests/cases/invoke_for_shared_reads.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+sum: 4950
+out: 2750
+--- messages

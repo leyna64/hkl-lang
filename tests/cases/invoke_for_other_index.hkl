@@ -1,0 +1,10 @@
+// Only the element at the loop's own number can be changed: another part may have
+// the element at another one.
+int main() {
+    mut int[10] values = [0; 10];
+    invoke for (int i in 0..10) {
+        int j = (i + 1) % 10;
+        values[j] = copy i;
+    }
+    return 0;
+}

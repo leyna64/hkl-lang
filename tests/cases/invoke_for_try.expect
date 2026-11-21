@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_try.hkl:11:9: error: the body of an `invoke for` runs in several tasks at once, so a `?` cannot leave the function from it: look at the error with `switch by`
+    |
+ 11 |         check(copy i)?;
+    |         ^^^^^^^^^^^^^^
+

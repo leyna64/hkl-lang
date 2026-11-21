@@ -1,0 +1,34 @@
+// A large range, to see that the parts really run at the same time and that the
+// result is exact: a million additions into one `Atomic`, and a million elements
+// written by index.
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+
+int main() {
+    Atomic sum = new Atomic(0);
+    invoke for (int i in 0..1000000) {
+        (ref sum).add(copy i);
+    }
+    int total = (ref sum).get();
+    println(ref format "sum: {total}");
+
+    mut List<int> values = new List<int>();
+    for (int i in 0..1000000) {
+        (borrow values).push(0);
+    }
+    invoke for (int i in 0..1000000) {
+        values[i] = i % 7;
+    }
+    mut int checked = 0;
+    mut bool right = true;
+    for (int i in 0..1000000) {
+        if values[i] != i % 7 {
+            right = false;
+        }
+        checked += values[i];
+    }
+    println(ref format "checked: {checked} {right}");
+    return 0;
+}

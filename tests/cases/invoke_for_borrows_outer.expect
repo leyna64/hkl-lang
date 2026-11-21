@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_borrows_outer.hkl:8:17: error: the parts of an `invoke for` run at the same time, so `values` cannot be changed in it: only an element at `[i]` can
+   |
+ 8 |         (borrow values).push(copy i);
+   |                 ^^^^^^
+

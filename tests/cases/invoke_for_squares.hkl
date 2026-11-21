@@ -1,0 +1,29 @@
+// `invoke for` splits a range into parts that run at the same time. Each part writes
+// only the elements at its own numbers; after the loop, all parts are done.
+import std::io;
+import std::string;
+
+int main() {
+    mut int[1000] squares = [0; 1000];
+    invoke for (int i in 0..1000) {
+        squares[i] = i * i;
+    }
+    mut int total = 0;
+    for (int i in 0..1000) {
+        total += squares[i];
+    }
+    println(ref format "total: {total}");
+    int last = copy squares[999];
+    println(ref format "last: {last}");
+    // The loop variable has the declared type; the bounds are converted as in a `for`.
+    mut int[5] small = [0; 5];
+    invoke for (uint8 k in 0..5) {
+        small[k] = (k as int) * 10;
+    }
+    for (int i in 0..5) {
+        int v = copy small[i];
+        print(ref format "{v} ");
+    }
+    println("");
+    return 0;
+}

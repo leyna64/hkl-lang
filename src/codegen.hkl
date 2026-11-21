@@ -5038,9 +5038,16 @@ Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool w
         ExprKind::For loop => {
             switch by loop.iter.kind {
                 ExprKind::Range (lo, hi) => {
+                    if loop.parallel {
+                        return expr1_for_parallel(borrow g, ref module, ref loop, ref lo, ref hi, copy span);
+                    }
                     return expr1_for_range(borrow g, ref module, ref loop, ref lo, ref hi, copy span);
                 }
                 default => {}
+            }
+            if loop.parallel {
+                unsupported(borrow g, "an `invoke for` over anything but a range", copy span);
+                return nothing();
             }
             return expr1_for_each(borrow g, ref module, ref loop.ty, ref loop.name, ref loop.iter, ref loop.body);
         }
@@ -5367,6 +5374,105 @@ Val expr1_for_range(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr 
     store(borrow g, ref ll_type, ref next, ref slot);
     br(borrow g, ref head);
     start(borrow g, ref end);
+    return nothing();
+}
+
+// `invoke for (T name in lo..hi) { ... }`. The body becomes a function of its own,
+// `void (env, low, high)`, that runs the numbers from `low` up to `high` one after
+// the other; the runtime (`hkl_parallel`) splits the range and starts it as a task
+// for every part. `env` holds, for every variable of the function that can be seen
+// here, where it is: inside the body each is a variable at that place, which it does
+// not own. The function around the loop still releases them.
+Val expr1_for_parallel(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr lo, ref Expr hi, copy Span span) {
+    Ty var_ty = lower_here(ref g, ref loop.ty);
+    Ty number_ty = int_ty();
+    Val lo_val = value_of(borrow g, ref module, ref lo);
+    String from_op = operand(borrow g, ref module, ref lo_val, copy span);
+    String from_var = convert(borrow g, ref from_op, ref lo_val.ty, ref var_ty);
+    String from = convert(borrow g, ref from_var, ref var_ty, ref number_ty);
+    Val hi_val = value_of(borrow g, ref module, ref hi);
+    String to_op = operand(borrow g, ref module, ref hi_val, copy span);
+    String to_var = convert(borrow g, ref to_op, ref hi_val.ty, ref var_ty);
+    String to = convert(borrow g, ref to_var, ref var_ty, ref number_ty);
+    String pointer = p(ref g);
+
+    // What the body sees: every variable of the function so far, in order, so that
+    // the inner one of two with the same name is still found first.
+    mut List<GenLocal> seen = new List<GenLocal>();
+    for (int scope in 0..(ref g.scopes).len()) {
+        for (int k in 0..(ref g.scopes[scope]).len()) {
+            if (ref g.scopes[scope][k].name).len() > 0 {
+                (borrow seen).push(deep g.scopes[scope][k]);
+            }
+        }
+    }
+    int count = (ref seen).len();
+    mut String env = new String("null");
+    if count > 0 {
+        String array_ll = format "[{count} x {pointer}]";
+        env = alloca(borrow g, ref array_ll);
+        for (int k in 0..count) {
+            String at = element(borrow g, ref pointer, ref env, ref format "{k}");
+            store(borrow g, ref pointer, ref seen[k].c, ref at);
+        }
+    }
+
+    // The body. Every part is a task: it has its own `mut` module-level variables.
+    g.tasks += 1;
+    int number = copy g.tasks;
+    String name = format "hkl_part_{number}";
+    FnState saved = enter_fn(borrow g, void_ty());
+    dbg_function(borrow g, "invoke for", copy span);
+    call(borrow g, "void", "@hkl_task_start", ref no_args());
+    for (int k in 0..count) {
+        String at = element(borrow g, ref pointer, "%env", ref format "{k}");
+        String held = load(borrow g, ref pointer, ref at);
+        (borrow g.scopes[0]).push(new GenLocal(new String(ref seen[k].name), move held, deep seen[k].ty, new String(""), false, new String(ref seen[k].variant)));
+    }
+    String counter = alloca(borrow g, "i64");
+    store(borrow g, "i64", "%low", ref counter);
+    String head = fresh(borrow g, "for");
+    String inside = fresh(borrow g, "body");
+    String step = fresh(borrow g, "step");
+    String end = fresh(borrow g, "end");
+    start(borrow g, ref head);
+    String at = load(borrow g, "i64", ref counter);
+    String more = def(borrow g, ref format "icmp slt i64 {at}, %high");
+    cond_br(borrow g, ref more, ref inside, ref end);
+    start(borrow g, ref inside);
+    expr1_push_loop(borrow g, ref step, ref end);
+    open_scope(borrow g);
+    String current = load(borrow g, "i64", ref counter);
+    String value = convert(borrow g, ref current, ref number_ty, ref var_ty);
+    String slot = temp(borrow g, ref module, ref value, ref var_ty, copy span);
+    dbg_variable(borrow g, ref module, ref loop.name, ref slot, ref var_ty, copy span);
+    declare_local(borrow g, gen_local(ref loop.name, ref slot, move var_ty, ""));
+    stmts(borrow g, ref module, ref loop.body.stmts, no_dest());
+    close_scope(borrow g, ref module);
+    expr1_pop_loop(borrow g);
+    start(borrow g, ref step);
+    String again = load(borrow g, "i64", ref counter);
+    String next = def(borrow g, ref format "add i64 {again}, 1");
+    store(borrow g, "i64", ref next, ref counter);
+    br(borrow g, ref head);
+    start(borrow g, ref end);
+    call(borrow g, "void", "@hkl_task_end", ref no_args());
+    String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pointer} %env, i64 %low, i64 %high)", "void");
+    (borrow g.code).push_str(ref text);
+
+    // The start: the runtime splits the range, runs the parts and waits for them.
+    String pair = format "{{ {pointer}, {pointer} }}";
+    mut List<String> code_params = new List<String>();
+    (borrow code_params).push(new String(ref pointer));
+    (borrow code_params).push(new String("i64"));
+    (borrow code_params).push(new String("i64"));
+    String code = fn_pointer(ref g, ref name, "void", ref code_params);
+    String work = build(borrow g, ref pair, ref two_args(ref pointer, ref env, ref pointer, ref code));
+    mut List<Arg> run_args = new List<Arg>();
+    (borrow run_args).push(arg(ref pair, ref work));
+    (borrow run_args).push(arg("i64", ref from));
+    (borrow run_args).push(arg("i64", ref to));
+    call(borrow g, "void", "@hkl_f_hkl_parallel", ref run_args);
     return nothing();
 }
 

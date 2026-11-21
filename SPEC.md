@@ -720,10 +720,12 @@ the stack size, the borrow rules for tasks, handles that cannot leave their
 function, `mut` module-level variables per task with the warning that follows calls,
 the cell type, the checks for what can be sent and shared (`Send`, `Share`),
 `cancel`, `return?`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`,
-`Shared`), live values with `update()`, and routines as function values, also with
-live values (`routine<float> function<...>`). Not done yet: loops that run at once,
-and many tasks that share a few threads. The code for systems other than Windows
-(threads and locks through `pthread`) is written but has not been run yet.
+`Shared`), live values with `update()`, routines as function values, also with
+live values (`routine<float> function<...>`), and loops that run at once
+(`invoke for`, only in the compiler written in hkl). Not done yet: many tasks that
+share a few threads. The code for systems other than Windows (threads and locks
+through `pthread`, the number of processors through `sysconf`) is written but has
+not been run yet.
 
 How the implementation differs from the text below so far:
 
@@ -773,6 +775,15 @@ How the implementation differs from the text below so far:
 - `routine<none> function<...>` is not a type: without live values it is
   `routine function<...>`. At the top level, `routine<none>` and a `<` `>` with a
   starting value in it begin a routine that is declared.
+- In the body of an `invoke for`, the place whose elements are changed is a
+  variable from around the loop, or a field of one (`self.pixels[i]`), indexed right
+  there with the loop variable. `grid[i][j]` in an inner `invoke for` over `j` is
+  not such a place: borrow the row first (`borrow int[5] row = borrow grid[i];`).
+- A part of an `invoke for` always runs on a thread of its own, also when there is
+  only one part. The number of threads is worked out the first time an
+  `invoke for` runs, and kept from then on.
+- The `mut` module-level variables that the body of an `invoke for` uses are warned
+  about where the body uses them. Calls are not followed, as they are for a routine.
 
 A program does several things at once by starting routines as tasks. There is no
 `async` and no `await`: a task has a stack of its own, so a function is the same
@@ -1006,7 +1017,8 @@ int main() {
 - The compiler warns where a routine, or something a routine calls, uses one: the
   change is not seen by the other tasks.
 - A module-level variable without `mut` exists once and is read by all tasks. If its
-  type cannot be shared, a routine cannot use it.
+  type cannot be shared, a routine cannot use it, nor can the body of an
+  `invoke for`.
 - State that tasks change together is a module-level variable without `mut` whose type
   is a lock or an atomic number.
 
@@ -1026,8 +1038,64 @@ These are in the standard library, written in hkl.
   values until the channel is closed.
 - A pointer that counts its owners across tasks: `Shared<T>`. Making one is written
   out, like `heap`.
-- Later: a loop that splits a range into parts and runs them at once, on a fixed
-  number of threads. One task per element is too many.
+- A loop that splits a range into parts and runs them at once, on a fixed number
+  of threads: `invoke for`, below. One task per element would be too many.
+
+### Loops that run at once
+
+```
+mut int[1000] squares = [0; 1000];
+invoke for (int i in 0..1000) {
+    squares[i] = i * i;
+}
+// all parts are done here
+```
+
+- `invoke for (Type name in low..high) { ... }` is a statement. The range is split
+  into parts of nearly the same size, and the parts run at the same time. Each part
+  runs the body for its numbers, in order. The statement ends when all parts are
+  done.
+- Only a range of whole numbers can be split this way, not a list or an array:
+  loop over the numbers of its places instead. The loop variable has the declared
+  type, and the bounds are converted as in a `for`. It cannot be `mut`.
+- There is one part for every thread, and never more parts than numbers. The number
+  of threads is fixed when the program starts: the number of processors of the
+  machine, or the whole number in the environment variable `HKL_THREADS`. An empty
+  range does nothing.
+- A part is a task like any other. It has its own `mut` module-level variables,
+  which start with the declared value; the compiler warns where the body uses one,
+  because what the loop does to it is not seen after the loop. `cancelled()` works
+  in a part: the parts are in a group that is in the group of the task that runs
+  the loop, so what stops that task stops them. `panic` stops the whole program.
+
+The parts run at the same time, so the body follows the rules of a routine that
+several tasks run at once:
+
+- It may read every variable from around the loop whose type can be shared between
+  tasks, and pass it on by `ref`. Otherwise: "the parts of an `invoke for` run at
+  the same time and share `cell`, but a `Cell<int>` cannot be shared between
+  tasks".
+- It may change an element of an array, a slice or a list from around the loop
+  through the loop variable: `place[i] = value`, `place[i] += value`, a field of
+  the element (`points[i].x = 1.0`), and `borrow place[i]`. Then every part touches
+  only its own elements. The type of the elements must be one that can be sent to
+  another task. `place` is a variable or a field of one (`self.pixels[i]`), and `i`
+  is the loop variable of this `invoke for` itself.
+- A place whose elements are changed is used in the loop only like that, at `[i]`:
+  reading it as a whole could see what another part is changing.
+- Nothing else from around the loop is changed or moved in it: "the parts of an
+  `invoke for` run at the same time, so `total` cannot be changed in it: only an
+  element at `[i]` can". Changing covers assigning, `borrow` (also a method that
+  takes its receiver by `borrow`) and an element at another index; moving is "...
+  so `name` cannot be moved in it".
+- Variables declared in the body belong to the part. Ordinary loops, `continue`,
+  `switch by` and `mode` blocks work in it as anywhere.
+- The body cannot leave the loop or the function early, since the other parts would
+  go on: no `break` (it is an error), no `return` or `return?`, and no `?` that
+  would leave the function.
+- A task started in the body goes into a group from around the loop:
+  `invoke work(i) in tasks`. An `invoke` without a group would belong to the
+  function, from several tasks at once. `wait invoke ...` is fine.
 
 ### Order of work
 
@@ -1038,8 +1106,8 @@ These are in the standard library, written in hkl.
 4. Live values.
 5. Lock, atomic numbers, channels, the counting pointer.
 6. `cancel` and time limits.
-7. Loops that run at once. Then: whether many tasks should share a few threads, for
-   programs with very many connections.
+7. Loops that run at once (done: `invoke for`). Then: whether many tasks should
+   share a few threads, for programs with very many connections.
 
 ## Unsafe and C interop
 

@@ -151,6 +151,12 @@ type Resolver {
     int current_file;
     // For every module-level name: the file it is declared in and whether it is `public`.
     Map<String, Home> homes;
+    // Inside the body of an `invoke for`: the value `loops` has there, else 0.
+    int par_loop;
+    // The `mut` module-level variables the `invoke for` being looked at was warned about.
+    List<String> par_warned;
+    // The expression looked at next is the `invoke` of a `wait invoke`.
+    bool waiting;
 }
 
 // Checks the names of a module.
@@ -174,7 +180,7 @@ public Resolved resolve(ref Module module) {
         new String(""), false, false, false, new List<String>(), false, false,
         false, new List<String>(), new List<String>(),
         new List<String>(), 0, new List<Cover>(), 0, new List<BlockMode>(),
-        move file_starts, move imports, move file_names, copy module.builtin_file, 0, new Map<String, Home>());
+        move file_starts, move imports, move file_names, copy module.builtin_file, 0, new Map<String, Home>(), 0, new List<String>(), false);
     collect(borrow r, ref module);
     for (int i in 0..(ref module.items).len()) {
         resolve_item(borrow r, ref module.items[i]);
@@ -1421,7 +1427,12 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
             resolve_expr(borrow r, ref receiver, false);
             resolve_expr(borrow r, ref index, false);
         }
-        ExprKind::Try value => { resolve_expr(borrow r, ref value, false); }
+        ExprKind::Try value => {
+            if r.par_loop > 0 {
+                fail(borrow r, "the body of an `invoke for` runs in several tasks at once, so a `?` cannot leave the function from it: look at the error with `switch by`", copy span);
+            }
+            resolve_expr(borrow r, ref value, false);
+        }
         ExprKind::Passed (passing, value) => { resolve_expr(borrow r, ref value, false); }
         ExprKind::Unary (op, value) => { resolve_expr(borrow r, ref value, false); }
         // The value moves into the allocation, so a variable says how: `heap move x`.
@@ -1524,14 +1535,32 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
         ExprKind::For loop => {
             resolve_type(borrow r, ref loop.ty);
             record(borrow r, ref loop.iter);
-            if lacks_mode(ref r, ref loop.iter) {
+            if loop.parallel {
+                bool is_range = switch by loop.iter.kind {
+                    ExprKind::Range (low, high) => true,
+                    default => false,
+                };
+                if !is_range {
+                    fail(borrow r, "an `invoke for` splits a range of whole numbers, like `0..n`, into parts: it cannot loop over a list or an array, so loop over the numbers of its places instead", copy loop.iter.span);
+                }
+                if loop.mutable {
+                    fail(borrow r, "the variable of an `invoke for` cannot be `mut`: each part changes only the elements at its own numbers", copy span);
+                }
+            } else if lacks_mode(ref r, ref loop.iter) {
                 fail(borrow r, "the collection of a `for` loop needs a mode, like `for (T x in ref xs)`", copy loop.iter.span);
             }
             resolve_expr(borrow r, ref loop.iter, false);
             (borrow r.scopes).push(new List<String>());
             declare_local(borrow r, ref loop.name, copy span);
             r.loops += 1;
+            int outer_par = copy r.par_loop;
+            List<String> outer_warned = replace(borrow r.par_warned, new List<String>());
+            if loop.parallel {
+                r.par_loop = copy r.loops;
+            }
             resolve_block(borrow r, ref loop.body);
+            r.par_loop = copy outer_par;
+            r.par_warned = move outer_warned;
             r.loops -= 1;
             (borrow r.scopes).remove((ref r.scopes).len() - 1);
         }
@@ -1545,13 +1574,33 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
             }
         }
         ExprKind::Return (stopping, value) => {
+            if r.par_loop > 0 {
+                str word = if stopping { "return?"; } else { "return"; };
+                fail(borrow r, ref format "the body of an `invoke for` runs in several tasks at once, so `{word}` cannot leave the function from it", copy span);
+            }
             switch by value {
                 some found => { resolve_expr(borrow r, ref found, false); }
                 none => {}
             }
         }
-        ExprKind::Wait value => { resolve_expr(borrow r, ref value, false); }
+        ExprKind::Wait value => {
+            // `wait invoke work()` waits right there: its task belongs to nothing else.
+            r.waiting = switch by value.kind {
+                ExprKind::Invoke (call, tasks, lives) => true,
+                default => false,
+            };
+            resolve_expr(borrow r, ref value, false);
+            r.waiting = false;
+        }
         ExprKind::Invoke (call, tasks, lives) => {
+            bool waited = replace(borrow r.waiting, false);
+            bool no_group = switch by tasks {
+                some found => false,
+                none => true,
+            };
+            if r.par_loop > 0 && no_group && !waited {
+                fail(borrow r, "the body of an `invoke for` runs in several tasks at once, so a task started in it is put into a group from around the loop: `invoke work() in tasks`", copy span);
+            }
             for (int i in 0..(ref lives).len()) {
                 resolve_expr(borrow r, ref lives[i], false);
             }
@@ -1564,6 +1613,8 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
         ExprKind::Break => {
             if r.loops == 0 {
                 fail(borrow r, "`break` and `continue` are only allowed inside a loop", copy span);
+            } else if r.par_loop > 0 && r.loops == r.par_loop {
+                fail(borrow r, "`break` cannot end an `invoke for`: its parts run at the same time, and the others would go on; `continue` goes on with the next number", copy span);
             }
         }
         ExprKind::Continue => {
@@ -1684,6 +1735,9 @@ void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
     }
     int outer_loops = copy r.loops;
     r.loops = 0;
+    // A closure is a function of its own: what it does with `return` or `?` stays in it.
+    int outer_par = copy r.par_loop;
+    r.par_loop = 0;
     int outer_scopes = copy r.scope_base;
     r.scope_base = (ref r.scopes).len();
     (borrow r.scopes).push(move scope);
@@ -1693,6 +1747,7 @@ void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
     r.has_self = copy has_self;
     resolve_block(borrow r, ref closure.body);
     r.has_self = copy outer_self;
+    r.par_loop = copy outer_par;
     r.cover_base = copy outer_covers;
     while (ref r.scopes).len() > r.scope_base {
         (borrow r.scopes).remove((ref r.scopes).len() - 1);
@@ -1795,7 +1850,13 @@ int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span
         }
         if meaning == is_global || meaning == is_const {
             // Every task has its own copy of a `mut` module-level variable.
-            if r.in_routine && has_name(ref r.mut_globals, ref first) && !has_name(ref r.own_copies, ref first) {
+            if r.par_loop > 0 && has_name(ref r.mut_globals, ref first) {
+                // Every part of an `invoke for` is a task.
+                if !has_name(ref r.par_warned, ref first) {
+                    (borrow r.par_warned).push(new String(ref first));
+                    (borrow r.diags).push(warning(ref format "`{first}` is a `mut` module-level variable, and every part of an `invoke for` has its own: what the loop does to it is not seen after the loop", copy span));
+                }
+            } else if r.in_routine && has_name(ref r.mut_globals, ref first) && !has_name(ref r.own_copies, ref first) {
                 (borrow r.own_copies).push(new String(ref first));
                 (borrow r.diags).push(warning(ref format "`{first}` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks", copy span));
             }

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_break.hkl:6:13: error: `break` cannot end an `invoke for`: its parts run at the same time, and the others would go on; `continue` goes on with the next number
+   |
+ 6 |             break;
+   |             ^^^^^
+

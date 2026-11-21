@@ -1,0 +1,11 @@
+// `break` cannot end an `invoke for`: the other parts would go on.
+int main() {
+    mut int[10] values = [0; 10];
+    invoke for (int i in 0..10) {
+        if i == 3 {
+            break;
+        }
+        values[i] = copy i;
+    }
+    return 0;
+}

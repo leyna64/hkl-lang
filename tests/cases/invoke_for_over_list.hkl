@@ -1,0 +1,10 @@
+// An `invoke for` splits a range of numbers, not a list or an array.
+import std::list;
+
+int main() {
+    mut List<int> values = new List<int>();
+    (borrow values).push(1);
+    invoke for (int v in ref values) {
+    }
+    return 0;
+}

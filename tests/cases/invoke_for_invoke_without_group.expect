@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_invoke_without_group.hkl:8:9: error: the body of an `invoke for` runs in several tasks at once, so a task started in it is put into a group from around the loop: `invoke work() in tasks`
+   |
+ 8 |         invoke work(copy i);
+   |         ^^^^^^^^^^^^^^^^^^^
+

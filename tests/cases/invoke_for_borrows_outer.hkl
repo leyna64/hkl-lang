@@ -1,0 +1,11 @@
+// A method that changes its receiver borrows it: that is a change of a variable from
+// around the `invoke for`.
+import std::list;
+
+int main() {
+    mut List<int> values = new List<int>();
+    invoke for (int i in 0..4) {
+        (borrow values).push(copy i);
+    }
+    return 0;
+}

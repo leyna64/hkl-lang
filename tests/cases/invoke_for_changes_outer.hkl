@@ -1,0 +1,9 @@
+// The parts of an `invoke for` run at the same time: a variable from around the loop
+// is not changed in it, only an element at the loop's own number.
+int main() {
+    mut int total = 0;
+    invoke for (int i in 0..10) {
+        total += i;
+    }
+    return 0;
+}

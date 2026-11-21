@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_unshared.hkl:7:23: error: the parts of an `invoke for` run at the same time and share `cell`, but a `Cell<int>` cannot be shared between tasks
+   |
+ 7 |         out[i] = (ref cell).swap(copy i);
+   |                       ^^^^
+

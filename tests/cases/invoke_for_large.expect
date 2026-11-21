@@ -1,0 +1,7 @@
+check: 0
+tests/cases/invoke_for_large.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+sum: 499999500000
+checked: 2999997 true
+--- messages

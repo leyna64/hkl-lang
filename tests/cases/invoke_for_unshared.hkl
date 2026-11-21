@@ -1,0 +1,10 @@
+// What the parts read from around the loop must be safe to share between tasks: a
+// `Cell<int>` is changed through `ref` without a lock.
+int main() {
+    Cell<int> cell = new Cell<int>(0);
+    mut int[4] out = [0; 4];
+    invoke for (int i in 0..4) {
+        out[i] = (ref cell).swap(copy i);
+    }
+    return 0;
+}

@@ -1,0 +1,10 @@
+check: 0
+tests/cases/invoke_for_ranges.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+empty: 0
+one: 42
+few: 1 2 3
+negative: -12
+counted: 10
+--- messages

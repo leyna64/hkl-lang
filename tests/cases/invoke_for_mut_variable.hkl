@@ -1,0 +1,9 @@
+// The variable of an `invoke for` is not `mut`: a part changes only the elements at
+// its own numbers.
+int main() {
+    mut int[4] values = [0; 4];
+    invoke for (mut int i in 0..4) {
+        values[i] = 1;
+    }
+    return 0;
+}

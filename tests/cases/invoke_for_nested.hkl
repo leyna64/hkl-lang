@@ -1,0 +1,106 @@
+// An `invoke for` inside a closure, inside another loop, and inside another
+// `invoke for`. Its body has variables of its own, an ordinary loop, `continue`, a
+// `switch by` and a `mode` block, and starts tasks into a group from around it.
+import std::io;
+import std::string;
+import std::sync;
+
+enum Kind {
+    Even,
+    Odd,
+}
+
+Kind kind_of(copy int n) {
+    if n % 2 == 0 {
+        return Kind::Even;
+    }
+    return Kind::Odd;
+}
+
+int add(copy int a, copy int b) {
+    return a + b;
+}
+
+routine int triple(copy int n) {
+    return n * 3;
+}
+
+int main() {
+    // Inside a closure: what it captured by `ref` and `borrow` can be used.
+    mut int[10] table = [0; 10];
+    function<void(copy int)> fill = function void(copy int base) with (borrow table) {
+        invoke for (int i in 0..10) {
+            table[i] = base + i;
+        }
+    };
+    fill(100);
+    int first = copy table[0];
+    int last = copy table[9];
+    println(ref format "closure: {first} {last}");
+
+    // Inside another loop, and with a body that has a bit of everything.
+    mut int[12] rows = [0; 12];
+    for (int round in 0..3) {
+        invoke for (int i in 0..12) {
+            if i == 5 {
+                continue;
+            }
+            mut int local = 0;
+            for (int k in 0..i) {
+                local += k;
+            }
+            int extra = switch by kind_of(copy i) {
+                Kind::Even => 1,
+                Kind::Odd => 2,
+            };
+            mut int added = 0;
+            mode copy (local, extra) {
+                added = add(local, extra);
+            }
+            rows[i] = rows[i] + added + round;
+        }
+    }
+    for (int i in 0..12) {
+        int r = copy rows[i];
+        print(ref format "{r} ");
+    }
+    println("");
+
+    // An `invoke for` in an `invoke for`. For the inner loop, only its own number
+    // picks an element, so the outer part borrows its row first.
+    mut int[5][4] grid = [[0; 5]; 4];
+    invoke for (int i in 0..4) {
+        borrow int[5] row = borrow grid[i];
+        invoke for (int j in 0..5) {
+            row[j] = i * 10 + j;
+        }
+    }
+    for (int i in 0..4) {
+        for (int j in 0..5) {
+            int g = copy grid[i][j];
+            print(ref format "{g} ");
+        }
+    }
+    println("");
+
+    // Tasks started into a group from around the loop, results at the loop's numbers.
+    group tasks;
+    mut int[6] tripled = [0; 6];
+    invoke for (int i in 0..6) {
+        tripled[i] = invoke triple(copy i) in tasks;
+    }
+    wait tasks;
+    for (int i in 0..6) {
+        int t = copy tripled[i];
+        print(ref format "{t} ");
+    }
+    println("");
+    // `wait invoke` waits right there, so it needs no group.
+    mut int[3] waited = [0; 3];
+    invoke for (int i in 0..3) {
+        waited[i] = wait invoke triple(i + 1);
+    }
+    int w = copy waited[2];
+    println(ref format "waited: {w}");
+    return 0;
+}

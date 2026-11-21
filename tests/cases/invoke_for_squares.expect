@@ -1,0 +1,8 @@
+check: 0
+tests/cases/invoke_for_squares.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+total: 332833500
+last: 998001
+0 10 20 30 40 
+--- messages

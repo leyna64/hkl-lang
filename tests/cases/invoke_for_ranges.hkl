@@ -1,0 +1,50 @@
+// An empty range does nothing, a range of one number runs once, and a range with
+// fewer numbers than threads gets one part per number. Bounds may be negative.
+import std::io;
+import std::string;
+import std::sync;
+
+int main() {
+    Atomic count = new Atomic(0);
+    invoke for (int i in 5..5) {
+        (ref count).add(1);
+    }
+    invoke for (int i in 7..3) {
+        (ref count).add(1);
+    }
+    int empty = (ref count).get();
+    println(ref format "empty: {empty}");
+
+    mut int[1] one = [0; 1];
+    invoke for (int i in 0..1) {
+        one[i] = 42;
+    }
+    int only = copy one[0];
+    println(ref format "one: {only}");
+
+    mut int[3] few = [0; 3];
+    invoke for (int i in 0..3) {
+        few[i] = i + 1;
+    }
+    int a = copy few[0];
+    int b = copy few[1];
+    int c = copy few[2];
+    println(ref format "few: {a} {b} {c}");
+
+    Atomic negative = new Atomic(0);
+    invoke for (int i in -5..-2) {
+        (ref negative).add(copy i);
+    }
+    int n = (ref negative).get();
+    println(ref format "negative: {n}");
+
+    int low = 10;
+    int high = 20;
+    Atomic counted = new Atomic(0);
+    invoke for (int i in low..high) {
+        (ref counted).add(1);
+    }
+    int m = (ref counted).get();
+    println(ref format "counted: {m}");
+    return 0;
+}

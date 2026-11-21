@@ -44,6 +44,10 @@ extern "C" {
     // The time of day: 64 bits of seconds, then the nanoseconds.
     int32 hkl_time_now(copy ptr<uint8> spec, copy int32 base) as "timespec_get" windows "_timespec64_get";
     int32 pthread_cond_destroy(copy ptr<uint8> condition);
+    // How many processors the machine has: on Windows for all groups of processors
+    // (0xFFFF), elsewhere with the number the system gives that question.
+    uint32 win_processor_count(copy uint16 which) as "GetActiveProcessorCount";
+    int hkl_sysconf(copy int32 name) as "sysconf";
 }
 
 // Stops the program with a message.
@@ -1086,8 +1090,9 @@ public interface Share {
 }
 
 //
-// What `routine`, `invoke`, `group` and `wait` are made of. The compiler calls
-// `hkl_group_start`, `hkl_task_block` and `hkl_task_done` by name.
+// What `routine`, `invoke`, `group`, `wait` and `invoke for` are made of. The
+// compiler calls `hkl_group_start`, `hkl_run_now`, `hkl_task_block`, `hkl_task_done`
+// and `hkl_parallel` by name.
 
 // The one type whose value can be changed through a `ref`. Everything that tasks
 // change together is built on it. A cell itself is not safe to share: what makes a
@@ -1422,6 +1427,109 @@ public void hkl_run_now(copy function<void(copy ptr<uint8>)> work, copy ptr<uint
     Group once = new Group();
     hkl_group_start(ref once, copy work, copy record, copy stack_kb);
     (ref once).join();
+}
+
+// ----- `invoke for` -----
+
+// How many threads the parts of an `invoke for` run on, once it is known: the
+// environment variable `HKL_THREADS` if it holds a whole number above 0, else the
+// number of processors of the machine.
+Cell<int> hkl_threads_known;
+
+int hkl_thread_count() {
+    int known = atomic_load(hkl_at(ref hkl_threads_known));
+    if known > 0 {
+        return known;
+    }
+    mut int count = 0;
+    ptr<uint8> given = unsafe { getenv(str_start("HKL_THREADS")); };
+    if (given as int) != 0 {
+        mut int at = 0;
+        mut bool digits = true;
+        while digits {
+            uint8 b = unsafe { copy given[at]; };
+            if b == 0 {
+                break;
+            }
+            if b < '0' || b > '9' || count > 100000 {
+                digits = false;
+            } else {
+                count = count * 10 + ((b - '0') as int);
+                at += 1;
+            }
+        }
+        if !digits || at == 0 {
+            count = 0;
+        }
+    }
+    if count <= 0 {
+        if on_windows() {
+            count = unsafe { win_processor_count(65535); } as int;
+        } else if on_macos() {
+            count = unsafe { hkl_sysconf(58); };
+        } else {
+            count = unsafe { hkl_sysconf(84); };
+        }
+    }
+    if count <= 0 {
+        count = 1;
+    }
+    atomic_store(hkl_at(ref hkl_threads_known), copy count);
+    return count;
+}
+
+// What one part of an `invoke for` is handed: the body, and its numbers.
+type HklPart {
+    function<void(copy int, copy int)> work;
+    int low;
+    int high;
+}
+
+void hkl_part_run(copy ptr<uint8> given) {
+    ptr<HklPart> part = given as ptr<HklPart>;
+    unsafe {
+        function<void(copy int, copy int)> work = copy part[0].work;
+        int low = copy part[0].low;
+        int high = copy part[0].high;
+        hkl_dealloc(copy given);
+        work(copy low, copy high);
+    }
+}
+
+// What `invoke for (int i in low..high) { ... }` calls. `work(from, to)` runs the
+// body for the numbers from `from` up to `to`. The range is split into parts of
+// nearly the same size, one for every thread but never more than there are numbers;
+// each part is a task of a group of its own, and this waits until all are done. The
+// group is in the group of the task that runs the loop: what stops that one stops
+// the parts.
+public void hkl_parallel(copy function<void(copy int, copy int)> work, copy int low, copy int high) {
+    if high <= low {
+        return;
+    }
+    int count = high - low;
+    mut int parts = hkl_thread_count();
+    if parts > count {
+        parts = copy count;
+    }
+    int size = count / parts;
+    int longer = count % parts;
+    Group all = new Group();
+    mut int from = copy low;
+    for (int k in 0..parts) {
+        mut int to = from + size;
+        if k < longer {
+            to += 1;
+        }
+        ptr<HklPart> part = hkl_alloc(size_of::<HklPart>()) as ptr<HklPart>;
+        unsafe {
+            part[0].work = copy work;
+            part[0].low = copy from;
+            part[0].high = copy to;
+        }
+        hkl_group_start(ref all, hkl_part_run, part as ptr<uint8>, 0);
+        from = copy to;
+    }
+    (ref all).join();
 }
 
 // Whether the running task was asked to stop: its group, or one around it, was

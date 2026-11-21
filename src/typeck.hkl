@@ -140,6 +140,35 @@ type ReachCall {
     String what;
 }
 
+// An `invoke for` around the point being checked. Its parts run at the same time,
+// so its body changes nothing from around the loop but elements at its own numbers.
+type ParLoop {
+    // Where the scope of the loop variable is in `scopes`. A variable of a scope
+    // before it is from around the loop.
+    int scope;
+    String counter;
+    // The places whose elements the parts change: a variable and the fields after it,
+    // as in `self.items`.
+    List<String> changed;
+    // The places that are used as a whole, and where.
+    List<String> used;
+    List<Span> used_at;
+}
+
+// A place inside an `invoke for` that starts from a variable from around the loop.
+type ParPlace {
+    // The variable, or an empty text if the place does not start from one.
+    String root;
+    // The variable and the fields after it, up to the first index.
+    String text;
+    // Whether there is an index after the variable, and whether that is the loop
+    // variable of the `invoke for`.
+    bool indexed;
+    bool element;
+    // Where the place that is indexed with it is, up to the `]`.
+    Span index_at;
+}
+
 // A routine: what identifies it, its name, and where it is declared.
 type RoutineAt {
     int id;
@@ -263,6 +292,13 @@ type Checker {
     // For every function: the `mut` module-level variables it uses. Every task has
     // its own of those.
     List<ReachUse> reach_mut_uses;
+    // The `invoke for` loops around the point being checked, innermost last.
+    List<ParLoop> pars;
+    // Inside an `invoke for`: how the expression checked next is used. 0 read,
+    // 1 assigned to, 2 borrowed, 3 moved.
+    int par_access;
+    // The parts of places that were looked at already as part of a bigger place.
+    Map<Span, bool> par_quiet;
 }
 
 // Checks the types of a module. `block_modes` are the modes that `mode` blocks give
@@ -286,7 +322,8 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         new List<int>(), new List<String>(), new List<CallRecord>(), no_info(), new Map<Span, InvokeKind>(), -1, false, new List<Ty>(),
         false, new List<Ty>(), false, false, new Map<String, int>(), new List<List<List<String>>>(), Naming::View,
         new Map<Span, char>(), move file_starts, 0, new List<bool>(),
-        new List<ReachUse>(), new List<ReachCall>(), new List<RoutineAt>(), new List<String>(), new List<ReachUse>());
+        new List<ReachUse>(), new List<ReachCall>(), new List<RoutineAt>(), new List<String>(), new List<ReachUse>(),
+        new List<ParLoop>(), 0, new Map<Span, bool>());
     collect(borrow c, ref module);
     for (int i in 0..(ref module.items).len()) {
         check_item(borrow c, ref module, copy i);
@@ -1222,6 +1259,8 @@ Ty check_invoke(borrow Checker c, ref Module module, ref Expr call, ref heap<Exp
     }
     for (int i in 0..(ref lives).len()) {
         c.keep_live = true;
+        // The task writes to it.
+        c.par_access = 2;
         Ty found = infer(borrow c, ref module, ref lives[i]);
         if i >= (ref shown).len() {
             continue;
@@ -2017,6 +2056,13 @@ bool is_passed(ref Expr expr) {
 Ty infer(borrow Checker c, ref Module module, ref Expr expr) {
     bool keep_live = copy c.keep_live;
     c.keep_live = false;
+    // Inside an `invoke for`: a place is looked at as a whole, not part by part.
+    int par_access = copy c.par_access;
+    c.par_access = 0;
+    bool par_watch = (ref c.pars).len() > 0 && par_place_shaped(ref expr) && !(ref c.par_quiet).contains(ref expr.span);
+    if par_watch {
+        par_quiet_chain(borrow c, ref expr);
+    }
     mut Ty ty = infer_inner(borrow c, ref module, ref expr);
     note_type(borrow c, copy expr.span, deep ty);
     // Remember which variables and parts of them can simply be copied. Used as the
@@ -2045,6 +2091,19 @@ Ty infer(borrow Checker c, ref Module module, ref Expr expr) {
     }
     if is_place && plainly_copyable(ref c, ref module, strip(ref ty)) {
         note_copy(borrow c, copy expr.span);
+    }
+    if par_watch {
+        mut int access = copy par_access;
+        // A `mode` block may say how the place is used.
+        if (ref c.block_modes).contains(ref expr.span) && !is_passed(ref expr) {
+            Mode given = block_mode(ref c, copy expr.span);
+            if given == Mode::Borrow {
+                access = 2;
+            } else if given == Mode::Move && !plainly_copyable(ref c, ref module, strip(ref ty)) {
+                access = 3;
+            }
+        }
+        par_use(borrow c, ref module, ref expr, ref ty, copy access);
     }
     // A `mode` block gives this variable a mode that was not written out.
     if (ref c.block_modes).contains(ref expr.span) && !is_passed(ref expr) {
@@ -2096,7 +2155,14 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         ExprKind::Init (ty, fields) => { return init_value(borrow c, ref module, ref ty, ref fields); }
         ExprKind::Call (callee, args) => {
             switch by callee.kind {
-                ExprKind::Path segments => { return call_path(borrow c, ref module, ref segments, ref args, copy span); }
+                ExprKind::Path segments => {
+                    // A variable that holds a function is read by the call.
+                    if (ref c.pars).len() > 0 && (ref segments).len() == 1 && has_local(ref c, ref segments[0].name) {
+                        Ty held = local_type(ref c, ref segments[0].name);
+                        par_use(borrow c, ref module, ref callee, ref held, 0);
+                    }
+                    return call_path(borrow c, ref module, ref segments, ref args, copy span);
+                }
                 default => {}
             }
             Ty callee_ty = infer(borrow c, ref module, ref callee);
@@ -2150,6 +2216,11 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         ExprKind::Passed (passing, inner) => {
             // `ref progress` is the `live<T>` itself.
             c.keep_live = passing == Mode::Ref || passing == Mode::Borrow;
+            if passing == Mode::Borrow {
+                c.par_access = 2;
+            } else if passing == Mode::Move {
+                c.par_access = 3;
+            }
             Ty ty = infer(borrow c, ref module, ref inner);
             return apply_mode(borrow c, ref module, copy passing, ref inner, move ty, copy span);
         }
@@ -2174,6 +2245,7 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             return binary(borrow c, ref module, copy op, ref left, ref right, copy span);
         }
         ExprKind::Assign (op, target, value) => {
+            c.par_access = 1;
             Ty target_ty = infer(borrow c, ref module, ref target);
             // `total = invoke work();`: the result goes to `total` when the task is done.
             bool no_op = switch by op { some found => false, none => true, };
@@ -2390,9 +2462,195 @@ Ty for_loop(borrow Checker c, ref Module module, ref ForLoop loop) {
     coerce(borrow c, ref module, ref declared, ref element, copy loop.iter.span);
     (borrow c.scopes).push(new List<Local>());
     declare(borrow c, ref loop.name, move declared, copy loop.mutable);
+    if loop.parallel {
+        int scope = (ref c.scopes).len() - 1;
+        (borrow c.pars).push(new ParLoop(copy scope, new String(ref loop.name), new List<String>(), new List<String>(), new List<Span>()));
+    }
     check_block(borrow c, ref module, ref loop.body);
+    if loop.parallel {
+        ParLoop done = (borrow c.pars).remove((ref c.pars).len() - 1);
+        par_finish(borrow c, ref done);
+        if (ref c.pars).len() == 0 {
+            c.par_quiet = new Map<Span, bool>();
+        }
+    }
     (borrow c.scopes).remove((ref c.scopes).len() - 1);
     return void_ty();
+}
+
+// ----- `invoke for` -----
+//
+// The parts of an `invoke for` run at the same time. Its body may read what is around
+// the loop if that can be shared between tasks, and change only elements at the
+// numbers of the part: `place[i]`, where `i` is the loop variable and `place` an
+// array, a slice or a list from around the loop. A place whose elements are changed
+// is not used in the loop in any other way.
+
+// Whether an expression has the shape of a place: a variable, `self`, or a field or
+// an element of a place.
+bool par_place_shaped(ref Expr expr) {
+    return switch by expr.kind {
+        ExprKind::Path segments => (ref segments).len() == 1,
+        ExprKind::SelfValue => true,
+        ExprKind::Field (receiver, name) => true,
+        ExprKind::TupleField (receiver, index) => true,
+        ExprKind::Index (receiver, index) => true,
+        default => false,
+    };
+}
+
+// The places a place is made of are looked at with it, not on their own.
+void par_quiet_chain(borrow Checker c, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Field (receiver, name) => {
+            (borrow c.par_quiet).insert(copy receiver.span, true);
+            par_quiet_chain(borrow c, ref receiver);
+        }
+        ExprKind::TupleField (receiver, index) => {
+            (borrow c.par_quiet).insert(copy receiver.span, true);
+            par_quiet_chain(borrow c, ref receiver);
+        }
+        ExprKind::Index (receiver, index) => {
+            (borrow c.par_quiet).insert(copy receiver.span, true);
+            par_quiet_chain(borrow c, ref receiver);
+        }
+        default => {}
+    }
+}
+
+ParPlace par_no_place() {
+    return new ParPlace(new String(""), new String(""), false, false, new Span(0, 0));
+}
+
+// The place an expression is, as the `invoke for` `par` sees it.
+ParPlace par_place(ref Checker c, ref Expr expr, ref ParLoop par) {
+    switch by expr.kind {
+        ExprKind::Path segments => {
+            if (ref segments).len() == 1 {
+                return par_root(ref c, ref segments[0].name, ref par);
+            }
+        }
+        ExprKind::SelfValue => { return par_root(ref c, "self", ref par); }
+        ExprKind::Field (receiver, name) => {
+            mut ParPlace inner = par_place(ref c, ref receiver, ref par);
+            if !inner.indexed {
+                (borrow inner.text).push_str(".");
+                (borrow inner.text).push_str(ref name);
+            }
+            return inner;
+        }
+        ExprKind::TupleField (receiver, index) => {
+            mut ParPlace inner = par_place(ref c, ref receiver, ref par);
+            if !inner.indexed {
+                (borrow inner.text).push_str(ref format ".{index}");
+            }
+            return inner;
+        }
+        ExprKind::Index (receiver, index) => {
+            mut ParPlace inner = par_place(ref c, ref receiver, ref par);
+            if (ref inner.root).len() > 0 && !inner.indexed {
+                inner.indexed = true;
+                inner.element = par_is_counter(ref c, ref index, ref par);
+                inner.index_at = copy expr.span;
+            }
+            return inner;
+        }
+        default => {}
+    }
+    return par_no_place();
+}
+
+// A variable, if it is from around the `invoke for` `par`.
+ParPlace par_root(ref Checker c, ref str name, ref ParLoop par) {
+    int scope = local_scope(ref c, ref name);
+    if scope >= 0 && scope < par.scope {
+        return new ParPlace(new String(ref name), new String(ref name), false, false, new Span(0, 0));
+    }
+    return par_no_place();
+}
+
+// Whether an index is the loop variable of the `invoke for` `par` itself.
+bool par_is_counter(ref Checker c, ref Expr index, ref ParLoop par) {
+    switch by index.kind {
+        ExprKind::Path segments => {
+            return (ref segments).len() == 1 && (ref segments[0].name).equals(ref par.counter) && local_scope(ref c, ref par.counter) == par.scope;
+        }
+        default => {}
+    }
+    return false;
+}
+
+// Checks one use of a place inside the `invoke for` loops around it. `ty` is the type
+// of the place, `access` how it is used (see `par_access`).
+void par_use(borrow Checker c, ref Module module, ref Expr expr, ref Ty ty, copy int access) {
+    for (int k in 0..(ref c.pars).len()) {
+        ParPlace place = par_place(ref c, ref expr, ref c.pars[k]);
+        if (ref place.root).len() == 0 {
+            continue;
+        }
+        String text = new String(ref place.text);
+        String counter = new String(ref c.pars[k].counter);
+        if access == 3 {
+            fail(borrow c, ref format "the parts of an `invoke for` run at the same time, so `{text}` cannot be moved in it", copy expr.span);
+            continue;
+        }
+        if place.element {
+            // Each part has its own elements: they go to its task.
+            Ty element = par_type_at(ref c, copy place.index_at);
+            mut List<String> seen = new List<String>();
+            if !fits_task(ref c, ref module, ref element, false, borrow seen) {
+                fail(borrow c, ref format "the parts of an `invoke for` run in tasks of their own, and each takes its elements of `{text}`, but a `{element}` cannot be sent to another task", copy expr.span);
+            } else if access != 0 && !has_text(ref c.pars[k].changed, ref text) {
+                (borrow c.pars[k].changed).push(new String(ref text));
+            }
+            continue;
+        }
+        if access != 0 {
+            fail(borrow c, ref format "the parts of an `invoke for` run at the same time, so `{text}` cannot be changed in it: only an element at `[{counter}]` can", copy expr.span);
+            continue;
+        }
+        Ty shared = stripped(ref ty);
+        mut List<String> seen = new List<String>();
+        if !fits_task(ref c, ref module, ref shared, true, borrow seen) {
+            fail(borrow c, ref format "the parts of an `invoke for` run at the same time and share `{text}`, but a `{shared}` cannot be shared between tasks", copy expr.span);
+            continue;
+        }
+        (borrow c.pars[k].used).push(move text);
+        (borrow c.pars[k].used_at).push(copy expr.span);
+    }
+}
+
+// The type the expression at `span` was found to have, without a mode.
+Ty par_type_at(ref Checker c, copy Span span) {
+    if !(ref c.info.types).contains(ref span) {
+        return Ty::Unknown;
+    }
+    return stripped((ref c.info.types).at(ref span));
+}
+
+// Whether the place `inner` is the place `outer` or a part of it.
+bool par_within(ref str inner, ref str outer) {
+    int size = (ref outer).len();
+    if (ref inner).len() == size {
+        return inner == outer;
+    }
+    return (ref inner).len() > size && inner[0..size] == outer && (ref inner).byte(copy size) == '.';
+}
+
+// At the end of an `invoke for`: a place whose elements the parts change is not
+// used as a whole in the loop. Another part may be changing what it holds.
+void par_finish(borrow Checker c, ref ParLoop done) {
+    for (int i in 0..(ref done.used).len()) {
+        ref String used = ref done.used[i];
+        for (int k in 0..(ref done.changed).len()) {
+            ref String changed = ref done.changed[k];
+            if par_within(ref used, ref changed) || par_within(ref changed, ref used) {
+                ref String counter = ref done.counter;
+                fail(borrow c, ref format "the parts of an `invoke for` change elements of `{changed}`, so in the loop it is used only as `{changed}[{counter}]`", copy done.used_at[i]);
+                break;
+            }
+        }
+    }
 }
 
 // The name of the variable a capture of a closure names, or an empty text.
@@ -2501,6 +2759,8 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
             }
             if unshared && c.in_routine {
                 fail(borrow c, ref format "the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so a routine cannot use it", copy span);
+            } else if unshared && (ref c.pars).len() > 0 {
+                fail(borrow c, ref format "the module-level variable `{first}` is a `{ty}`, which cannot be shared between tasks, so the body of an `invoke for` cannot use it", copy span);
             } else if unshared {
                 // A routine may get here through a call.
                 note_reach_use(borrow c, false, ref first, ref ty);
@@ -4260,6 +4520,14 @@ Ty method_call(borrow Checker c, ref Module module, ref Expr receiver, ref str n
             } else if (sig.self_mode == Mode::Ref || sig.self_mode == Mode::Borrow) && by_value {
                 str word = mode_word(copy sig.self_mode);
                 fail(borrow c, ref format "`{name}` takes its receiver by `{word}`", copy receiver.span);
+            }
+            // A receiver without a mode is passed the way the method takes it.
+            if (ref c.pars).len() > 0 && sig.has_self && !is_passed(ref receiver) {
+                if sig.self_mode == Mode::Borrow {
+                    par_use(borrow c, ref module, ref receiver, ref receiver_ty, 2);
+                } else if sig.self_mode == Mode::Move && !plainly_copyable(ref c, ref module, strip(ref receiver_ty)) {
+                    par_use(borrow c, ref module, ref receiver, ref receiver_ty, 3);
+                }
             }
             Ty ret = call(borrow c, ref module, ref sig, move map, ref args, ref format "`{name}`", copy span);
             // For an `invoke`: the receiver is handed to the task like an argument.

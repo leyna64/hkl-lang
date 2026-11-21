@@ -1,0 +1,53 @@
+// An `invoke for` in a method reads the fields of `self` and changes the elements of
+// one of them at its own numbers. Other fields of `self` can be read meanwhile.
+import std::io;
+import std::list;
+import std::string;
+
+type Grid {
+    int width;
+    int scale;
+    List<int> cells;
+}
+
+extend Grid {
+    Grid new(copy int width, copy int scale) {
+        mut List<int> cells = new List<int>();
+        for (int i in 0..width) {
+            (borrow cells).push(0);
+        }
+        return Grid { width = copy width; scale = copy scale; cells = move cells; };
+    }
+
+    // Reads `self` by `ref` and writes into a list it is given.
+    void fill(ref self, borrow List<int> out) {
+        invoke for (int i in 0..self.width) {
+            out[i] = i * self.scale;
+        }
+    }
+
+    // Changes the elements of one of its own fields.
+    void grow(borrow self) {
+        invoke for (int i in 0..self.width) {
+            self.cells[i] = self.cells[i] + i + self.scale;
+        }
+    }
+}
+
+int main() {
+    mut Grid grid = new Grid(8, 3);
+    mut List<int> out = new List<int>();
+    for (int i in 0..8) {
+        (borrow out).push(0);
+    }
+    (ref grid).fill(borrow out);
+    (borrow grid).grow();
+    (borrow grid).grow();
+    for (int i in 0..8) {
+        int a = copy out[i];
+        int b = copy grid.cells[i];
+        print(ref format "{a}/{b} ");
+    }
+    println("");
+    return 0;
+}

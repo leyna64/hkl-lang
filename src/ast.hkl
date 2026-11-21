@@ -404,7 +404,7 @@ public enum ExprKind {
     // What follows `else` is a block or another `if`.
     (heap<Expr>, Block, heap<Expr>?) If,
     (heap<Expr>, Block) While,
-    // `for (int index in 0..n) { ... }`.
+    // `for (int index in 0..n) { ... }`, and `invoke for (int index in 0..n) { ... }`.
     ForLoop For,
     (heap<Expr>, List<Arm>) Switch,
     // `return value;`, `return;`. The flag is set for `return? value;` and `return?;`,
@@ -433,6 +433,9 @@ public type ForLoop {
     public String name;
     public heap<Expr> iter;
     public Block body;
+    // `invoke for (int i in 0..n) { ... }`: the range is split into parts that run
+    // at the same time, each as a task of its own.
+    public bool parallel;
 }
 
 // A part of a `format` text: text as it is, or a value to be written out.

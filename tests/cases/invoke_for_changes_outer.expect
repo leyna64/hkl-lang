@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_changes_outer.hkl:6:9: error: the parts of an `invoke for` run at the same time, so `total` cannot be changed in it: only an element at `[i]` can
+   |
+ 6 |         total += i;
+   |         ^^^^^
+

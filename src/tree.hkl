@@ -1032,6 +1032,8 @@ void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under
             put(borrow out, ref loop.name);
             put(borrow out, " mut=");
             put_flag(borrow out, copy loop.mutable);
+            put(borrow out, " parallel=");
+            put_flag(borrow out, copy loop.parallel);
             close(borrow out, copy span);
             dump_type(borrow out, copy inner, ref loop.ty);
             dump_expr(borrow out, copy inner, ref loop.iter, false);

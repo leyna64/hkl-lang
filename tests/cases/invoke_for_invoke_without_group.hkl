@@ -1,0 +1,11 @@
+// A task started in the body of an `invoke for` goes into a group from around the
+// loop: without one it would belong to the function, from several tasks at once.
+routine void work(copy int n) {
+}
+
+int main() {
+    invoke for (int i in 0..4) {
+        invoke work(copy i);
+    }
+    return 0;
+}

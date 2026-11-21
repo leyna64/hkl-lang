@@ -1342,7 +1342,8 @@ Stmt!Diag parse_stmt(borrow Parser p) {
         p.pos = copy saved;
     }
 
-    if at(ref p, Punct::LBrace) || at_kw(ref p, Kw::If) || at_kw(ref p, Kw::While) || at_kw(ref p, Kw::For) || at_kw(ref p, Kw::Switch) || at_kw(ref p, Kw::Unsafe) || at_kw(ref p, Kw::Mode) {
+    bool parallel_loop = at_kw(ref p, Kw::Invoke) && kw_ahead(ref p, 1, Kw::For);
+    if at(ref p, Punct::LBrace) || at_kw(ref p, Kw::If) || at_kw(ref p, Kw::While) || at_kw(ref p, Kw::For) || at_kw(ref p, Kw::Switch) || at_kw(ref p, Kw::Unsafe) || at_kw(ref p, Kw::Mode) || parallel_loop {
         // Like in C, these need no `;` when used as a statement.
         Expr value = parse_primary(borrow p)?;
         eat(borrow p, Punct::Semi);
@@ -1630,6 +1631,10 @@ Expr!Diag parse_unary(borrow Parser p) {
         bump(borrow p);
         Expr inner = parse_unary(borrow p)?;
         return new Expr(ExprKind::Passed(copy passing, heap move inner), since(ref p, copy start));
+    }
+    // `invoke for (...) { ... }` is a loop.
+    if at_kw(ref p, Kw::Invoke) && kw_ahead(ref p, 1, Kw::For) {
+        return parse_primary(borrow p);
     }
     if eat_kw(borrow p, Kw::Invoke) {
         // `invoke<progress, stage> work()`: where the live values of the task are kept.
@@ -2027,6 +2032,11 @@ Expr!Diag parse_primary(borrow Parser p) {
         Block body = parse_block(borrow p)?;
         return new Expr(ExprKind::FieldLoop(move name, move body), since(ref p, copy start));
     }
+    // `invoke for (int i in 0..n) { ... }`: a loop whose parts run at the same time.
+    bool parallel = at_kw(ref p, Kw::Invoke) && kw_ahead(ref p, 1, Kw::For);
+    if parallel {
+        bump(borrow p);
+    }
     if at_kw(ref p, Kw::For) {
         bump(borrow p);
         if !eat(borrow p, Punct::LParen) {
@@ -2039,7 +2049,7 @@ Expr!Diag parse_primary(borrow Parser p) {
         Expr iter = parse_expr(borrow p)?;
         expect(borrow p, Punct::RParen)?;
         Block body = parse_block(borrow p)?;
-        return new Expr(ExprKind::For(new ForLoop(copy mutable, move ty, move name, heap move iter, move body)), since(ref p, copy start));
+        return new Expr(ExprKind::For(new ForLoop(copy mutable, move ty, move name, heap move iter, move body, copy parallel)), since(ref p, copy start));
     }
     if at_kw(ref p, Kw::Switch) {
         bump(borrow p);

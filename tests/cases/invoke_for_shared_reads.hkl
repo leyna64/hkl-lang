@@ -1,0 +1,32 @@
+// The parts read what is around the loop if it can be shared between tasks: a text,
+// an array, a list. An `Atomic` is changed through `ref`, so all parts can add to it
+// and the sum is exact.
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+
+int main() {
+    str word = "hello";
+    String owned = new String("world");
+    int[4] weights = [1, 2, 3, 4];
+    mut List<int> extra = new List<int>();
+    (borrow extra).push(10);
+    (borrow extra).push(20);
+    Atomic sum = new Atomic(0);
+    mut int[100] out = [0; 100];
+    invoke for (int i in 0..100) {
+        int w = copy weights[i % 4];
+        int e = copy extra[i % 2];
+        out[i] = (ref word).len() + (ref owned).len() + w + e;
+        (ref sum).add(copy i);
+    }
+    int total = (ref sum).get();
+    println(ref format "sum: {total}");
+    mut int all = 0;
+    for (int i in 0..100) {
+        all += out[i];
+    }
+    println(ref format "out: {all}");
+    return 0;
+}

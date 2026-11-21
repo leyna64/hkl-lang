@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_moves_outer.hkl:10:19: error: the parts of an `invoke for` run at the same time, so `name` cannot be moved in it
+    |
+ 10 |         take(move name);
+    |                   ^^^^
+

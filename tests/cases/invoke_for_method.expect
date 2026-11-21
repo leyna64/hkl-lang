@@ -1,0 +1,6 @@
+check: 0
+tests/cases/invoke_for_method.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+0/6 3/8 6/10 9/12 12/14 15/16 18/18 21/20 
+--- messages

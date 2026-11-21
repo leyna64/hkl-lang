@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_changed_and_read.hkl:14:29: error: the parts of an `invoke for` change elements of `values`, so in the loop it is used only as `values[i]`
+    |
+ 14 |         values[i] = sum(ref values);
+    |                             ^^^^^^
+

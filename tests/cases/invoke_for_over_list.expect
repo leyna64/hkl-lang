@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_over_list.hkl:7:26: error: an `invoke for` splits a range of whole numbers, like `0..n`, into parts: it cannot loop over a list or an array, so loop over the numbers of its places instead
+   |
+ 7 |     invoke for (int v in ref values) {
+   |                          ^^^^^^^^^^
+

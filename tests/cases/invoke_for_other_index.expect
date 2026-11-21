@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_other_index.hkl:7:9: error: the parts of an `invoke for` run at the same time, so `values` cannot be changed in it: only an element at `[i]` can
+   |
+ 7 |         values[j] = copy i;
+   |         ^^^^^^^^^
+

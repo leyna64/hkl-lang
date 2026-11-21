@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_mut_variable.hkl:5:5: error: the variable of an `invoke for` cannot be `mut`: each part changes only the elements at its own numbers
+   |
+ 5 |     invoke for (mut int i in 0..4) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

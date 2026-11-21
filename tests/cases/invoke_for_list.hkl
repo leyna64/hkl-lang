@@ -1,0 +1,49 @@
+// An `invoke for` changes the elements of a list that was filled beforehand, element
+// by element, also through a slice that came in by `borrow` and with `+=`.
+import std::io;
+import std::list;
+import std::string;
+
+void double_all(borrow int[] values) {
+    invoke for (int i in 0..(ref values).len()) {
+        values[i] = values[i] * 2;
+    }
+}
+
+int main() {
+    mut List<int> list = new List<int>();
+    for (int i in 0..20) {
+        (borrow list).push(copy i);
+    }
+    int count = (ref list).len();
+    invoke for (int i in 0..count) {
+        list[i] += 100;
+    }
+    mut int sum = 0;
+    for (int i in 0..count) {
+        sum += list[i];
+    }
+    println(ref format "sum: {sum}");
+
+    mut List<String> names = new List<String>();
+    for (int i in 0..6) {
+        (borrow names).push(new String("n"));
+    }
+    invoke for (int i in 0..6) {
+        (borrow names[i]).push_int(i * i);
+    }
+    for (int i in 0..6) {
+        print(ref names[i]);
+        print(" ");
+    }
+    println("");
+
+    mut int[8] numbers = [3; 8];
+    double_all(borrow numbers);
+    for (int i in 0..8) {
+        int n = copy numbers[i];
+        print(ref format "{n} ");
+    }
+    println("");
+    return 0;
+}

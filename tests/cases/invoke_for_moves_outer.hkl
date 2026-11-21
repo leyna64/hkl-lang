@@ -1,0 +1,13 @@
+// A variable from around an `invoke for` is not moved in it: several parts would.
+import std::string;
+
+void take(move String text) {
+}
+
+int main() {
+    String name = new String("a");
+    invoke for (int i in 0..2) {
+        take(move name);
+    }
+    return 0;
+}

@@ -1,0 +1,18 @@
+// A `?` would leave the function from the body of an `invoke for`.
+int! check(copy int n) {
+    if n > 5 {
+        return Error::InvalidArgument;
+    }
+    return n;
+}
+
+void! all() {
+    invoke for (int i in 0..10) {
+        check(copy i)?;
+    }
+    return;
+}
+
+int main() {
+    return 0;
+}

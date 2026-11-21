@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/invoke_for_return.hkl:5:13: error: the body of an `invoke for` runs in several tasks at once, so `return` cannot leave the function from it
+   |
+ 5 |             return i;
+   |             ^^^^^^^^
+
