@@ -1,0 +1,15 @@
+// `top` and `word` can be seen where this file is imported; `secret` is private to it.
+import extra;
+
+public const int top = 100;
+const int secret = 42;
+public const str word = "stop";
+
+public str classify(copy int n) {
+    return switch by n {
+        secret => "the secret",
+        top => "the top",
+        edge => "the edge",
+        default => "neither",
+    };
+}

@@ -1,0 +1,12 @@
+// The value after `return?` must have the type the function returns.
+routine void work() {
+}
+
+int leave() {
+    invoke work();
+    return? "text";
+}
+
+int main() {
+    return leave();
+}

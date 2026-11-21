@@ -1,0 +1,84 @@
+// `return?` leaves a function early: its own tasks are asked to stop before they
+// are waited for. A plain `return` only waits.
+import std::io;
+import std::string;
+import std::sync;
+import std::time;
+
+Atomic stopped = new Atomic(0);
+Atomic finished = new Atomic(0);
+
+routine void! tick(copy int times) {
+    for (int i in 0..times) {
+        pause(10)?;
+    }
+    return;
+}
+
+routine void watch(copy int times) {
+    switch by tick(copy times) {
+        ok => { (ref finished).add(1); }
+        error e => {
+            if e == Error::Cancelled {
+                (ref stopped).add(1);
+            }
+        }
+    }
+}
+
+// Would run for ten seconds: `return?` asks it to stop.
+int leave_early() {
+    invoke watch(1000);
+    return? 1;
+}
+
+// A short task: the plain `return` waits for it to end.
+int leave_plain() {
+    invoke watch(2);
+    return 1;
+}
+
+// `return?;` in a function without a value, from inside a branch.
+void leave_void(copy bool early) {
+    invoke watch(1000);
+    if early {
+        return?;
+    }
+    println("not reached");
+}
+
+// Without tasks of its own, `return?` is a plain `return`.
+int no_tasks(copy int n) {
+    if n > 3 {
+        return? n * 2;
+    }
+    return? n;
+}
+
+// A returned variable moves to the caller as with `return`.
+String named(copy int n) {
+    invoke watch(1000);
+    String text = format "n = {n}";
+    return? text;
+}
+
+int main() {
+    int a = leave_early();
+    println(ref format "early: {a}, stopped {(ref stopped).get()}, finished {(ref finished).get()}");
+    int b = leave_plain();
+    println(ref format "plain: {b}, stopped {(ref stopped).get()}, finished {(ref finished).get()}");
+    leave_void(true);
+    println(ref format "void: stopped {(ref stopped).get()}, finished {(ref finished).get()}");
+    println(ref format "no tasks: {no_tasks(5)} {no_tasks(2)}");
+    String text = named(7);
+    println(ref text);
+    println(ref format "named: stopped {(ref stopped).get()}, finished {(ref finished).get()}");
+    // In a closure `return?` concerns the closure's own tasks.
+    function<int(copy int)> leave = function int(copy int n) with () {
+        invoke watch(1000);
+        return? n + 1;
+    };
+    int c = leave(41);
+    println(ref format "closure: {c}, stopped {(ref stopped).get()}, finished {(ref finished).get()}");
+    return 0;
+}

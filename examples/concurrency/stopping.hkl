@@ -1,4 +1,5 @@
-// Stopping tasks: `cancel`, time limits, and what happens when something fails.
+// Stopping tasks: `cancel`, time limits, `return?`, and what happens when something
+// fails.
 //
 //   hklc run examples/concurrency/stopping.hkl
 
@@ -46,6 +47,13 @@ int! careful(copy int n) {
     return value;
 }
 
+// `return?` leaves early: the function's own tasks are asked to stop and then waited
+// for. A plain `return` only waits for them.
+int hurry() {
+    invoke watch(1000);
+    return? 1;
+}
+
 // A routine as a value. It can be invoked, called, and used as a plain function.
 routine function<void(copy int)> chosen = watch;
 
@@ -84,7 +92,12 @@ int main() {
     int third = (ref stopped).get() - first - second;
     println(ref format "stopped by the failure: {third}");
 
-    // 5. Starting a routine that is kept as a value.
+    // 5. `return?` stops the tasks of its function.
+    int hurried_result = hurry();
+    int fourth = (ref stopped).get() - first - second - third;
+    println(ref format "hurry gave {hurried_result}, stopped by `return?`: {fourth}");
+
+    // 6. Starting a routine that is kept as a value.
     invoke chosen(1) in tasks;
     wait tasks;
     println("done");

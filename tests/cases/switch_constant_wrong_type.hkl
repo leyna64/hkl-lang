@@ -1,0 +1,10 @@
+// A constant in a pattern has the type it was declared with.
+const str name = "ten";
+
+int main() {
+    int n = 3;
+    return switch by n {
+        name => 1,
+        default => 0,
+    };
+}

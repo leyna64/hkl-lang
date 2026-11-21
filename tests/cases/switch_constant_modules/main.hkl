@@ -1,0 +1,36 @@
+// Constants from another file of the package in `switch by` patterns: one this file
+// imports stands for its value; one that is private to its file, or in a module this
+// file does not import, leaves the name free, so it is a new name for the value.
+import std::io;
+import std::string;
+import limits;
+
+str check(copy int n) {
+    return switch by n {
+        top => "top",
+        secret => if secret == 42 { "forty-two, as a new name"; } else { "a new name"; },
+    };
+}
+
+str spoken(ref str text) {
+    return switch by text {
+        word => "the word",
+        default => "another word",
+    };
+}
+
+str near(copy int n) {
+    // `edge` is public, but its module is not imported here.
+    return switch by n {
+        0 => "zero",
+        edge => if edge == 7 { "seven, as a new name"; } else { "a new name"; },
+    };
+}
+
+int main() {
+    println(ref format "{check(100)}, {check(42)}, {check(5)}");
+    println(ref format "{spoken("stop")}, {spoken("go")}");
+    println(ref format "{near(0)}, {near(7)}");
+    println(ref format "{classify(42)}, {classify(100)}, {classify(7)}, {classify(1)}");
+    return 0;
+}

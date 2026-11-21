@@ -637,7 +637,7 @@ void link_expr(borrow Linker l, borrow Expr expr) {
         ExprKind::Heap value => { link_expr(borrow l, borrow value); }
         ExprKind::Unary (op, value) => { link_expr(borrow l, borrow value); }
         ExprKind::Wait value => { link_expr(borrow l, borrow value); }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by borrow value {
                 some found => { link_expr(borrow l, borrow found); }
                 none => {}

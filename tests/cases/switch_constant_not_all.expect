@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/switch_constant_not_all.hkl:7:12: error: a `switch by` over a `int` cannot list every value: add a `default` arm
+   |
+ 7 |     return switch by n {
+   |            ^^^^^^^^^^^^^
+

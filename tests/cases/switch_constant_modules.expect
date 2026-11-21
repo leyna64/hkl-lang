@@ -1,0 +1,9 @@
+check: 0
+tests/cases/switch_constant_modules/main.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+top, forty-two, as a new name, a new name
+the word, another word
+zero, seven, as a new name
+the secret, the top, the edge, neither
+--- messages

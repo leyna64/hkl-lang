@@ -1,0 +1,2 @@
+// Imported by limits.hkl, not by main.hkl.
+public const int edge = 7;

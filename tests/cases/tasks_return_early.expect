@@ -1,0 +1,12 @@
+check: 0
+tests/cases/tasks_return_early.hkl: ok, 10 declarations
+--- messages
+--- run: 0
+early: 1, stopped 1, finished 0
+plain: 1, stopped 1, finished 1
+void: stopped 2, finished 1
+no tasks: 10 2
+n = 7
+named: stopped 3, finished 1
+closure: 42, stopped 4, finished 1
+--- messages

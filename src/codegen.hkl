@@ -398,6 +398,7 @@ Num num(ref Ty ty) {
             if prim == Prim::Uint32 || prim == Prim::Char { return num_int(32, false); }
             if prim == Prim::Uint64 { return num_int(64, false); }
             if prim == Prim::Bool { return num_int(1, false); }
+            if prim == Prim::Float16 { return num_float(16); }
             if prim == Prim::Float32 { return num_float(32); }
             if prim == Prim::Float || prim == Prim::Float64 { return num_float(64); }
         }
@@ -421,10 +422,36 @@ bool is_float_num(ref Ty ty) {
     return n.is_num && n.is_float;
 }
 
+// A `float16`. LLVM keeps it as a `half`, but computing with one, or converting it,
+// would need helpers from a C compiler's library that a program is not linked with.
+// So a `float16` is only stored and moved as a `half`; it is converted by functions of
+// the runtime, and computed with as a `float32`.
+bool is_half(ref Ty ty) {
+    Num n = num(ref ty);
+    return n.is_num && n.is_float && n.bits == 16;
+}
+
+// A `half` as a `float`, which holds it exactly.
+String half_to_float(borrow Gen g, ref str op) {
+    String bits = def(borrow g, ref format "bitcast half {op} to i16");
+    String wide = call(borrow g, "i32", "@hkl_f_hkl_half_to_float", ref one_arg("i16", ref bits));
+    return def(borrow g, ref format "bitcast i32 {wide} to float");
+}
+
+// A `double` rounded to the nearest `half`.
+String double_to_half(borrow Gen g, ref str op) {
+    String bits = def(borrow g, ref format "bitcast double {op} to i64");
+    String narrow = call(borrow g, "i16", "@hkl_f_hkl_double_to_half", ref one_arg("i64", ref bits));
+    return def(borrow g, ref format "bitcast i16 {narrow} to half");
+}
+
 String num_ll(ref Num n) {
     if !n.is_float {
         int bits = copy n.bits;
         return format "i{bits}";
+    }
+    if n.bits == 16 {
+        return new String("half");
     }
     if n.bits == 32 {
         return new String("float");
@@ -911,6 +938,16 @@ String convert(borrow Gen g, ref str op, ref Ty from, ref Ty to) {
     if from_ll == to_ll {
         return new String(ref op);
     }
+    // A `float16` becomes a `float32` first; anything becomes a `float64` before it
+    // is rounded to a `float16`.
+    if a.is_float && a.bits == 16 {
+        String single = half_to_float(borrow g, ref op);
+        return convert(borrow g, ref single, ref prim_ty(Prim::Float32), ref to);
+    }
+    if b.is_float && b.bits == 16 {
+        String wide = convert(borrow g, ref op, ref from, ref prim_ty(Prim::Float64));
+        return double_to_half(borrow g, ref wide);
+    }
     mut str how = "";
     if !b.is_float && b.bits == 1 {
         // Anything but zero is true.
@@ -940,8 +977,17 @@ bool is_literal_ty(ref Ty ty) {
     return is_int_lit(ref ty) || is_float_lit(ref ty);
 }
 
-// The type two numbers are brought to before they are compared.
+// The type two numbers are brought to before they are compared. `float16` values are
+// compared as `float32` ones, which hold them exactly.
 Ty common(ref Ty left, ref Ty right) {
+    Ty found = common_num(ref left, ref right);
+    if is_half(ref found) {
+        return prim_ty(Prim::Float32);
+    }
+    return found;
+}
+
+Ty common_num(ref Ty left, ref Ty right) {
     Num a = num(ref left);
     Num b = num(ref right);
     if !a.is_num || !b.is_num {
@@ -2889,6 +2935,11 @@ String eq_at(borrow Gen g, ref Module module, ref str a, ref str b, ref Ty ty, c
         String num_type = ll(borrow g, ref module, ref ty, copy span);
         String x = load(borrow g, ref num_type, ref a);
         String y = load(borrow g, ref num_type, ref b);
+        if is_half(ref ty) {
+            String wide_x = half_to_float(borrow g, ref x);
+            String wide_y = half_to_float(borrow g, ref y);
+            return def(borrow g, ref format "fcmp oeq float {wide_x}, {wide_y}");
+        }
         str op = if n.is_float { "fcmp oeq"; } else { "icmp eq"; };
         return def(borrow g, ref format "{op} {num_type} {x}, {y}");
     }
@@ -4973,8 +5024,8 @@ Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool w
             }
             return expr1_for_each(borrow g, ref module, ref loop.ty, ref loop.name, ref loop.iter, ref loop.body);
         }
-        ExprKind::Return value => {
-            return_stmt(borrow g, ref module, ref value, copy span);
+        ExprKind::Return (stopping, value) => {
+            return_stmt(borrow g, ref module, copy stopping, ref value, copy span);
             return never();
         }
         ExprKind::Closure closure => { return closure_value(borrow g, ref module, ref closure, ref expr, false, ref expr); }
@@ -5237,6 +5288,11 @@ Val expr1_unary(borrow Gen g, ref Module module, copy UnOp op, ref Expr inner, r
         if (ref checked).len() > 0 {
             List<Arg> pair = two_args(ref ll_type, "0", ref ll_type, ref converted);
             negated = call(borrow g, ref ll_type, ref format "@{checked}", ref pair);
+        } else if is_half(ref ty) {
+            // Only the sign bit changes.
+            String bits = def(borrow g, ref format "bitcast half {converted} to i16");
+            String flipped = def(borrow g, ref format "xor i16 {bits}, -32768");
+            negated = def(borrow g, ref format "bitcast i16 {flipped} to half");
         } else if is_float_num(ref ty) {
             negated = def(borrow g, ref format "fneg {ll_type} {converted}");
         } else {
@@ -5493,6 +5549,15 @@ String checked_op(copy BinOp op, ref Ty ty) {
 
 // `left op right` for two numbers of type `ty`.
 String arithmetic(borrow Gen g, ref Module module, copy BinOp op, ref Ty ty, ref str left, ref str right, copy Span span) {
+    // Computed as `float32` and rounded once more: the same result as computing with
+    // `float16` itself.
+    if is_half(ref ty) {
+        Ty single = prim_ty(Prim::Float32);
+        String wide_left = half_to_float(borrow g, ref left);
+        String wide_right = half_to_float(borrow g, ref right);
+        String done = arithmetic(borrow g, ref module, copy op, ref single, ref wide_left, ref wide_right, copy span);
+        return convert(borrow g, ref done, ref single, ref ty);
+    }
     String ll_type = ll(borrow g, ref module, ref ty, copy span);
     String checked = checked_op(copy op, ref ty);
     if (ref checked).len() > 0 {
@@ -7069,7 +7134,9 @@ void expr2_replace(borrow Gen g, ref Module module, ref Expr target, ref Val tar
     }
 }
 
-void return_stmt(borrow Gen g, ref Module module, ref heap<Expr>? value, copy Span span) {
+// `stopping`: `return?`, which asks the function's own tasks to stop before they are
+// waited for, as a failing `?` does.
+void return_stmt(borrow Gen g, ref Module module, copy bool stopping, ref heap<Expr>? value, copy Span span) {
     Ty ret = deep g.ret;
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     switch by value {
@@ -7093,21 +7160,33 @@ void return_stmt(borrow Gen g, ref Module module, ref heap<Expr>? value, copy Sp
                 }
             }
             if no_value(ref ret) {
+                if stopping {
+                    cancel_own_tasks(borrow g, ref module);
+                }
                 drops_down_to(borrow g, ref module, 0);
                 ret_ins(borrow g, "void");
                 return;
             }
             String op = coerce(borrow g, ref module, move result, ref ret, copy found.span);
+            if stopping {
+                cancel_own_tasks(borrow g, ref module);
+            }
             drops_down_to(borrow g, ref module, 0);
             ret_ins(borrow g, ref format "{ret_ll} {op}");
         }
         none => {
             if no_value(ref ret) {
+                if stopping {
+                    cancel_own_tasks(borrow g, ref module);
+                }
                 drops_down_to(borrow g, ref module, 0);
                 ret_ins(borrow g, "void");
             } else {
                 // `return;` in a function that returns `void!`.
                 String op = coerce(borrow g, ref module, nothing(), ref ret, copy span);
+                if stopping {
+                    cancel_own_tasks(borrow g, ref module);
+                }
                 drops_down_to(borrow g, ref module, 0);
                 ret_ins(borrow g, ref format "{ret_ll} {op}");
             }
@@ -7549,7 +7628,7 @@ bool task_own_task_in(ref Expr expr) {
         ExprKind::Break => { return false; }
         ExprKind::Continue => { return false; }
         ExprKind::Format parts => { return false; }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by value {
                 some inner => { return task_own_task_in(ref inner); }
                 none => {}
@@ -7646,7 +7725,8 @@ void end_own_tasks(borrow Gen g, ref Module module) {
     start(borrow g, ref end);
 }
 
-// Where a function is left because something failed: its own tasks are asked to stop.
+// Where a function is left early, by a failing `?` or by `return?`: its own tasks are
+// asked to stop.
 void cancel_own_tasks(borrow Gen g, ref Module module) {
     if (ref g.fn_group_slot).len() == 0 {
         return;

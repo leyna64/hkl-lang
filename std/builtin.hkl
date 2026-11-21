@@ -116,6 +116,12 @@ extend uint64 with Ordered {
     }
 }
 
+extend float16 with Ordered {
+    bool less(ref self, ref float16 other) {
+        return self < other;
+    }
+}
+
 extend float32 with Ordered {
     bool less(ref self, ref float32 other) {
         return self < other;
@@ -482,6 +488,36 @@ extend uint64 with Rem {
     }
 }
 
+extend float16 with Add {
+    float16 add(ref self, ref float16 other) {
+        return self + other;
+    }
+}
+
+extend float16 with Sub {
+    float16 sub(ref self, ref float16 other) {
+        return self - other;
+    }
+}
+
+extend float16 with Mul {
+    float16 mul(ref self, ref float16 other) {
+        return self * other;
+    }
+}
+
+extend float16 with Div {
+    float16 div(ref self, ref float16 other) {
+        return self / other;
+    }
+}
+
+extend float16 with Neg {
+    float16 negate(ref self) {
+        return -self;
+    }
+}
+
 extend float32 with Add {
     float32 add(ref self, ref float32 other) {
         return self + other;
@@ -631,7 +667,8 @@ public bool on_macos() {
 //
 // What every program needs while it runs. The compiler calls some of these by name:
 // `hkl_alloc`, `hkl_dealloc`, `hkl_index`, `hkl_range`, `hkl_overflow`, `hkl_div_zero`,
-// `hkl_str_eq`, `hkl_set_args`, `hkl_arg_count`, `hkl_arg_list` and `hkl_main_failed`.
+// `hkl_str_eq`, `hkl_set_args`, `hkl_arg_count`, `hkl_arg_list`, `hkl_main_failed`,
+// `hkl_half_to_float` and `hkl_double_to_half`.
 
 // Allocations that have not been freed yet. With the environment variable
 // `HKL_LEAK_CHECK` set, a program that ends with any left over says so and exits with
@@ -793,6 +830,76 @@ void hkl_overflow() {
 
 void hkl_div_zero() {
     hkl_stop("division by zero");
+}
+
+// The bits of the `float32` that a `float16` with these bits stands for. A `float32`
+// holds every `float16` exactly.
+uint32 hkl_half_to_float(copy uint16 half_bits) {
+    uint32 bits = half_bits as uint32;
+    uint32 sign = (bits & 0x8000) << 16;
+    uint32 exponent = (bits >> 10) & 31;
+    uint32 fraction = bits & 1023;
+    if exponent == 31 {
+        // Infinity, or not a number.
+        return sign | 0x7F800000 | (fraction << 13);
+    }
+    if exponent == 0 {
+        if fraction == 0 {
+            return sign;
+        }
+        // Below the smallest normal `float16`: shifted until the leading bit is where
+        // a normal number has it.
+        mut uint32 scale = 113;
+        mut uint32 shifted = copy fraction;
+        while (shifted & 1024) == 0 {
+            shifted = shifted << 1;
+            scale -= 1;
+        }
+        return sign | (scale << 23) | ((shifted & 1023) << 13);
+    }
+    return sign | ((exponent + 112) << 23) | (fraction << 13);
+}
+
+// The bits of the `float16` nearest to the `float64` with these bits; halfway
+// between two, the one whose last bit is zero.
+uint16 hkl_double_to_half(copy uint64 double_bits) {
+    uint64 sign = (double_bits >> 48) & 0x8000;
+    uint64 exponent = (double_bits >> 52) & 2047;
+    uint64 one = 1;
+    uint64 fraction = double_bits & ((one << 52) - 1);
+    if exponent == 2047 {
+        if fraction != 0 {
+            return (sign | 0x7E00) as uint16;
+        }
+        return (sign | 0x7C00) as uint16;
+    }
+    int power = (exponent as int) - 1023;
+    if power > 15 {
+        return (sign | 0x7C00) as uint16;
+    }
+    if power < -25 {
+        return sign as uint16;
+    }
+    // In units of the last bit of the result: a normal `float16` keeps 10 bits of the
+    // fraction, one below the smallest normal one counts in steps of 2^-24.
+    mut uint64 whole = copy fraction;
+    mut uint64 dropped = 42;
+    mut uint64 high = 0;
+    if power >= -14 {
+        high = ((power + 15) as uint64) << 10;
+    } else {
+        whole = fraction | (one << 52);
+        dropped = (28 - power) as uint64;
+    }
+    uint64 kept = whole >> dropped;
+    uint64 rest = whole & ((one << dropped) - 1);
+    uint64 halfway = one << (dropped - 1);
+    // A carry out of the fraction raises the exponent, up to infinity.
+    mut uint64 result = high + kept;
+    if rest > halfway || (rest == halfway && (kept & 1) == 1) {
+        result += 1;
+    }
+    return (sign | result) as uint16;
 }
 
 bool hkl_str_eq(ref str first, ref str second) {

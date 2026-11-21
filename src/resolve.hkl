@@ -1544,7 +1544,7 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
                 (borrow r.scopes).remove((ref r.scopes).len() - 1);
             }
         }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by value {
                 some found => { resolve_expr(borrow r, ref found, false); }
                 none => {}
@@ -1892,7 +1892,14 @@ int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span
 void resolve_pattern(borrow Resolver r, ref Pattern pattern) {
     switch by pattern.kind {
         PatternKind::Default => {}
-        PatternKind::Binding name => { declare_local(borrow r, ref name, copy pattern.span); }
+        PatternKind::Binding name => {
+            // A constant this file can see stands for its value (expand.hkl puts the
+            // value there); it is not a new name.
+            if value_of(ref r, ref name) == is_const && (ref out_of_reach(ref r, ref name)).len() == 0 {
+                return;
+            }
+            declare_local(borrow r, ref name, copy pattern.span);
+        }
         PatternKind::Case (outcome, held) => {
             switch by held {
                 some inner => { resolve_pattern(borrow r, ref inner); }

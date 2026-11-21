@@ -2265,7 +2265,7 @@ Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         }
         ExprKind::For loop => { return for_loop(borrow c, ref module, ref loop); }
         ExprKind::Switch (subject, arms) => { return check_switch(borrow c, ref module, ref subject, ref arms, copy span); }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             mut Ty ty = void_ty();
             mut Span at = copy span;
             switch by value {

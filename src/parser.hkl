@@ -1994,11 +1994,16 @@ Expr!Diag parse_primary(borrow Parser p) {
     }
     if at_kw(ref p, Kw::Return) {
         bump(borrow p);
+        // `return?`: leaves early and asks the function's own tasks to stop first.
+        bool stopping = at(ref p, Punct::Question);
+        if stopping {
+            bump(borrow p);
+        }
         mut heap<Expr>? value = none;
         if !at(ref p, Punct::Semi) && !at(ref p, Punct::RBrace) && !at(ref p, Punct::RParen) && !at(ref p, Punct::Comma) {
             value = heap parse_expr(borrow p)?;
         }
-        return new Expr(ExprKind::Return(move value), since(ref p, copy start));
+        return new Expr(ExprKind::Return(copy stopping, move value), since(ref p, copy start));
     }
     if at_kw(ref p, Kw::Break) {
         bump(borrow p);

@@ -1,0 +1,14 @@
+check: 0
+tests/cases/switch_constant_patterns.hkl: ok, 16 declarations
+--- messages
+--- run: 0
+the limit, twice the limit, nothing, something else
+a greeting, a farewell, a word
+the greeting again
+the marker, another character
+on, off
+a circle at the limit, another circle, a rectangle as wide as the limit, another rectangle
+some limit, some other number, none
+small, not small
+seven
+--- messages

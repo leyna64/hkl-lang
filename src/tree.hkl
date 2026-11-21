@@ -1047,8 +1047,12 @@ void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under
                 dump_expr(borrow out, inner + 1, ref arms[i].body, false);
             }
         }
-        ExprKind::Return value => {
-            head(borrow out, copy depth, "return", copy span);
+        ExprKind::Return (stopping, value) => {
+            if stopping {
+                head(borrow out, copy depth, "return?", copy span);
+            } else {
+                head(borrow out, copy depth, "return", copy span);
+            }
             switch by value {
                 some found => { dump_expr(borrow out, copy inner, ref found, false); }
                 none => {}

@@ -1,0 +1,95 @@
+// `float16`: a float of 16 bits. It is computed with like `float32`, converts to and
+// from the other numbers, and can be printed.
+import std::io;
+import std::string;
+
+type Sample {
+    float16 level;
+    int count;
+}
+
+float16 halve(copy float16 value) {
+    return value / 2.0;
+}
+
+T largest<T: Ordered>(copy T a, copy T b) {
+    if (ref a).less(ref b) {
+        return b;
+    }
+    return a;
+}
+
+T total<T: Add>(copy T a, copy T b) {
+    return (ref a).add(ref b);
+}
+
+const float16 step = 0.25;
+
+int main() {
+    // Arithmetic.
+    float16 a = 1.5;
+    float16 b = 2.25;
+    float16 sum = a + b;
+    float16 product = a * b;
+    float16 difference = a - b;
+    float16 quotient = b / a;
+    float16 negated = -a;
+    println(ref format "{sum} {product} {difference} {quotient} {negated}");
+    mut float16 counted = 0.0;
+    for (int i in 0..10) {
+        counted += step;
+    }
+    println(ref format "counted: {counted}, half of it: {halve(copy counted)}");
+
+    // Comparisons.
+    println(ref format "{a < b} {a > b} {a <= a} {a >= b} {a == 1.5} {a != b}");
+    println(ref format "larger: {largest(copy a, copy b)}, total: {total(copy a, copy b)}");
+
+    // Rounding: a `float16` has 11 significant bits.
+    float16 third = 1.0 / 3.0;
+    float32 third_wide = third as float32;
+    println(ref format "a third: {third_wide}");
+    float16 big = 65504.0;
+    float16 too_big = 70000.0;
+    float16 tiny = 0.00000006;
+    println(ref format "largest: {big}, beyond: {too_big}, smallest: {tiny}");
+    float16 tie = 2049.0;
+    float16 above = 2051.0;
+    println(ref format "2049 -> {tie}, 2051 -> {above}");
+
+    // Conversions to and from the other numbers.
+    float32 single = 3.140625;
+    float64 double = 0.1;
+    float16 from_single = single as float16;
+    float16 from_double = double as float16;
+    float64 back = copy from_double;
+    float32 widened = copy from_single;
+    int whole = (product * 4.0) as int;
+    float16 from_int = 1000 as float16;
+    float16 from_negative = -7 as float16;
+    uint8 small = (from_negative * -10.0) as uint8;
+    println(ref format "{from_single} {back} {widened} {whole} {from_int} {from_negative} {small}");
+
+    // A field, and an array.
+    mut Sample sample = new Sample(0.5, 3);
+    sample.level = sample.level * 3.0;
+    println(ref format "level {sample.level}, count {sample.count}");
+    mut float16[4] levels = [0.5; 4];
+    for (int i in 0..4) {
+        levels[i] = levels[i] + (i as float16);
+    }
+    mut float16 all = 0.0;
+    for (float16 level in ref levels) {
+        all += level;
+    }
+    println(ref format "levels {levels[0]} {levels[3]}, together {all}");
+
+    // Printing.
+    print_float(copy a);
+    println("");
+    switch by a {
+        1.5 => { println("one and a half"); }
+        default => { println("something else"); }
+    }
+    return 0;
+}

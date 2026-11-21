@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_return_early_wrong_type.hkl:7:13: error: expected `int`, found `str`
+   |
+ 7 |     return? "text";
+   |             ^^^^^^
+

@@ -117,8 +117,12 @@ type Pair<T> = (T, T);
   type everywhere: `Grid` is `int[32]`. An alias may have generic parameters, and
   `Alias::Variant` and `new Alias(...)` work where the alias names an enum or a type.
 - Both can be `public`, and are imported like any other name.
-- A constant cannot be used in a `switch by` pattern yet: a lone name there is a new
-  name for the value.
+- In a `switch by` pattern, a lone name that is a constant this file can see stands
+  for the constant's value: the arm matches when the value equals it, as if the value
+  were written there (`limit => ...`, `Shape::Circle limit => ...`, `some limit => ...`).
+  This holds for constants of every kind: numbers, `str`, `char` and `bool`. Any other
+  lone name, also one of a constant that this file cannot see, is a new name for the
+  value.
 
 ## Text with values in it
 
@@ -715,8 +719,8 @@ Status: being implemented, in both compilers. Done: `routine`, `invoke`, `group`
 the stack size, the borrow rules for tasks, handles that cannot leave their
 function, `mut` module-level variables per task with the warning that follows calls,
 the cell type, the checks for what can be sent and shared (`Send`, `Share`),
-`cancel`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`, `Shared`), and live
-values with `update()`, and routines as function values. Not done yet: loops that
+`cancel`, `return?`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`,
+`Shared`), live values with `update()`, and routines as function values. Not done yet: loops that
 run at once, live values through a function value (`routine<float> function<...>`),
 and many tasks that share a few threads. The code for systems other than Windows
 (threads and locks through `pthread`) is written but has not been run yet.
@@ -725,8 +729,6 @@ How the implementation differs from the text below so far:
 
 - An `invoke` gives a handle wherever it is not assigned to a place of the result's
   type, not used as a statement, and not behind `wait`.
-- Where a function is left because a `?` failed, its own tasks are asked to stop and
-  then waited for. A plain `return` only waits.
 - For a generic type, the bounds of `extend ... with Send { }` and
   `extend ... with Share { }` say when it can be sent or shared:
   `extend<T: Send> Lock<T> with Share { }`.
@@ -838,8 +840,11 @@ int now = wait invoke checksum("abc");    // start one task and wait for it righ
   round of a loop cannot be passed by reference.
 - The result of a routine that can fail (`T!`, `T!E`) must be taken. An `invoke` of
   one that drops the result is an error.
-- When a function is left early, by `return` or `?`, while tasks of it are running,
-  they are asked to stop and then waited for.
+- `return? value;` and `return?;` leave a function early: its own tasks are asked to
+  stop and then waited for. A `?` that fails does the same. A plain `return` only
+  waits for them. Otherwise `return?` is the same as `return`; in a closure it
+  concerns the closure's own tasks, and in a function without tasks of its own it is
+  a plain `return`.
 - `panic` stops the whole program, in a task as anywhere else.
 
 ### Stack size
@@ -1060,7 +1065,7 @@ These are in the standard library, written in hkl.
 
 These were not discussed; they are the parser's current behaviour and open to change.
 
-- Literals (`1`, `"x"`, `true`) are patterns in `switch by` too.
+- Literals (`1`, `"x"`, `true`) are patterns in `switch by` too, and so are constants.
 - An arm body is a block, or an expression followed by `,`.
 - `a..b` is a range.
 - Explicit generic arguments on a lowercase function need `::<`: `max::<int>(a, b)`.
@@ -1180,7 +1185,7 @@ The compiler generates LLVM IR and has clang turn it into a program:
   installed on the machine instead: about 10 KB, but the program then needs the
   Visual C++ runtime where it runs. On other systems the C library is always shared.
 
-Supported: all number types except `float16`/`float128`/`float256`, `bool`, `char`, `str`,
+Supported: all number types except `float128`/`float256`, `bool`, `char`, `str`,
 `type`, `enum`, `ptr<T>`, `ref`/`borrow`, `T?`, `T!`, `?`, `none`, `From` (written or `auto`),
 functions, methods, constructors, field initialisers, `switch by` (enums, numbers, strings, `T?`, `T!`),
 `if`, `while`, `for` over a range, `break`, `continue`, blocks as values, mode blocks,
@@ -1198,7 +1203,14 @@ Also supported: tuples (`(int, bool) pair = (5, true);`, `pair.0`), ranges that 
 part of an array, slice or text (`xs[1..4]`, `text[0..5]`), a single byte of a text
 (`text[4]`), `heap<T>` values, and `==` / `!=` on every type.
 
-Not supported yet, and reported as such: `float16`, `float128` and `float256`.
+Not supported yet, and reported as such: `float128` and `float256`, which are reserved
+for later.
+
+A `float16` is a `half` in LLVM, 2 bytes. It is only stored and moved as one: it is
+converted by two functions of the runtime (`hkl_half_to_float`, `hkl_double_to_half`,
+rounding to the nearest, ties to even), and computed with and compared as a `float32`,
+which gives the same results. So a program needs nothing from a C compiler's library
+for it. It is printed and written into a `format` text as a `float32` is.
 
 Rules that came with these:
 

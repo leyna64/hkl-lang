@@ -1,0 +1,10 @@
+// A constant in a pattern is one value, not a name for any value: the switch still
+// needs an arm for the rest.
+const int limit = 10;
+
+int main() {
+    int n = 3;
+    return switch by n {
+        limit => 1,
+    };
+}

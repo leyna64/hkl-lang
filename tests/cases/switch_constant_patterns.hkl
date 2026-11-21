@@ -1,0 +1,108 @@
+// A constant in a `switch by` pattern stands for its value, as if the value were
+// written there. Any other lone name is a new name for the value.
+import std::io;
+import std::string;
+
+const int limit = 10;
+const int8 small = -3;
+const str greeting = "hello";
+const char marker = '#';
+const bool enabled = true;
+const int doubled = limit * 2;
+
+enum Shape {
+    int Circle,
+    (int, int) Rect,
+    Empty,
+}
+
+str size_of(copy int n) {
+    return switch by n {
+        limit => "the limit",
+        doubled => "twice the limit",
+        0 => "nothing",
+        other => "something else",
+    };
+}
+
+str word(ref str text) {
+    return switch by text {
+        greeting => "a greeting",
+        "bye" => "a farewell",
+        default => "a word",
+    };
+}
+
+str sign(copy char c) {
+    return switch by c {
+        marker => "the marker",
+        default => "another character",
+    };
+}
+
+str state(copy bool on) {
+    // `enabled` is `true`, so `false` is still needed for the switch to be complete.
+    return switch by on {
+        enabled => "on",
+        false => "off",
+    };
+}
+
+str shape(ref Shape s) {
+    return switch by s {
+        Shape::Circle limit => "a circle at the limit",
+        Shape::Circle radius => "another circle",
+        Shape::Rect (limit, height) => "a rectangle as wide as the limit",
+        Shape::Rect (width, height) => "another rectangle",
+        Shape::Empty => "nothing",
+    };
+}
+
+str maybe(copy int? n) {
+    return switch by n {
+        some limit => "some limit",
+        some other => "some other number",
+        none => "none",
+    };
+}
+
+str tiny(copy int8 n) {
+    return switch by n {
+        small => "small",
+        default => "not small",
+    };
+}
+
+int main() {
+    println(ref format "{size_of(10)}, {size_of(20)}, {size_of(0)}, {size_of(7)}");
+    println(ref format "{word("hello")}, {word("bye")}, {word("hey")}");
+    String owned = new String("hello");
+    str from_owned = switch by (ref owned).as_str() {
+        greeting => "the greeting again",
+        default => "no",
+    };
+    println(ref from_owned);
+    println(ref format "{sign('#')}, {sign('a')}");
+    println(ref format "{state(true)}, {state(false)}");
+    Shape a = Shape::Circle(10);
+    Shape b = Shape::Circle(4);
+    Shape c = Shape::Rect(10, 2);
+    Shape d = Shape::Rect(3, 2);
+    println(ref format "{shape(ref a)}, {shape(ref b)}, {shape(ref c)}, {shape(ref d)}");
+    println(ref format "{maybe(10)}, {maybe(5)}, {maybe(none)}");
+    println(ref format "{tiny(-3)}, {tiny(3)}");
+    // A name that is not a constant is a new name for the value.
+    int seven = 7;
+    str named = switch by seven {
+        value => format_number(copy value),
+    };
+    println(ref named);
+    return 0;
+}
+
+str format_number(copy int n) {
+    if n == 7 {
+        return "seven";
+    }
+    return "not seven";
+}

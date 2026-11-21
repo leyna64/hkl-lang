@@ -134,7 +134,7 @@ public void walk_expr<V: ExprVisitor>(borrow V visitor, borrow Expr expr) {
                 none => {}
             }
         }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by borrow value {
                 some found => { walk_expr(borrow visitor, borrow found); }
                 none => {}

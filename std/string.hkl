@@ -208,6 +208,12 @@ extend uint64 with Show {
     }
 }
 
+extend float16 with Show {
+    void show(ref self, borrow String out) {
+        (borrow out).push_float(self as float);
+    }
+}
+
 extend float32 with Show {
     void show(ref self, borrow String out) {
         (borrow out).push_float(self as float);

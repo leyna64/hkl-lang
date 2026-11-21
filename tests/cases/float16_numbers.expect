@@ -1,0 +1,17 @@
+check: 0
+tests/cases/float16_numbers.hkl: ok, 6 declarations
+--- messages
+--- run: 0
+3.75 3.375 -0.75 1.5 -1.5
+counted: 2.5, half of it: 1.25
+true false true false true true
+larger: 2.25, total: 3.75
+a third: 0.333252
+largest: 65504, beyond: inf, smallest: 5.96046e-08
+2049 -> 2048, 2051 -> 2052
+3.14062 0.0999756 3.14062 13 1000 -7 70
+level 1.5, count 3
+levels 0.5 3.5, together 8
+1.5
+one and a half
+--- messages

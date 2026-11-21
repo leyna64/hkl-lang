@@ -948,7 +948,7 @@ void mentions(borrow Borrows c, ref Expr expr, copy int loop_end) {
                 mentions(borrow c, ref arms[i].body, copy loop_end);
             }
         }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by value {
                 some found => { mentions(borrow c, ref found, copy loop_end); }
                 none => {}
@@ -1573,7 +1573,7 @@ List<Loan> check_expr(borrow Borrows c, ref Module module, ref TypeInfo info, re
             }
             return new List<Loan>();
         }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by value {
                 some found => { check_return(borrow c, ref module, ref info, ref found); }
                 none => {}

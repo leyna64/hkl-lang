@@ -407,7 +407,9 @@ public enum ExprKind {
     // `for (int index in 0..n) { ... }`.
     ForLoop For,
     (heap<Expr>, List<Arm>) Switch,
-    heap<Expr>? Return,
+    // `return value;`, `return;`. The flag is set for `return? value;` and `return?;`,
+    // which ask the function's own tasks to stop before they are waited for.
+    (bool, heap<Expr>?) Return,
     Break,
     Continue,
     // `function int(copy int x) with (copy n, borrow total) { ... }`

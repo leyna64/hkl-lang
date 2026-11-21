@@ -59,6 +59,16 @@ type Expander {
     // Such a name is the variable, even if a constant in a file that this one
     // cannot see has the same name.
     List<String> locals;
+    // For each constant in `consts`: the file it is declared in, and whether it is
+    // `public`.
+    List<int> const_files;
+    List<bool> const_public;
+    // What tells whether a file can see a constant; see `in_reach`.
+    List<int> file_starts;
+    List<List<FileImport>> imports;
+    int builtin_file;
+    // The file of the item being gone through.
+    int current_file;
 }
 
 // Where a name is in a table, or -1.
@@ -97,7 +107,12 @@ void sort_diags(borrow List<Diag> diags) {
 
 // Puts constants, aliases, `format` and `auto` into a module, and gives what is wrong.
 public List<Diag> expand(borrow Module module) {
-    mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0, new List<String>());
+    mut List<int> file_starts = new List<int>();
+    for (int i in 0..(ref module.file_starts).len()) {
+        (borrow file_starts).push(copy module.file_starts[i]);
+    }
+    mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0, new List<String>(),
+        new List<int>(), new List<bool>(), move file_starts, deep module.file_imports, copy module.builtin_file, 0);
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
             ItemKind::Alias decl => {
@@ -108,6 +123,9 @@ public List<Diag> expand(borrow Module module) {
                 if decl.constant {
                     (borrow x.const_at).insert(new String(ref decl.name), (ref x.consts).len());
                     (borrow x.consts).push(deep decl);
+                    int file = file_of(ref x, copy module.items[i].span);
+                    (borrow x.const_files).push(copy file);
+                    (borrow x.const_public).push(copy module.items[i].is_public);
                 }
             }
             default => {}
@@ -173,6 +191,54 @@ void add_const_order(ref Expander x, borrow List<int> order) {
 }
 
 // ----- constants -----
+
+// The index of the file that a position belongs to.
+int file_of(ref Expander x, copy Span span) {
+    mut int found = 0;
+    for (int i in 0..(ref x.file_starts).len()) {
+        if x.file_starts[i] <= span.start {
+            found = copy i;
+        }
+    }
+    return found;
+}
+
+// Whether the file being gone through can see the constant `name`: it is declared
+// in this file, or it is `public` and this file imports it. The same rule as
+// `out_of_reach` in resolve.hkl.
+bool in_reach(ref Expander x, ref str name) {
+    int at = index_in(ref x.const_at, ref name);
+    if at < 0 {
+        return false;
+    }
+    int file = copy x.const_files[at];
+    if file == x.current_file {
+        return true;
+    }
+    if !x.const_public[at] {
+        return false;
+    }
+    if file == x.builtin_file || x.current_file >= (ref x.imports).len() {
+        return true;
+    }
+    ref List<FileImport> imports = ref x.imports[x.current_file];
+    for (int i in 0..(ref imports).len()) {
+        if imports[i].file != file {
+            continue;
+        }
+        switch by imports[i].names {
+            some names => {
+                for (int k in 0..(ref names).len()) {
+                    if (ref names[k]).equals(ref name) {
+                        return true;
+                    }
+                }
+            }
+            none => { return true; }
+        }
+    }
+    return false;
+}
 
 Value value_of(borrow Expander x, ref str name, copy Span span) {
     int known = index_in(ref x.value_at, ref name);
@@ -244,7 +310,7 @@ bool is_signed(copy Prim prim) {
 }
 
 bool is_float_type(copy Prim prim) {
-    return prim == Prim::Float || prim == Prim::Float32 || prim == Prim::Float64;
+    return prim == Prim::Float || prim == Prim::Float16 || prim == Prim::Float32 || prim == Prim::Float64;
 }
 
 // Checks that a value is one the declared type of a constant can hold.
@@ -894,6 +960,23 @@ void expand_pattern(borrow Expander x, borrow Pattern pattern) {
         PatternKind::Default => {}
         PatternKind::Binding name => {}
     }
+    // A lone name that is a constant this file can see stands for its value, as if
+    // the value were written there. Any other name is a new name for the value.
+    mut String constant = new String("");
+    switch by pattern.kind {
+        PatternKind::Binding name => {
+            if !(ref x.locals).contains(ref name) && in_reach(ref x, ref name) {
+                constant = new String(ref name);
+            }
+        }
+        default => {}
+    }
+    if (ref constant).len() > 0 {
+        mut List<Expr> made = new List<Expr>();
+        if literal(borrow x, ref constant, copy span, borrow made) {
+            pattern.kind = PatternKind::Literal((borrow made).remove(0));
+        }
+    }
 }
 
 void expand_exprs(borrow Expander x, borrow List<Expr> exprs) {
@@ -965,7 +1048,7 @@ void expand_expr(borrow Expander x, borrow Expr expr) {
         ExprKind::Passed (passing, value) => { expand_expr(borrow x, borrow value); }
         ExprKind::Heap value => { expand_expr(borrow x, borrow value); }
         ExprKind::Unary (op, value) => { expand_expr(borrow x, borrow value); }
-        ExprKind::Return value => {
+        ExprKind::Return (stopping, value) => {
             switch by borrow value {
                 some found => { expand_expr(borrow x, borrow found); }
                 none => {}
@@ -1214,6 +1297,7 @@ void expand_functions(borrow Expander x, borrow List<FnDecl> functions) {
 
 // Puts constants and aliases into one declaration.
 void expand_item(borrow Expander x, borrow Item item) {
+    x.current_file = file_of(ref x, copy item.span);
     switch by borrow item.kind {
         ItemKind::Import decl => {}
         ItemKind::Alias decl => { expand_type(borrow x, borrow decl.target); }

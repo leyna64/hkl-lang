@@ -120,11 +120,6 @@ tests/cases/constants/main.hkl:51:25: error: a constant must be known when the p
  51 | const (int, int) pair = (1, 2);
     |                         ^^^^^^
 
-tests/cases/constants/main.hkl:52:7: error: a constant is a number, a `bool`, a `char` or a `str`
-    |
- 52 | const float16 tiny = 1.5;
-    |       ^^^^^^^
-
 tests/cases/constants/main.hkl:53:7: error: a constant is a number, a `bool`, a `char` or a `str`
     |
  53 | const void nothing = 1;
@@ -165,4 +160,4 @@ tests/cases/constants/main.hkl:69:5: error: `a` is a constant: it cannot be give
  69 |     a = 5;
     |     ^
 
-33 errors
+32 errors

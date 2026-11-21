@@ -375,11 +375,6 @@ tests/cases/expressions/main.hkl:31:83: error: a pattern must name an enum varia
  31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
     |                                                                                   ^^
 
-tests/cases/expressions/main.hkl:31:113: error: `limit` is a constant: a variable cannot have its name
-    |
- 31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
-    |                                                                                                                 ^^^^^
-
 tests/cases/expressions/main.hkl:31:157: error: `k` is already declared in this block
     |
  31 |     switch by s { Sh::Circle (x, y) => {} Sh::Rect r => {} Sh::Nope => {} P => {} Sh => {} some v => {} x => {} limit => {} Sh::Circle 1 => {} Sh::Rect (k, k) => {} ok Sh::Empty => {} default => {} }
@@ -470,4 +465,4 @@ tests/cases/expressions/main.hkl:42:67: error: a variable must be passed with a 
  42 |         for f in self { for g in self { } (ref f.value).w(); take(f.value); take(f.name); take(move f.value); f.other; }
     |                                                                   ^^^^^^^
 
-90 errors
+89 errors
