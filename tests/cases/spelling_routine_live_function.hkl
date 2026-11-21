@@ -1,0 +1,8 @@
+// A routine value with live values is shown as `routine<int, bool> function<...>`.
+routine<int step = 0, bool warm = false> void engine(copy int rounds) { }
+
+int main() {
+    routine<int, bool> function<void(copy int)> f = engine;
+    int wrong = copy f;
+    return 0;
+}

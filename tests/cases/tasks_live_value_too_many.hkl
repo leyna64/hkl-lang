@@ -1,0 +1,12 @@
+// An `invoke` through a value names more live values than its type has.
+routine<float progress = 0.0> int work(copy int n) { return n; }
+
+int main() {
+    group tasks;
+    routine<float> function<int(copy int)> tracked = work;
+    live<float> first;
+    live<float> second;
+    int n = invoke<first, second> tracked(1) in tasks;
+    wait tasks;
+    return 0;
+}

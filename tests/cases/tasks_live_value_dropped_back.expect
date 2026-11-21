@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_dropped_back.hkl:6:52: error: expected `routine<float> function<int(int)>`, found `routine function<int(int)>`
+   |
+ 6 |     routine<float> function<int(copy int)> wrong = copy bare;
+   |                                                    ^^^^^^^^^
+

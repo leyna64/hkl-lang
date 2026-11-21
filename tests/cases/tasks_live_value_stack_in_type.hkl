@@ -1,0 +1,7 @@
+// The size of the stack is not part of the type of a routine value.
+routine<none><256> int work(copy int n) { return n; }
+
+int main() {
+    routine<float><256> function<int(copy int)> wrong = work;
+    return 0;
+}

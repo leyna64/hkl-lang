@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_stack_in_type.hkl:5:19: error: the size of the stack is not part of the type of a routine as a value: it travels with the value
+   |
+ 5 |     routine<float><256> function<int(copy int)> wrong = work;
+   |                   ^
+

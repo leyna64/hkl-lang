@@ -1,0 +1,11 @@
+// The `live` named at an `invoke` through a value has the wrong type.
+routine<float progress = 0.0> int work(copy int n) { return n; }
+
+int main() {
+    group tasks;
+    routine<float> function<int(copy int)> tracked = work;
+    live<int> wrong;
+    int n = invoke<wrong> tracked(1) in tasks;
+    wait tasks;
+    return 0;
+}

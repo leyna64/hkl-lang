@@ -1556,17 +1556,27 @@ extend<T> Task<T> with Drop {
 extend<T: Send> Task<T> with Send {
 }
 
-// A routine as a value: `routine function<int(copy char)>`. It is the function and
-// the size of the stack it asks for as a task.
-public type RoutineFunction<F> {
+// A routine as a value: `routine function<int(copy char)>`, and with the types of
+// its live values `routine<float> function<int(copy char)>`. `L` is the tuple of
+// those types, `()` for none; the compiler writes the type the way a program does.
+// The value is the function, which drops what the routine assigns to its live
+// values; the size of the stack it asks for as a task; and for a routine with live
+// values, the code an `invoke` that names them uses. `shown` is called like `code`
+// with one more argument at the end: a pointer to as many pointers as the routine
+// has live values, each to the `live<T>` where one is kept. `starts` gets that same
+// pointer and gives each `live<T>` the starting value. Both are null for a routine
+// without live values.
+public type RoutineFunction<F, L> {
     F code;
     int stack_kb;
+    ptr<uint8> shown;
+    ptr<uint8> starts;
 }
 
-extend<F> RoutineFunction<F> with Send {
+extend<F, L> RoutineFunction<F, L> with Send {
 }
 
-extend<F> RoutineFunction<F> with Share {
+extend<F, L> RoutineFunction<F, L> with Share {
 }
 
 // ----- live values -----

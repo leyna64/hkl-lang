@@ -720,8 +720,8 @@ the stack size, the borrow rules for tasks, handles that cannot leave their
 function, `mut` module-level variables per task with the warning that follows calls,
 the cell type, the checks for what can be sent and shared (`Send`, `Share`),
 `cancel`, `return?`, time limits, `std::sync` (`Atomic`, `Lock`, `Channel`,
-`Shared`), live values with `update()`, and routines as function values. Not done yet: loops that
-run at once, live values through a function value (`routine<float> function<...>`),
+`Shared`), live values with `update()`, and routines as function values, also with
+live values (`routine<float> function<...>`). Not done yet: loops that run at once,
 and many tasks that share a few threads. The code for systems other than Windows
 (threads and locks through `pthread`) is written but has not been run yet.
 
@@ -766,6 +766,13 @@ How the implementation differs from the text below so far:
 - `(ref place) as ptr<T>` is the address of a place. `Cell<T>` and the `atomic_...`
   functions are in the built-in file. An `if` whose condition is `on_windows()` or
   `on_macos()` generates only the side that holds.
+- A routine as a value fits the type without its live values, or none of them: a
+  `routine<float, int> function<...>` does not fit a `routine<float> function<...>`.
+  Through a value, the starting values are worked out where the `invoke` is written
+  by code that the value brings along.
+- `routine<none> function<...>` is not a type: without live values it is
+  `routine function<...>`. At the top level, `routine<none>` and a `<` `>` with a
+  starting value in it begin a routine that is declared.
 
 A program does several things at once by starting routines as tasks. There is no
 `async` and no `await`: a task has a stack of its own, so a function is the same
@@ -775,9 +782,10 @@ the first version every task is a thread of the operating system.
 The words `routine`, `invoke`, `group`, `live`, `wait` and `cancel` become keywords.
 
 `group`, `live<T>` and `routine function<...>` are types of the built-in file
-underneath (`Group`, `Live<T>` and `RoutineFunction<F>`), but the compiler writes
-them in its messages the way a program does: `group`, `live<float>`,
-`live<float, int>`, `routine function<int(char)>`.
+underneath (`Group`, `Live<T>` and `RoutineFunction<F, L>`, where `L` is the tuple of
+the types of the live values), but the compiler writes them in its messages the way a
+program does: `group`, `live<float>`, `live<float, int>`, `routine function<int(char)>`,
+`routine<float, int> function<int(char)>`.
 
 ### Routines
 
@@ -944,7 +952,9 @@ function<int(copy char)> plain = worker;
 
 - `routine function<...>` is the type of a routine as a value. Only such a value, or a
   routine named right there, can follow `invoke`.
-- The types of the live values are part of the type: `routine<float> function<...>`.
+- The types of the live values are part of the type: `routine<float> function<...>`,
+  and for several in the routine's order `routine<float, int> function<...>`. An
+  `invoke` through the value names them as for the routine itself.
   A routine that has live values also fits the type without them; what it assigns is
   then dropped.
 - A routine fits a plain `function<...>` of the same parameters and result. A function

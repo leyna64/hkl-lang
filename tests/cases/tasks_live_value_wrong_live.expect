@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_wrong_live.hkl:8:20: error: this live value is a `float`, so it is kept in a `live<float>`, not in a `live<int>`
+   |
+ 8 |     int n = invoke<wrong> tracked(1) in tasks;
+   |                    ^^^^^
+

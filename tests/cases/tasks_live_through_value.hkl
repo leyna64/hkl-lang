@@ -1,0 +1,72 @@
+// Live values through a routine that is kept as a value: `routine<float> function<...>`.
+import std::io;
+import std::string;
+
+routine<float progress = 0.25> int sum_to(copy int n) {
+    mut int sum = 0;
+    for (int i in 0..n) {
+        sum += i + 1;
+        progress = ((i + 1) as float) / (n as float);
+    }
+    return sum;
+}
+
+routine<int step = 7, bool warm = false> void engine(copy int rounds) {
+    for (int i in 0..rounds) {
+        step = i + 1;
+    }
+    warm = true;
+}
+
+// A routine that only shows its starting value.
+routine<int start = 42> int idle() {
+    return 1;
+}
+
+int main() {
+    group tasks;
+
+    // The `live` has the starting value from the `invoke` on, and the last value
+    // once the task is done.
+    routine<float> function<int(copy int)> tracked = sum_to;
+    live<float> progress;
+    int sum = invoke<progress> tracked(100) in tasks;
+    wait tasks;
+    float last = copy progress;
+    println(ref format "sum {sum}, progress {last}");
+
+    // Through `update()`: the loop ends when the task is done.
+    live<float> again;
+    int other = invoke<again> tracked(50) in tasks;
+    mut float seen = 0.0;
+    for (float value in (ref again).update()) {
+        seen = copy value;
+    }
+    wait tasks;
+    println(ref format "seen {seen}, other {other}");
+
+    // The starting value comes with the value.
+    routine<int> function<int()> waiting = idle;
+    live<int> start;
+    int one = invoke<start> waiting() in tasks;
+    int at_start = copy start;
+    wait tasks;
+    println(ref format "start {at_start}, result {one}");
+
+    // Two live values, in the routine's order.
+    routine<int, bool> function<void(copy int)> engine_value = engine;
+    live<int> step;
+    live<bool> warm;
+    invoke<step, warm> engine_value(3) in tasks;
+    wait tasks;
+    int steps = copy step;
+    println(ref format "steps {steps}");
+    println(if warm { "warm"; } else { "cold"; });
+
+    // Without names, and in an ordinary call, what the routine assigns is dropped.
+    int plain_sum = tracked(10);
+    int started = invoke tracked(4) in tasks;
+    wait tasks;
+    println(ref format "plain {plain_sum}, started {started}");
+    return 0;
+}

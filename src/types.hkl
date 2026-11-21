@@ -107,6 +107,51 @@ void show_list(ref List<Ty> items, borrow String out) {
     }
 }
 
+// A routine as a value: `routine<float> function<int(copy char)>` is the built-in
+// `RoutineFunction` of the function type and the tuple of the types of the live
+// values, `()` for none.
+public bool is_routine_function(ref Ty ty) {
+    return switch by ty {
+        Ty::Named (name, args) => (ref name).equals("RoutineFunction") && (ref args).len() == 2,
+        default => false,
+    };
+}
+
+// `routine<lives> fn_ty`.
+public Ty routine_function_ty(move Ty fn_ty, move List<Ty> lives) {
+    mut List<Ty> args = new List<Ty>();
+    (borrow args).push(move fn_ty);
+    (borrow args).push(Ty::Tuple(move lives));
+    return Ty::Named(new String("RoutineFunction"), move args);
+}
+
+// The types of the live values of a routine as a value; none for any other type.
+public List<Ty> routine_lives(ref Ty ty) {
+    if is_routine_function(ref ty) {
+        switch by ty {
+            Ty::Named (name, args) => {
+                switch by args[1] {
+                    Ty::Tuple lives => { return deep lives; }
+                    default => {}
+                }
+            }
+            default => {}
+        }
+    }
+    return new List<Ty>();
+}
+
+// The function type of a routine as a value.
+public Ty routine_code_ty(ref Ty ty) {
+    if is_routine_function(ref ty) {
+        switch by ty {
+            Ty::Named (name, args) => { return deep args[0]; }
+            default => {}
+        }
+    }
+    return Ty::Unknown;
+}
+
 // What a `live<...>` holds: `live<float, int>` keeps a pair.
 void show_live(ref Ty shown, borrow String out) {
     switch by shown {
@@ -138,8 +183,19 @@ public void show_type(ref Ty ty, borrow String out) {
                 (borrow out).push_str("group");
                 return;
             }
-            if (ref name).equals("RoutineFunction") && (ref args).len() == 1 {
-                (borrow out).push_str("routine ");
+            if is_routine_function(ref ty) {
+                (borrow out).push_str("routine");
+                switch by args[1] {
+                    Ty::Tuple lives => {
+                        if (ref lives).len() > 0 {
+                            (borrow out).push_str("<");
+                            show_list(ref lives, borrow out);
+                            (borrow out).push_str(">");
+                        }
+                    }
+                    default => {}
+                }
+                (borrow out).push_str(" ");
                 show_type(ref args[0], borrow out);
                 return;
             }

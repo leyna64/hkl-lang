@@ -1,0 +1,11 @@
+check: 0
+tests/cases/tasks_live_through_value.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+sum 5050, progress 1
+seen 1, other 1275
+start 42, result 1
+steps 3
+warm
+plain 55, started 10
+--- messages

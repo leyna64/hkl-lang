@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_none_written.hkl:5:13: error: a routine as a value without live values is written `routine function<...>`
+   |
+ 5 |     routine<none> function<int(copy int)> wrong = work;
+   |             ^^^^
+

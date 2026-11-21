@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/spelling_routine_live_function.hkl:6:17: error: expected `int`, found `routine<int, bool> function<void(int)>`
+   |
+ 6 |     int wrong = copy f;
+   |                 ^^^^^^
+

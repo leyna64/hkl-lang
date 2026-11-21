@@ -81,5 +81,23 @@ int main() {
     //    without names, what the routine assigns is dropped.
     int plain = sum_to(10);
     println(ref format "plain: {plain}");
+
+    // 5. A routine kept as a value. The types of its live values are part of the
+    //    type, so an `invoke` through it can name them. Kept as a value without
+    //    them, or as a plain function, what it assigns is dropped.
+    routine<Status> function<void()> fetch = download;
+    live<Status> fetched;
+    invoke<fetched> fetch() in tasks;
+    mut int got = 0;
+    for (Status s in (ref fetched).update()) {
+        got = copy s.done;
+    }
+    wait tasks;
+    println(ref format "fetched {got} of 5");
+    routine function<int(copy int)> quiet = sum_to;
+    function<int(copy int)> direct = sum_to;
+    int quietly = wait invoke quiet(10);
+    int directly = direct(10);
+    println(ref format "quiet: {quietly}, direct: {directly}");
     return 0;
 }

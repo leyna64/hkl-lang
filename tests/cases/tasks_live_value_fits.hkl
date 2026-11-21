@@ -1,0 +1,49 @@
+// A routine with live values fits `routine function<...>` without them and a plain
+// `function<...>`: what it assigns is dropped. A module-level value works too.
+import std::io;
+import std::string;
+
+routine<float progress = 0.0><256> int sum_to(copy int n) {
+    mut int sum = 0;
+    for (int i in 0..n) {
+        sum += i + 1;
+        progress = ((i + 1) as float) / (n as float);
+    }
+    return sum;
+}
+
+routine<float> function<int(copy int)> kept = sum_to;
+
+int apply(copy function<int(copy int)> f, copy int n) { return f(copy n); }
+
+int start_one(ref routine function<int(copy int)> f, copy int n) {
+    return wait invoke f(copy n);
+}
+
+int main() {
+    group tasks;
+    routine<float> function<int(copy int)> tracked = sum_to;
+
+    // Without the live values.
+    routine function<int(copy int)> bare = copy tracked;
+    int a = bare(3);
+    int b = invoke bare(4) in tasks;
+
+    // As a plain function.
+    function<int(copy int)> plain = copy tracked;
+    int c = plain(5);
+    int d = apply(copy tracked, 6);
+
+    // By reference, as one without live values.
+    int e = start_one(ref tracked, 7);
+
+    // The module-level value.
+    live<float> progress;
+    int f = invoke<progress> kept(8) in tasks;
+    int g = kept(9);
+    wait tasks;
+    float shown = copy progress;
+    println(ref format "{a} {b} {c} {d} {e} {f} {g}");
+    println(ref format "progress {shown}");
+    return 0;
+}

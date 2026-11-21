@@ -1,0 +1,7 @@
+// A routine value without live values is written `routine function<...>`.
+routine int work(copy int n) { return n; }
+
+int main() {
+    routine<none> function<int(copy int)> wrong = work;
+    return 0;
+}

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_bare_named.hkl:8:27: error: this routine has 0 live values, but 1 were named
+   |
+ 8 |     int n = invoke<first> bare(1) in tasks;
+   |                           ^^^^^^^
+

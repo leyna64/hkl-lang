@@ -131,6 +131,55 @@ bool at_kw(ref Parser p, copy Kw kw) {
     return kw_ahead(ref p, 0, copy kw);
 }
 
+// Whether `routine` here starts the type of a routine as a value:
+// `routine function<...>`, `routine<float> function<...>`. A routine that is declared
+// has a name and a starting value for each live value, or `none`, between `<` and `>`.
+bool routine_type_ahead(ref Parser p) {
+    if !at_kw(ref p, Kw::Routine) {
+        return false;
+    }
+    if kw_ahead(ref p, 1, Kw::Function) {
+        return at_ahead(ref p, 2, Punct::Lt);
+    }
+    if !at_ahead(ref p, 1, Punct::Lt) {
+        return false;
+    }
+    mut int ahead = 2;
+    mut int depth = 1;
+    mut int parens = 0;
+    while p.pos + ahead < (ref p.toks).len() {
+        ref Tok tok = ref p.toks[p.pos + ahead].tok;
+        bool is_end = switch by tok {
+            Tok::Eof => true,
+            default => false,
+        };
+        if is_end || tok_is_kw(ref tok, Kw::NoneValue) {
+            return false;
+        }
+        if tok_is_sign(ref tok, Punct::LParen) {
+            parens += 1;
+        } else if tok_is_sign(ref tok, Punct::RParen) {
+            parens -= 1;
+        } else if parens == 0 {
+            if tok_is_sign(ref tok, Punct::Eq) {
+                return false;
+            }
+            if tok_is_sign(ref tok, Punct::Lt) {
+                depth += 1;
+            } else if tok_is_sign(ref tok, Punct::Gt) {
+                depth -= 1;
+                // A second `<` would be the size of the stack, which a type does
+                // not have: the type says so.
+                if depth == 0 {
+                    return (kw_ahead(ref p, ahead + 1, Kw::Function) && at_ahead(ref p, ahead + 2, Punct::Lt)) || at_ahead(ref p, ahead + 1, Punct::Lt);
+                }
+            }
+        }
+        ahead += 1;
+    }
+    return false;
+}
+
 bool at_eof(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::Eof => true,
@@ -455,7 +504,7 @@ ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_pub
         return ItemKind::Global(parse_var_decl(borrow p)?);
     }
     // `routine function<...> worker = work;` is a variable, not a function.
-    if at_kw(ref p, Kw::Routine) && !(kw_ahead(ref p, 1, Kw::Function) && at_ahead(ref p, 2, Punct::Lt)) {
+    if at_kw(ref p, Kw::Routine) && !routine_type_ahead(ref p) {
         Routine spec = parse_routine_spec(borrow p)?;
         RetSpec ret = parse_ret_spec(borrow p)?;
         String name = ident(borrow p, "a name")?;
@@ -947,9 +996,10 @@ bool can_start_type(ref Parser p) {
     if at_kw(ref p, Kw::Function) {
         return at_ahead(ref p, 1, Punct::Lt);
     }
-    // `routine function<...>` is the type of a routine as a value.
+    // `routine function<...>` is the type of a routine as a value. A routine that is
+    // declared does not come here: at the top level it is told apart before.
     if at_kw(ref p, Kw::Routine) {
-        return kw_ahead(ref p, 1, Kw::Function) && at_ahead(ref p, 2, Punct::Lt);
+        return (kw_ahead(ref p, 1, Kw::Function) && at_ahead(ref p, 2, Punct::Lt)) || at_ahead(ref p, 1, Punct::Lt);
     }
     if is_ident(ref p, 0) {
         return at_ahead(ref p, 1, Punct::ColonColon);
@@ -1043,12 +1093,22 @@ Type!Diag parse_base_type(borrow Parser p) {
         (borrow segments).push(new String("Group"));
         return new Type(TypeKind::Path(new TypePath(move segments, new List<Type>())), since(ref p, copy start));
     }
-    // `routine function<int(copy char)>`: a routine as a value.
+    // `routine function<int(copy char)>`: a routine as a value. With the types of its
+    // live values: `routine<float, int> function<int(copy char)>`.
     if at_kw(ref p, Kw::Routine) {
         bump(borrow p);
-        if at(ref p, Punct::Lt) {
-            return fail(ref p, "a routine as a value has no live values: write `routine function<...>`");
+        Span lives_start = span(ref p);
+        mut List<Type> lives = new List<Type>();
+        if eat(borrow p, Punct::Lt) {
+            if at(ref p, Punct::Gt) || at_kw(ref p, Kw::NoneValue) {
+                return fail(ref p, "a routine as a value without live values is written `routine function<...>`");
+            }
+            lives = parse_type_list(borrow p, Punct::Gt)?;
+            if at(ref p, Punct::Lt) {
+                return fail(ref p, "the size of the stack is not part of the type of a routine as a value: it travels with the value");
+            }
         }
+        Type lives_type = new Type(TypeKind::Tuple(move lives), since(ref p, copy lives_start));
         Type fn_type = parse_base_type(borrow p)?;
         bool is_function_type = switch by fn_type.kind {
             TypeKind::Function function_type => true,
@@ -1061,6 +1121,7 @@ Type!Diag parse_base_type(borrow Parser p) {
         (borrow segments).push(new String("RoutineFunction"));
         mut List<Type> generics = new List<Type>();
         (borrow generics).push(move fn_type);
+        (borrow generics).push(move lives_type);
         return new Type(TypeKind::Path(new TypePath(move segments, move generics)), since(ref p, copy start));
     }
     // `live<float>` keeps a live value of a task; `live<float, int>` keeps a pair.
@@ -1243,7 +1304,7 @@ bool only_starts_type(ref Parser p, copy int index) {
         Tok::Primitive => true,
         default => false,
     };
-    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function) || tok_is_kw(ref tok, Kw::Group) || tok_is_kw(ref tok, Kw::Live);
+    return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function) || tok_is_kw(ref tok, Kw::Group) || tok_is_kw(ref tok, Kw::Live) || tok_is_kw(ref tok, Kw::Routine);
 }
 
 Stmt!Diag parse_stmt(borrow Parser p) {

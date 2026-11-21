@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_wrong_type.hkl:5:50: error: expected `routine<int> function<int(int)>`, found `routine<float> function<int(int)>`
+   |
+ 5 |     routine<int> function<int(copy int)> wrong = work;
+   |                                                  ^^^^
+

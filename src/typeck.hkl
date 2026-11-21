@@ -1738,22 +1738,36 @@ Ty behind(ref Ty held) {
     return stripped(ref held);
 }
 
+// A routine as a value, or a reference to one, with the type that has no live values.
+Ty without_lives(ref Ty ty) {
+    switch by ty {
+        Ty::Ref inner => { return Ty::Ref(heap without_lives(ref inner)); }
+        Ty::Borrow inner => { return Ty::Borrow(heap without_lives(ref inner)); }
+        default => {}
+    }
+    return routine_function_ty(routine_code_ty(ref ty), new List<Ty>());
+}
+
 void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty actual, copy Span span) {
     // A routine fits a plain function of the same parameters and result.
     bool wants_function = switch by strip(ref expected) {
         Ty::Function (params, ret) => true,
         default => false,
     };
-    if wants_function {
-        switch by strip(ref actual) {
-            Ty::Named (name, inside) => {
-                if (ref name).equals("RoutineFunction") && (ref inside).len() == 1 {
-                    Ty inner_fn = deep inside[0];
-                    coerce(borrow c, ref module, ref expected, ref inner_fn, copy span);
-                    return;
-                }
+    if wants_function && is_routine_function(strip(ref actual)) {
+        Ty inner_fn = routine_code_ty(strip(ref actual));
+        coerce(borrow c, ref module, ref expected, ref inner_fn, copy span);
+        return;
+    }
+    // A routine with live values fits the type without them: what it assigns is
+    // then dropped.
+    if is_routine_function(strip(ref expected)) && is_routine_function(strip(ref actual)) {
+        if (ref routine_lives(strip(ref expected))).len() == 0 && (ref routine_lives(strip(ref actual))).len() > 0 {
+            Ty without = without_lives(ref actual);
+            if assignable(ref expected, ref without) {
+                coerce(borrow c, ref module, ref expected, ref without, copy span);
+                return;
             }
-            default => {}
         }
     }
     if is_prim(ref actual, Prim::Char) && char_as(borrow c, copy span, ref expected) {
@@ -2510,11 +2524,10 @@ Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment> segment
         List<Ty> params = replace(borrow sig.params, new List<Ty>());
         Ty ret = replace(borrow sig.ret, Ty::Unknown);
         Ty fn_ty = Ty::Function(move params, heap move ret);
-        // A routine as a value keeps that it is one.
+        // A routine as a value keeps that it is one, and the types of its live values.
         if sig.is_routine {
-            mut List<Ty> inside = new List<Ty>();
-            (borrow inside).push(move fn_ty);
-            return Ty::Named(new String("RoutineFunction"), move inside);
+            List<Ty> lives = replace(borrow sig.lives, new List<Ty>());
+            return routine_function_ty(move fn_ty, move lives);
         }
         return fn_ty;
     }
@@ -2571,16 +2584,13 @@ List<Ty> explicit_args(ref Checker c, ref PathSegment segment, ref List<GenericP
 // Calls a function value: checks the arguments against its type.
 Ty call_value(borrow Checker c, ref Module module, ref Ty callee, ref List<Expr> args, copy Span span) {
     // A routine that is kept as a value is called like the function it is.
-    switch by strip(ref callee) {
-        Ty::Named (name, inside) => {
-            if (ref name).equals("RoutineFunction") && (ref inside).len() == 1 {
-                Ty inner_fn = deep inside[0];
-                Ty ret = call_value(borrow c, ref module, ref inner_fn, ref args, copy span);
-                c.called_routine = 1;
-                return ret;
-            }
-        }
-        default => {}
+    // An `invoke` of it can name as many live values as its type has.
+    if is_routine_function(strip(ref callee)) {
+        Ty inner_fn = routine_code_ty(strip(ref callee));
+        Ty ret = call_value(borrow c, ref module, ref inner_fn, ref args, copy span);
+        c.called_routine = 1;
+        c.called_lives = routine_lives(strip(ref callee));
+        return ret;
     }
     // A closure made with `heap` is called like any other function.
     mut Ty called = stripped(ref callee);

@@ -1,0 +1,7 @@
+check: 0
+tests/cases/tasks_live_value_fits.hkl: ok, 5 declarations
+--- messages
+--- run: 0
+6 10 15 21 28 36 45
+progress 1
+--- messages

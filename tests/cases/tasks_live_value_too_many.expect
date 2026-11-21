@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/tasks_live_value_too_many.hkl:9:35: error: this routine has 1 live value, but 2 were named
+   |
+ 9 |     int n = invoke<first, second> tracked(1) in tasks;
+   |                                   ^^^^^^^^^^
+

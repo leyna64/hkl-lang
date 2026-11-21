@@ -1,0 +1,8 @@
+// A value without live values does not fit a type with them.
+routine<float progress = 0.0> int work(copy int n) { return n; }
+
+int main() {
+    routine function<int(copy int)> bare = work;
+    routine<float> function<int(copy int)> wrong = copy bare;
+    return 0;
+}

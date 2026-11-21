@@ -1,0 +1,7 @@
+// A plain function does not fit a routine value with live values.
+int work(copy int n) { return n; }
+
+int main() {
+    routine<float> function<int(copy int)> wrong = work;
+    return 0;
+}

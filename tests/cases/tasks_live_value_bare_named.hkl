@@ -1,0 +1,11 @@
+// A value whose type has no live values cannot name one at the `invoke`.
+routine<float progress = 0.0> int work(copy int n) { return n; }
+
+int main() {
+    group tasks;
+    routine function<int(copy int)> bare = work;
+    live<float> first;
+    int n = invoke<first> bare(1) in tasks;
+    wait tasks;
+    return 0;
+}

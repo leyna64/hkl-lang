@@ -353,6 +353,10 @@ type Gen {
     Map<String, LivePublisher> publishers;
     // The size of the stack that the routine value called last asks for (empty = none).
     String value_stack;
+    // Of the routine value called last: the code that takes where its live values
+    // are kept, and the code that gives them their starting values.
+    String value_shown;
+    String value_starts;
 
     // For a debugger.
     // The metadata nodes, in order: node `i` is `!i`.
@@ -520,25 +524,9 @@ bool is_named_ty(ref Ty ty) {
     };
 }
 
-// The function type inside `routine function<...>`.
-Ty routine_inner(ref Ty ty) {
-    switch by ty {
-        Ty::Named (name, inside) => {
-            if (ref inside).len() > 0 {
-                return deep inside[0];
-            }
-        }
-        default => {}
-    }
-    return Ty::Unknown;
-}
-
 // Whether a type is a routine as a value: `routine function<...>`.
 bool is_routine_value(ref Ty ty) {
-    return switch by ty {
-        Ty::Named (name, inside) => (ref name).equals("RoutineFunction") && (ref inside).len() == 1,
-        default => false,
-    };
+    return is_routine_function(ref ty);
 }
 
 // Where a name is in a table, or -1.
@@ -4507,6 +4495,31 @@ Val value_of(borrow Gen g, ref Module module, ref Expr expr) {
     return deref(borrow g, ref module, move value);
 }
 
+// A routine as a value, or a reference to one, as a value of the routine type `to`,
+// which has other live values. Every routine value has the same parts, so only
+// the type changes.
+Val routine_retyped(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
+    mut Val changed = move value;
+    bool is_ref_ty = is_ref(ref changed.ty);
+    bool is_borrow_ty = is_borrow(ref changed.ty);
+    if is_ref_ty {
+        changed.ty = ty_ref(ref to);
+        return changed;
+    }
+    if is_borrow_ty {
+        changed.ty = Ty::Borrow(heap deep to);
+        return changed;
+    }
+    if !changed.mem {
+        String from_ll = ll(borrow g, ref module, ref changed.ty, copy span);
+        String slot = alloca(borrow g, ref from_ll);
+        store(borrow g, ref from_ll, ref changed.op, ref slot);
+        return place(ref slot, deep to);
+    }
+    changed.ty = deep to;
+    return changed;
+}
+
 // Turns `value` into a value of type `to` and returns it: follows or takes
 // references, wraps plain values into `T?` and `T!`, and widens numbers.
 String coerce(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
@@ -4515,6 +4528,13 @@ String coerce(borrow Gen g, ref Module module, move Val value, ref Ty to, copy S
         Val held = deref(borrow g, ref module, move value);
         Val inner_fn = part(borrow g, ref module, ref held, 0, copy span);
         return coerce(borrow g, ref module, move inner_fn, ref to, copy span);
+    }
+    // A routine with live values used as one without them: the same value.
+    if is_routine_value(strip(ref to)) && is_routine_value(strip(ref value.ty)) {
+        if (ref routine_lives(strip(ref to))).len() != (ref routine_lives(strip(ref value.ty))).len() {
+            Val same_value = routine_retyped(borrow g, ref module, move value, strip(ref to), copy span);
+            return coerce(borrow g, ref module, move same_value, ref to, copy span);
+        }
     }
     // Used by value, a temporary is taken over: it is not released at the end of
     // the statement.
@@ -6084,7 +6104,7 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                     Ty whole = ty_of(ref g, ref expr);
                     // A routine as a value is the function and the stack it asks for.
                     bool is_routine = is_routine_value(ref whole);
-                    Ty ty = if is_routine { routine_inner(ref whole); } else { deep whole; };
+                    Ty ty = if is_routine { routine_code_ty(ref whole); } else { deep whole; };
                     if !is_function(ref ty) {
                         unsupported(borrow g, "this function used as a value", copy span);
                         return nothing();
@@ -6101,6 +6121,10 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                     for (int i in 0..(ref params).len()) {
                         (borrow types).push(ll(borrow g, ref module, ref params[i], copy span));
                     }
+                    int live_values = switch by decl.as_routine {
+                        some spec => (ref spec.lives).len(),
+                        none => 0,
+                    };
                     if mark_emitted(borrow g, ref thunk) {
                         mut List<String> list = new List<String>();
                         (borrow list).push(format "{pointer} %env");
@@ -6111,10 +6135,6 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                             (borrow passed).push(format "{one} %a{i}");
                         }
                         // Called through a function value, nobody looks at its live values.
-                        int live_values = switch by decl.as_routine {
-                            some spec => (ref spec.lives).len(),
-                            none => 0,
-                        };
                         for (int i in 0..live_values) {
                             (borrow passed).push(format "{pointer} null");
                         }
@@ -6135,7 +6155,14 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
                         String whole_ll = ll(borrow g, ref module, ref whole, copy span);
                         String pair = ll(borrow g, ref module, ref ty, copy span);
                         String with_code = def(borrow g, ref format "insertvalue {whole_ll} zeroinitializer, {pair} {fn_value}, 0");
-                        String made = def(borrow g, ref format "insertvalue {whole_ll} {with_code}, i64 {stack_kb}, 1");
+                        mut String made = def(borrow g, ref format "insertvalue {whole_ll} {with_code}, i64 {stack_kb}, 1");
+                        // With live values: the code an `invoke` that names them uses.
+                        if live_values > 0 {
+                            String shown = routine_shown_code(borrow g, ref first, ref c, ref types, ref ret_ll, copy live_values);
+                            String starts = routine_starts_code(borrow g, ref module, ref decl, ref first, copy span);
+                            String with_shown = def(borrow g, ref format "insertvalue {whole_ll} {made}, {pointer} {shown}, 2");
+                            made = def(borrow g, ref format "insertvalue {whole_ll} {with_shown}, {pointer} {starts}, 3");
+                        }
                         return immediate(ref made, move whole);
                     }
                     return immediate(ref fn_value, move ty);
@@ -6194,9 +6221,19 @@ List<String> gen_args(borrow Gen g, ref Module module, ref List<Expr> args, ref 
 Val call_value(borrow Gen g, ref Module module, move Val callee, ref List<Expr> args, copy bool want, copy Span span) {
     mut Val target = deref(borrow g, ref module, move callee);
     // A routine as a value: the function, and the size of the stack it asks for.
+    // An `invoke` that names live values uses the code that takes them.
     if is_routine_value(ref target.ty) {
         Val stack_part = part(borrow g, ref module, ref target, 1, copy span);
         g.value_stack = operand(borrow g, ref module, ref stack_part, copy span);
+        if (ref routine_lives(ref target.ty)).len() > 0 {
+            Val shown_part = part(borrow g, ref module, ref target, 2, copy span);
+            g.value_shown = operand(borrow g, ref module, ref shown_part, copy span);
+            Val starts_part = part(borrow g, ref module, ref target, 3, copy span);
+            g.value_starts = operand(borrow g, ref module, ref starts_part, copy span);
+        } else {
+            g.value_shown = new String("");
+            g.value_starts = new String("");
+        }
         target = part(borrow g, ref module, ref target, 0, copy span);
     }
     // A closure made with `heap`: the function value is at the start of its allocation.
@@ -7483,7 +7520,7 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
         new String(""), new String(""), false, 0, 0,
         new List<List<GenLocal>>(), new List<GenLoop>(), void_ty(), Ty::Unknown, no_types(),
         new Map<String, String>(), false, new List<String>(), new List<String>(),
-        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0, new Map<String, LivePublisher>(), new String(""),
+        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0, new Map<String, LivePublisher>(), new String(""), new String(""), new String(""),
         new List<String>(), new Map<int, String>(), new Map<String, String>(), new String(""), new String(""), 0);
     collect(borrow g, ref module);
     gen_module(borrow g, ref module);
@@ -7922,6 +7959,10 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     // A routine that is kept as a value brings the size of its stack along.
     String asked = replace(borrow g.value_stack, new String(""));
     String stack_text = if (ref asked).len() > 0 && captured.indirect { move asked; } else { format "{stack_kb}"; };
+    // And, for an `invoke` that names its live values, the code that takes them.
+    String value_shown = replace(borrow g.value_shown, new String(""));
+    String value_starts = replace(borrow g.value_starts, new String(""));
+    bool through_value = captured.indirect && (ref value_shown).len() > 0 && (ref lives).len() > 0;
 
     // The live values: where the caller keeps each one, or nothing. One that is
     // named has its starting value from here on. A type that is `Ty::Unknown` stands
@@ -7975,6 +8016,27 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
             }
             none => {}
         }
+    }
+    // Through a routine as a value: the value brings the code that gives the live
+    // values their starting values. It gets a pointer to where each one is kept.
+    if through_value {
+        for (int i in 0..(ref lives).len()) {
+            ref Expr named = ref lives[i];
+            Val kept = gen_expr(borrow g, ref module, ref named, true);
+            Ty live_ty = stripped(ref kept.ty);
+            Ty live_ref = ty_ref(ref live_ty);
+            String live_at = coerce(borrow g, ref module, move kept, ref live_ref, copy named.span);
+            (borrow shown).push(move live_at);
+            (borrow shown_tys).push(move live_ty);
+        }
+        int count = (ref shown).len();
+        String array_ll = format "[{count} x {pointer}]";
+        String array = alloca(borrow g, ref array_ll);
+        for (int i in 0..count) {
+            String at = element(borrow g, ref pointer, ref array, ref format "{i}");
+            store(borrow g, ref pointer, ref shown[i], ref at);
+        }
+        call_pointer(borrow g, "void", ref value_starts, ref one_arg(ref pointer, ref array));
     }
 
     // Where the result goes.
@@ -8050,7 +8112,11 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     }
     if captured.indirect {
         String code_at = field(borrow g, ref record_ll, ref record, last + 1 + (ref shown).len(), ref pointer);
-        store(borrow g, ref pointer, ref captured.callee, ref code_at);
+        if through_value {
+            store(borrow g, ref pointer, ref value_shown, ref code_at);
+        } else {
+            store(borrow g, ref pointer, ref captured.callee, ref code_at);
+        }
     }
 
     // The task.
@@ -8075,8 +8141,16 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
     for (int i in 0..(ref shown).len()) {
         String at = field(borrow g, ref record_ll, "%record", last + 1 + i, ref pointer);
         String live_at = load(borrow g, ref pointer, ref at);
-        (borrow args).push(arg(ref pointer, ref live_at));
+        if !through_value {
+            (borrow args).push(arg(ref pointer, ref live_at));
+        }
         (borrow kept_at).push(move live_at);
+    }
+    // Through a routine as a value, they are passed as one pointer to the first of
+    // them in the record; the others follow it.
+    if through_value {
+        String first_at = field(borrow g, ref record_ll, "%record", last + 1, ref pointer);
+        (borrow args).push(arg(ref pointer, ref first_at));
     }
     mut String result = new String("");
     if captured.indirect {
@@ -8195,6 +8269,89 @@ int live_count(ref Gen g, ref Module module, ref str callee) {
         none => {}
     }
     return 0;
+}
+
+// For a routine as a value with live values: the code an `invoke` that names them
+// calls. It is called like the function value, with one more argument at the end: a
+// pointer to one pointer for each live value, to where the caller keeps it. `c` is
+// the routine in the output, `types` the types of the arguments of the function
+// value (what it captured first).
+String routine_shown_code(borrow Gen g, ref str first, ref str c, ref List<String> types, ref str ret_ll, copy int live_values) {
+    String pointer = p(ref g);
+    String name = format "hkl_shown_{first}";
+    mut List<String> all = deep types;
+    (borrow all).push(new String(ref pointer));
+    if mark_emitted(borrow g, ref name) {
+        FnState saved = enter_fn(borrow g, void_ty());
+        mut List<String> list = new List<String>();
+        (borrow list).push(format "{pointer} %env");
+        mut List<Arg> args = new List<Arg>();
+        for (int i in 1..(ref types).len()) {
+            ref String one = ref types[i];
+            String param_name = format "%a{i}";
+            (borrow list).push(format "{one} {param_name}");
+            (borrow args).push(arg(ref one, ref param_name));
+        }
+        (borrow list).push(format "{pointer} %lives");
+        for (int i in 0..live_values) {
+            String at = element(borrow g, ref pointer, "%lives", ref format "{i}");
+            String keeper = load(borrow g, ref pointer, ref at);
+            (borrow args).push(arg(ref pointer, ref keeper));
+        }
+        String result = call(borrow g, ref ret_ll, ref format "@{c}", ref args);
+        if ret_ll == "void" {
+            ret_ins(borrow g, "void");
+        } else {
+            ret_ins(borrow g, ref format "{ret_ll} {result}");
+        }
+        String list_text = join_texts(ref list, ", ");
+        String text = leave_fn(borrow g, move saved, ref format "define internal {ret_ll} @{name}({list_text})", ref ret_ll);
+        (borrow g.code).push_str(ref text);
+    }
+    return fn_pointer(ref g, ref name, ref ret_ll, ref all);
+}
+
+// For a routine as a value with live values: the code that gives each live value
+// its starting value where an `invoke` names it. It gets the same pointer as the
+// code above.
+String routine_starts_code(borrow Gen g, ref Module module, ref FnDecl decl, ref str first, copy Span span) {
+    String pointer = p(ref g);
+    String name = format "hkl_starts_{first}";
+    mut List<String> params = new List<String>();
+    (borrow params).push(new String(ref pointer));
+    if mark_emitted(borrow g, ref name) {
+        FnState saved = enter_fn(borrow g, void_ty());
+        switch by decl.as_routine {
+            some spec => {
+                for (int i in 0..(ref spec.lives).len()) {
+                    ref LiveDecl declared = ref spec.lives[i];
+                    Ty no_self = Ty::Unknown;
+                    TyMap nothing_bound = no_types();
+                    Ty value_ty = lower(ref declared.ty, ref no_self, ref nothing_bound);
+                    mut List<Ty> live_args = new List<Ty>();
+                    (borrow live_args).push(deep value_ty);
+                    Ty live_ty = Ty::Named(new String("Live"), move live_args);
+                    String at = element(borrow g, ref pointer, "%lives", ref format "{i}");
+                    String keeper = load(borrow g, ref pointer, ref at);
+                    Val start_val = gen_expr(borrow g, ref module, ref declared.init, true);
+                    String start_op = coerce(borrow g, ref module, move start_val, ref value_ty, copy declared.init.span);
+                    switch by find_method(borrow g, ref module, ref live_ty, "attach", ref nothing_bound, copy span) {
+                        some attach => {
+                            String attach_c = new String(ref attach.c);
+                            String value_ll = ll(borrow g, ref module, ref value_ty, copy span);
+                            call(borrow g, "void", ref format "@{attach_c}", ref two_args(ref pointer, ref keeper, ref value_ll, ref start_op));
+                        }
+                        none => {}
+                    }
+                }
+            }
+            none => {}
+        }
+        drops_down_to(borrow g, ref module, 0);
+        String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pointer} %lives)", "void");
+        (borrow g.code).push_str(ref text);
+    }
+    return fn_pointer(ref g, ref name, "void", ref params);
 }
 
 // The live value whose slot is `slot`; there must be one.
