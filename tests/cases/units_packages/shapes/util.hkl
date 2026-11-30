@@ -1,0 +1,19 @@
+public type Point {
+    public int x;
+    public int y;
+    public int z;
+}
+
+private str name = "shapes";
+
+public int helper() {
+    return 100;
+}
+
+public Point origin() {
+    return new Point(10, 20, 30);
+}
+
+public str label() {
+    return name;
+}

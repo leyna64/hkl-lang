@@ -5,6 +5,17 @@
 // method or type together with its type arguments is an "instance"; instances are
 // generated on demand, starting from the non-generic functions.
 //
+// The program is compiled in units: every file, and every `namespace` block, is one,
+// and the start of the program is one more. Code is generated for the whole program
+// at once, as "pieces": every function, type, text, table and module-level variable
+// on its own, each with the unit it belongs to, or none for code that every unit that
+// uses it gets a copy of (instances, and what releases, copies and compares values).
+// Then the text of each unit is put together from its own pieces, the pieces they
+// use, and declarations of what other units have; the whole program as one text is
+// put together the same way. Every name in the output is made from what it names,
+// never from a count over the program, so the text of a unit does not change when
+// another unit does.
+//
 // How values are represented:
 //
 // - Every variable and every temporary that owns something lives in a stack slot
@@ -29,6 +40,7 @@ import std::string;
 import ast;
 import expand;
 import resolve;
+import digest;
 import token;
 import typeck;
 import types;
@@ -53,15 +65,88 @@ public type GenOptions {
     // With files given, every statement carries the hkl line it comes from, so a
     // debugger shows and steps through the hkl source.
     public List<DebugFile> debug;
-    // Generate every function of the program. Otherwise only what `main` and the
-    // values of the module-level variables reach is generated.
+    // Put every function of the program into the whole text. Otherwise only what
+    // `main` reaches is in it (or, without a `main`, everything).
     public bool everything;
+    // The units the program is compiled in, and the names their declarations get.
+    public CodeUnits units;
+    // Give the text of every unit.
+    public bool split;
+    // Give the whole program as one text.
+    public bool whole;
+}
+
+// The LLVM IR of one unit of the program.
+public type GenUnit {
+    public String name;
+    public String text;
 }
 
 // What code generation gives: the LLVM IR, or what it could not generate.
 public type Generated {
+    // The whole program in one text, which clang can compile by itself.
     public String text;
+    // The text of each unit that has code, the program's start last.
+    public List<GenUnit> units;
     public List<Diag> diags;
+}
+
+// The name in the generated code of a declaration of the program. Set when the code
+// generator starts.
+private mut Map<String, String> gen_symbols = new Map<String, String>();
+
+private String sym(ref str name) {
+    String key = new String(ref name);
+    if (ref gen_symbols).contains(ref key) {
+        return new String((ref gen_symbols).at(ref key));
+    }
+    return key;
+}
+
+// The function `name` of the program (with `hkl_f_` in front) in the output.
+private String fn_c(ref str name) {
+    String found = sym(ref name);
+    return format "hkl_f_{found}";
+}
+
+// What a top-level piece of the output is, which decides where it goes.
+private enum PieceKind {
+    // A named type, `%hkl_Point = type { i64, i64 }`: in every unit that uses it.
+    Type,
+    // A text written in the program: private to every unit that uses it.
+    Text,
+    // A module-level variable: defined in its unit, `external` in the others.
+    Global,
+    // A constant table: in every unit that uses it, kept once by the linker.
+    Table,
+    // A C function: declared where it is used.
+    Extern,
+    // A function of LLVM itself: declared where it is used.
+    Intrinsic,
+    // A small helper of every program: private to every unit that uses it.
+    Helper,
+    // A function: defined in its unit and declared in the others, or, without a
+    // unit (generic code and what releases, copies and compares values), defined in
+    // every unit that uses it, kept once by the linker.
+    Function,
+}
+
+private type Piece {
+    // How the output refers to it: `hkl_f_main`, `%hkl_Point`.
+    String name;
+    PieceKind kind;
+    // The unit that has it; -1 for one that every unit that uses it has.
+    int home;
+    // Of a function: its first line up to the end of the parameters. Of a
+    // module-level variable: its LLVM type.
+    String head;
+    String text;
+    // A module-level variable that every task has for itself.
+    bool tls;
+    // Of a C function: the unit whose declaration this is, and the next declaration
+    // of the same C function, or -1.
+    int unit;
+    int next;
 }
 
 // A value while it is being generated.
@@ -211,6 +296,10 @@ private type FnState {
     String dbg_scope;
     String dbg_loc;
     int dbg_line;
+    int counter;
+    String fn_name;
+    int fn_kids;
+    int cur_home;
 }
 
 // A value given to a call: its LLVM type and the value.
@@ -292,19 +381,23 @@ private type Gen {
     List<Diag> diags;
     GenOptions options;
 
-    // Sections of the output, in order.
-    // The named types.
-    String decls;
-    // The bytes of the texts written in the program.
-    String strings;
+    // Every top-level piece of the output, and where each is by its name.
+    List<Piece> pieces;
+    Map<String, int> piece_at;
+    // The name of every text written in the program, by the text, and the other way.
     Map<String, String> string_names;
-    // The module-level variables.
-    String globals_ll;
-    // The C functions the program declares.
-    String externs;
-    // Functions that release, copy and compare values.
-    String glue;
-    String code;
+    Map<String, String> string_texts;
+    // The unit of every item of the module; the last unit is the program's start.
+    List<int> item_units;
+    int program_unit;
+    // For a name in the generated code, the declaration's name inside the compiler.
+    Map<String, String> by_symbol;
+    // The function being written as it is named in the output, how many functions of
+    // its own (closures, tasks) it has so far, and the unit it belongs to (-1: every
+    // unit that uses it).
+    String fn_name;
+    int fn_kids;
+    int cur_home;
     // Names of the types and functions already written or queued.
     Map<String, bool> emitted;
     // Instances that are used but not generated yet.
@@ -316,9 +409,8 @@ private type Gen {
     String allocas;
     // The current block has ended with a jump or a return.
     bool terminated;
+    // How many names the function being written has given out.
     int counter;
-    // How many closures were written so far.
-    int closures;
     List<List<GenLocal>> scopes;
     List<GenLoop> loops;
     Ty ret;
@@ -346,8 +438,6 @@ private type Gen {
     // and the flag that says whether it was made. Empty texts if there is none.
     String fn_group_slot;
     String fn_group_made;
-    // How many tasks were written so far.
-    int tasks;
     // The live values of the routine being generated: for the slot of each, the slot
     // that holds where the caller keeps it, and its type.
     Map<String, LivePublisher> publishers;
@@ -902,7 +992,8 @@ private void define_named(borrow Gen g, ref Module module, ref Ty ty, copy Span 
             }
         }
     }
-    (borrow g.decls).push_str(ref format "{name} = type {body}\n");
+    String line = format "{name} = type {body}\n";
+    add_piece(borrow g, ref name, PieceKind::Type, -1, "", ref line);
 }
 
 // The type of a function, for a call through a pointer.
@@ -1164,7 +1255,8 @@ private String args_text(ref List<Arg> args) {
 private String call(borrow Gen g, ref str ret_ll, ref str callee, ref List<Arg> args) {
     // What is called is part of the program.
     if (ref callee).len() > 7 && callee[0..7] == "@hkl_f_" {
-        reach(borrow g, ref callee[7..(ref callee).len()]);
+        String internal = internal_name(ref g, ref callee[7..(ref callee).len()]);
+        reach(borrow g, ref internal);
     }
     String list = args_text(ref args);
     String text = format "call {ret_ll} {callee}({list})";
@@ -1223,8 +1315,16 @@ private String str_const(borrow Gen g, ref str text) {
     if (ref g.string_names).contains(ref key) {
         name = new String((ref g.string_names).at(ref key));
     } else {
-        int count = (ref g.string_names).len();
-        name = format ".str.{count}";
+        // Named after what it holds, so that the name is the same in every unit and
+        // does not depend on the texts that came before.
+        String hash = short_digest(ref text);
+        name = format ".str.{hash}";
+        mut int extra = 2;
+        while (ref g.string_texts).contains(ref name) {
+            name = format ".str.{hash}.{extra}";
+            extra += 1;
+        }
+        (borrow g.string_texts).insert(new String(ref name), new String(ref text));
         mut String bytes = new String("");
         for (int i in 0..length) {
             int b = (ref text).byte(copy i) as int;
@@ -1237,7 +1337,8 @@ private String str_const(borrow Gen g, ref str text) {
             }
         }
         // A zero byte follows the text, so that its start is also a text as C wants it.
-        (borrow g.strings).push_str(ref format "@{name} = private unnamed_addr constant [{room} x i8] c\"{bytes}\\00\"\n");
+        String line = format "@{name} = private unnamed_addr constant [{room} x i8] c\"{bytes}\\00\"\n";
+        add_piece(borrow g, ref name, PieceKind::Text, -1, "", ref line);
         (borrow g.string_names).insert(move key, new String(ref name));
     }
     String pointer = global_pointer(ref g, ref name, ref format "[{room} x i8]");
@@ -1271,10 +1372,19 @@ private FnState enter_fn(borrow Gen g, move Ty ret) {
         replace(borrow g.publishers, new Map<String, LivePublisher>()),
         replace(borrow g.dbg_scope, new String("")),
         replace(borrow g.dbg_loc, new String("")),
-        copy g.dbg_line);
+        copy g.dbg_line,
+        copy g.counter,
+        new String(ref g.fn_name),
+        copy g.fn_kids,
+        copy g.cur_home);
     g.terminated = false;
     g.deferring = false;
     g.dbg_line = 0;
+    // The names inside a function only have to differ from each other, so each
+    // function counts from the start: its text does not depend on what was
+    // generated before it.
+    g.counter = 0;
+    g.fn_kids = 0;
     return saved;
 }
 
@@ -1313,7 +1423,56 @@ private String leave_fn(borrow Gen g, move FnState given, ref str head, ref str 
     g.dbg_scope =replace(borrow saved.dbg_scope, new String(""));
     g.dbg_loc = replace(borrow saved.dbg_loc, new String(""));
     g.dbg_line = copy saved.dbg_line;
+    g.counter = copy saved.counter;
+    g.fn_name = replace(borrow saved.fn_name, new String(""));
+    g.fn_kids = copy saved.fn_kids;
+    g.cur_home = copy saved.cur_home;
     return text;
+}
+
+// ----- pieces of the output -----
+
+// Adds a piece to the output. Every piece has a name of its own.
+private int add_piece(borrow Gen g, ref str name, copy PieceKind kind, copy int home, ref str head, ref str text) {
+    int index = (ref g.pieces).len();
+    (borrow g.pieces).push(new Piece(new String(ref name), copy kind, copy home, new String(ref head), new String(ref text), false, -1, -1));
+    String key = new String(ref name);
+    if !(ref g.piece_at).contains(ref key) {
+        (borrow g.piece_at).insert(move key, copy index);
+    }
+    return index;
+}
+
+// A function: `head` is its first line up to the end of its parameters, and `text`
+// all of it, starting with `head`.
+private void add_function(borrow Gen g, ref str name, copy int home, ref str head, ref str text) {
+    add_piece(borrow g, ref name, PieceKind::Function, copy home, ref head, ref text);
+}
+
+// A function that belongs to the function being written: a closure, a task. It
+// goes where that function goes.
+private void add_own_function(borrow Gen g, ref str name, ref str head, ref str text) {
+    int home = copy g.cur_home;
+    add_function(borrow g, ref name, copy home, ref head, ref text);
+}
+
+// What releases, copies or compares values, and anything else that is made where
+// it is used: every unit that uses it has it.
+private void add_shared_function(borrow Gen g, ref str name, ref str head, ref str text) {
+    add_function(borrow g, ref name, -1, ref head, ref text);
+}
+
+// The name the function being written gives the next function of its own: a closure
+// or a task. It is made from the function's own name, so it does not depend on
+// anything else in the program.
+private String kid_name(borrow Gen g, ref str what) {
+    g.fn_kids += 1;
+    int number = copy g.fn_kids;
+    mut String parent = new String(ref g.fn_name);
+    if (ref parent).len() == 0 {
+        parent = new String("hkl");
+    }
+    return format "{parent}.{what}{number}";
 }
 
 // ----- for a debugger -----
@@ -1457,7 +1616,7 @@ private String metadata(borrow Gen g) {
 
 // ----- what every program starts with -----
 
-private void preamble_ops(borrow String out, ref str name, copy int bits, copy bool signed, copy bool release) {
+private void preamble_ops(borrow Gen g, ref str name, copy int bits, copy bool signed, copy bool release) {
     String t = format "i{bits}";
     str sign = if signed { "s"; } else { "u"; };
     mut List<str> plain_ops = new List<str>();
@@ -1466,67 +1625,77 @@ private void preamble_ops(borrow String out, ref str name, copy int bits, copy b
     (borrow plain_ops).push("mul");
     for (int i in 0..3) {
         str op = copy plain_ops[i];
-        (borrow out).push_str(ref format "define internal {t} @hkl_{op}_{name}({t} %a, {t} %b) alwaysinline {{\n");
+        String helper = format "hkl_{op}_{name}";
+        mut String out = format "define internal {t} @{helper}({t} %a, {t} %b) alwaysinline {{\n";
         if release {
             (borrow out).push_str(ref format "  %v = {op} {t} %a, %b\n  ret {t} %v\n}}\n\n");
-            continue;
+        } else {
+            String pair = format "{{ {t}, i1 }}";
+            (borrow out).push_str(ref format "  %r = call {pair} @llvm.{sign}{op}.with.overflow.{t}({t} %a, {t} %b)\n  %o = extractvalue {pair} %r, 1\n  br i1 %o, label %bad, label %ok\nbad:\n  call void @hkl_f_hkl_overflow()\n  br label %ok\nok:\n  %v = extractvalue {pair} %r, 0\n  ret {t} %v\n}}\n\n");
         }
-        String pair = format "{{ {t}, i1 }}";
-        (borrow out).push_str(ref format "  %r = call {pair} @llvm.{sign}{op}.with.overflow.{t}({t} %a, {t} %b)\n  %o = extractvalue {pair} %r, 1\n  br i1 %o, label %bad, label %ok\nbad:\n  call void @hkl_f_hkl_overflow()\n  br label %ok\nok:\n  %v = extractvalue {pair} %r, 0\n  ret {t} %v\n}}\n\n");
+        add_piece(borrow g, ref helper, PieceKind::Helper, -1, "", ref out);
     }
     for (int i in 0..2) {
         str op = if i == 0 { "div"; } else { "rem"; };
-        (borrow out).push_str(ref format "define internal {t} @hkl_{op}_{name}({t} %a, {t} %b) alwaysinline {{\n");
+        String helper = format "hkl_{op}_{name}";
+        mut String out = format "define internal {t} @{helper}({t} %a, {t} %b) alwaysinline {{\n";
         String plain = format "{sign}{op}";
         if release {
             (borrow out).push_str(ref format "  %v = {plain} {t} %a, %b\n  ret {t} %v\n}}\n\n");
-            continue;
-        }
-        (borrow out).push_str(ref format "  %z = icmp eq {t} %b, 0\n  br i1 %z, label %zero, label %some\nzero:\n  call void @hkl_f_hkl_div_zero()\n  br label %some\nsome:\n");
-        if signed {
-            // The smallest number divided by -1 does not fit; the remainder is 0.
-            mut String special = format "  ret {t} 0\n";
-            if i == 0 {
-                special = format "  %n = call {t} @hkl_sub_{name}({t} 0, {t} %a)\n  ret {t} %n\n";
+        } else {
+            (borrow out).push_str(ref format "  %z = icmp eq {t} %b, 0\n  br i1 %z, label %zero, label %some\nzero:\n  call void @hkl_f_hkl_div_zero()\n  br label %some\nsome:\n");
+            if signed {
+                // The smallest number divided by -1 does not fit; the remainder is 0.
+                mut String special = format "  ret {t} 0\n";
+                if i == 0 {
+                    special = format "  %n = call {t} @hkl_sub_{name}({t} 0, {t} %a)\n  ret {t} %n\n";
+                }
+                (borrow out).push_str(ref format "  %m = icmp eq {t} %b, -1\n  br i1 %m, label %minus, label %plain\nminus:\n{special}plain:\n");
             }
-            (borrow out).push_str(ref format "  %m = icmp eq {t} %b, -1\n  br i1 %m, label %minus, label %plain\nminus:\n{special}plain:\n");
+            (borrow out).push_str(ref format "  %v = {plain} {t} %a, %b\n  ret {t} %v\n}}\n\n");
         }
-        (borrow out).push_str(ref format "  %v = {plain} {t} %a, %b\n  ret {t} %v\n}}\n\n");
+        add_piece(borrow g, ref helper, PieceKind::Helper, -1, "", ref out);
     }
 }
 
-private void preamble_declares(borrow String out, copy int bits, copy bool signed) {
+private void preamble_declares(borrow Gen g, copy int bits, copy bool signed) {
     String t = format "i{bits}";
     str sign = if signed { "s"; } else { "u"; };
-    (borrow out).push_str(ref format "declare {{ {t}, i1 }} @llvm.{sign}add.with.overflow.{t}({t}, {t})\n");
-    (borrow out).push_str(ref format "declare {{ {t}, i1 }} @llvm.{sign}sub.with.overflow.{t}({t}, {t})\n");
-    (borrow out).push_str(ref format "declare {{ {t}, i1 }} @llvm.{sign}mul.with.overflow.{t}({t}, {t})\n");
+    mut List<str> ops = new List<str>();
+    (borrow ops).push("add");
+    (borrow ops).push("sub");
+    (borrow ops).push("mul");
+    for (int i in 0..3) {
+        str op = copy ops[i];
+        String name = format "llvm.{sign}{op}.with.overflow.{t}";
+        String line = format "declare {{ {t}, i1 }} @{name}({t}, {t})\n";
+        add_piece(borrow g, ref name, PieceKind::Intrinsic, -1, "", ref line);
+    }
 }
 
 // Arithmetic on whole numbers. It stops the program when a result does not fit its type or a
-// division is by zero; a release build leaves the checks out.
-private String preamble(ref Gen g) {
-    mut String out = new String("");
+// division is by zero; a release build leaves the checks out. Each unit has the
+// helpers it uses.
+private void preamble(borrow Gen g) {
     bool release = copy g.options.release;
-    preamble_ops(borrow out, "int8", 8, true, copy release);
-    preamble_ops(borrow out, "int16", 16, true, copy release);
-    preamble_ops(borrow out, "int32", 32, true, copy release);
-    preamble_ops(borrow out, "int64", 64, true, copy release);
-    preamble_ops(borrow out, "uint8", 8, false, copy release);
-    preamble_ops(borrow out, "uint16", 16, false, copy release);
-    preamble_ops(borrow out, "uint32", 32, false, copy release);
-    preamble_ops(borrow out, "uint64", 64, false, copy release);
+    preamble_ops(borrow g, "int8", 8, true, copy release);
+    preamble_ops(borrow g, "int16", 16, true, copy release);
+    preamble_ops(borrow g, "int32", 32, true, copy release);
+    preamble_ops(borrow g, "int64", 64, true, copy release);
+    preamble_ops(borrow g, "uint8", 8, false, copy release);
+    preamble_ops(borrow g, "uint16", 16, false, copy release);
+    preamble_ops(borrow g, "uint32", 32, false, copy release);
+    preamble_ops(borrow g, "uint64", 64, false, copy release);
     if !release {
-        preamble_declares(borrow out, 8, true);
-        preamble_declares(borrow out, 16, true);
-        preamble_declares(borrow out, 32, true);
-        preamble_declares(borrow out, 64, true);
-        preamble_declares(borrow out, 8, false);
-        preamble_declares(borrow out, 16, false);
-        preamble_declares(borrow out, 32, false);
-        preamble_declares(borrow out, 64, false);
+        preamble_declares(borrow g, 8, true);
+        preamble_declares(borrow g, 16, true);
+        preamble_declares(borrow g, 32, true);
+        preamble_declares(borrow g, 64, true);
+        preamble_declares(borrow g, 8, false);
+        preamble_declares(borrow g, 16, false);
+        preamble_declares(borrow g, 32, false);
+        preamble_declares(borrow g, 64, false);
     }
-    return out;
 }
 
 // ----- lowering types, instances, ownership -----
@@ -1928,7 +2097,17 @@ private void reach(borrow Gen g, ref str name) {
     if at.is_extern || !(ref g.plain_fns).contains(ref key) {
         return;
     }
-    request(borrow g, instance_of(copy at, ref format "hkl_f_{name}", Ty::Unknown, no_types()));
+    request(borrow g, instance_of(copy at, ref fn_c(ref name), Ty::Unknown, no_types()));
+}
+
+// The name inside the compiler of the declaration that the generated code calls
+// `symbol`.
+private String internal_name(ref Gen g, ref str symbol) {
+    String key = new String(ref symbol);
+    if (ref g.by_symbol).contains(ref key) {
+        return new String((ref g.by_symbol).at(ref key));
+    }
+    return key;
 }
 
 // The part of a C name that tells instances of the same function apart.
@@ -2031,7 +2210,8 @@ private Instance? find_method(borrow Gen g, ref Module module, ref Ty receiver, 
     return none;
 }
 
-// A name fragment that identifies a type inside generated C names.
+// A name fragment that identifies a type inside generated C names. A declared type
+// is named as in the generated code, after its unit.
 private String mangle(ref Ty ty) {
     switch by ty {
         Ty::Primitive prim => {
@@ -2044,15 +2224,15 @@ private String mangle(ref Ty ty) {
             return new String(prim_word(copy prim));
         }
         Ty::Named (name, args) => {
-            mut String out = new String(ref name);
+            mut String out = sym(ref name);
             for (int i in 0..(ref args).len()) {
                 (borrow out).push_str("__");
                 (borrow out).push_str(ref mangle(ref args[i]));
             }
             return out;
         }
-        Ty::Variant (name, variant) => { return new String(ref name); }
-        Ty::Dynamic options => { return key_of(ref ty); }
+        Ty::Variant (name, variant) => { return sym(ref name); }
+        Ty::Dynamic options => { return sym(ref key_of(ref ty)); }
         Ty::Ptr inner => {
             String inside = mangle(ref inner);
             return format "ptr_{inside}";
@@ -2728,8 +2908,9 @@ private String drop_fn(borrow Gen g, ref Module module, ref Ty given, copy Span 
         }
         default => {}
     }
-    String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pt} %v)", "void");
-    (borrow g.glue).push_str(ref text);
+    String head = format "define internal void @{name}({pt} %v)";
+    String text = leave_fn(borrow g, move saved, ref head, "void");
+    add_shared_function(borrow g, ref name, ref head, ref text);
     return name;
 }
 
@@ -2878,8 +3059,9 @@ private String deep_fn(borrow Gen g, ref Module module, ref Ty ty, copy Span spa
     }
     String copied = load(borrow g, ref whole_ll, ref result);
     ret_ins(borrow g, ref format "{whole_ll} {copied}");
-    String text = leave_fn(borrow g, move saved, ref format "define internal {whole_ll} @{name}({pt} %v)", ref whole_ll);
-    (borrow g.glue).push_str(ref text);
+    String head = format "define internal {whole_ll} @{name}({pt} %v)";
+    String text = leave_fn(borrow g, move saved, ref head, ref whole_ll);
+    add_shared_function(borrow g, ref name, ref head, ref text);
     return name;
 }
 
@@ -3072,8 +3254,9 @@ private String glue_eq_fn(borrow Gen g, ref Module module, ref Ty given, copy Sp
     ret_ins(borrow g, "i1 true");
     start(borrow g, ref differ);
     ret_ins(borrow g, "i1 false");
-    String text = leave_fn(borrow g, move saved, ref format "define internal i1 @{name}({pt} %a, {pt} %b)", "i1");
-    (borrow g.glue).push_str(ref text);
+    String head = format "define internal i1 @{name}({pt} %a, {pt} %b)";
+    String text = leave_fn(borrow g, move saved, ref head, "i1");
+    add_shared_function(borrow g, ref name, ref head, ref text);
     return name;
 }
 
@@ -3086,7 +3269,8 @@ private String glue_eq_fn(borrow Gen g, ref Module module, ref Ty given, copy Sp
 private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str interface_name, copy Span span) {
     String pt = p(ref g);
     String mangled = mangle(ref ty);
-    String name = format "hkl_table_{mangled}_{interface_name}";
+    String interface_symbol = sym(ref interface_name);
+    String name = format "hkl_table_{mangled}_{interface_symbol}";
     int item = gen_index(ref g.interfaces, ref interface_name);
     if item < 0 {
         unsupported(borrow g, ref format "a value of the interface `{interface_name}`", copy span);
@@ -3108,8 +3292,9 @@ private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str 
             call(borrow g, "void", ref format "@{f}", ref one_arg(ref pt, "%v"));
         }
         call(borrow g, "void", "@hkl_f_hkl_dealloc", ref one_arg(ref pt, "%v"));
-        String text = leave_fn(borrow g, move saved, ref format "define internal void @{release}({pt} %v)", "void");
-        (borrow g.glue).push_str(ref text);
+        String head = format "define internal void @{release}({pt} %v)";
+        String text = leave_fn(borrow g, move saved, ref head, "void");
+        add_shared_function(borrow g, ref release, ref head, ref text);
     }
     mut List<String> release_params = new List<String>();
     (borrow release_params).push(new String(ref pt));
@@ -3136,7 +3321,7 @@ private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str 
         (borrow pointers).push(format "{pt} {pointer}");
     }
     String joined = join_texts(ref pointers, ", ");
-    (borrow g.globals_ll).push_str(ref format "@{name} = internal constant {table_ll} [{joined}]\n");
+    add_piece(borrow g, ref name, PieceKind::Table, -1, "", ref format "constant {table_ll} [{joined}]");
     return global_pointer(ref g, ref name, ref table_ll);
 }
 
@@ -3205,8 +3390,9 @@ private ExternTypes extern_types(borrow Gen g, ref Module module, ref List<Ty> p
     return new ExternTypes(new String("void"), move list, true);
 }
 
-// Declares a C function.
-private void glue_declare_extern(borrow Gen g, ref Module module, ref FnDecl f, ref str c_name) {
+// Declares a C function, as the declaration in the unit `unit` says. Several units
+// may declare the same C function: each unit that calls it gets one declaration.
+private void glue_declare_extern(borrow Gen g, ref Module module, ref FnDecl f, ref str c_name, copy int unit) {
     Ty no_self = Ty::Unknown;
     GenSig sig = signature(ref f, ref no_self, ref no_types());
     mut ExternTypes types = extern_types(borrow g, ref module, ref sig.params, ref sig.ret, copy f.span);
@@ -3215,7 +3401,16 @@ private void glue_declare_extern(borrow Gen g, ref Module module, ref FnDecl f, 
     }
     String ret_ll = new String(ref types.ret_ll);
     String joined = join_texts(ref types.list, ", ");
-    (borrow g.externs).push_str(ref format "declare {ret_ll} @{c_name}({joined})\n");
+    int first = gen_index(ref g.piece_at, ref c_name);
+    int added = add_piece(borrow g, ref c_name, PieceKind::Extern, -1, "", ref format "declare {ret_ll} @{c_name}({joined})\n");
+    g.pieces[added].unit = copy unit;
+    if first >= 0 && first != added {
+        mut int last = copy first;
+        while g.pieces[last].next >= 0 {
+            last = copy g.pieces[last].next;
+        }
+        g.pieces[last].next = copy added;
+    }
 }
 
 // ----- declarations -----
@@ -3246,35 +3441,36 @@ private void glue_run_pending(borrow Gen g, ref Module module) {
 private void gen_module(borrow Gen g, ref Module module) {
     TyMap nothing_bound = no_types();
     Ty no_self = Ty::Unknown;
-    // Everything without generic parameters is generated; the rest follows from its uses.
+    // Everything without generic parameters is generated, in the unit that declares
+    // it, whether the program uses it or not: so what a unit has does not depend on
+    // what the other units use. Generic code follows from its uses.
     for (int i in 0..(ref module.items).len()) {
+        int unit = copy g.item_units[i];
         switch by module.items[i].kind {
             ItemKind::Fn decl => {
-                if g.options.everything && is_plain_fn(ref decl) {
-                    String fn_name = new String(ref decl.name);
-                    String c = format "hkl_f_{fn_name}";
+                if is_plain_fn(ref decl) {
+                    String c = fn_c(ref decl.name);
                     request(borrow g, instance_of(new FnRef(copy i, 0, false), ref c, Ty::Unknown, no_types()));
                 }
             }
             ItemKind::Extern block => {
                 for (int k in 0..(ref block.fns).len()) {
                     ref FnDecl f = ref block.fns[k];
-                    // Several files may declare the same C function; it is declared once.
                     String c_name = switch by f.c_name {
                         some written => new String(ref written),
                         none => new String(ref f.name),
                     };
-                    if mark_emitted(borrow g, ref format "extern {c_name}") {
-                        glue_declare_extern(borrow g, ref module, ref f, ref c_name);
+                    if mark_emitted(borrow g, ref format "extern {c_name} {unit}") {
+                        glue_declare_extern(borrow g, ref module, ref f, ref c_name, copy unit);
                     }
                 }
             }
             ItemKind::Extend decl => {
-                if g.options.everything && (ref type_param_names(ref decl.generics)).len() == 0 {
+                if (ref type_param_names(ref decl.generics)).len() == 0 {
                     Ty self_ty = lower(ref decl.target, ref no_self, ref nothing_bound);
                     for (int k in 0..(ref decl.methods).len()) {
                         ref FnDecl f = ref decl.methods[k];
-                        if (ref type_param_names(ref f.generics)).len() != 0 {
+                        if (ref type_param_names(ref f.generics)).len() != 0 || has_dynamic(ref f) {
                             continue;
                         }
                         String mangled = mangle(ref self_ty);
@@ -3287,16 +3483,15 @@ private void gen_module(borrow Gen g, ref Module module) {
             ItemKind::Global v => {
                 Ty ty = lower(ref v.ty, ref no_self, ref nothing_bound);
                 String global_ll = ll(borrow g, ref module, ref ty, copy v.span);
-                String global_name = new String(ref v.name);
+                String global_symbol = sym(ref v.name);
                 // A `mut` one exists once for every task.
-                str kind = if v.mutable { "thread_local global"; } else { "global"; };
-                (borrow g.globals_ll).push_str(ref format "@hkl_g_{global_name} = internal {kind} {global_ll} zeroinitializer\n");
+                int at = add_piece(borrow g, ref format "hkl_g_{global_symbol}", PieceKind::Global, copy unit, ref global_ll, "");
+                g.pieces[at].tls = copy v.mutable;
             }
             default => {}
         }
     }
-    // A program is `main` and what it reaches. The checks of whole-number
-    // arithmetic are part of every program.
+    // The checks of whole-number arithmetic are part of every program.
     reach(borrow g, "main");
     reach(borrow g, "hkl_overflow");
     reach(borrow g, "hkl_div_zero");
@@ -3305,9 +3500,7 @@ private void gen_module(borrow Gen g, ref Module module) {
 
     // Module-level variables get their values when the program starts, in the order
     // they are declared, and are released when it ends, last one first.
-    glue_globals_start(borrow g, ref module, false, "hkl_start", "hkl_end");
-    // A task has its own `mut` ones: they get their values when it starts.
-    glue_globals_start(borrow g, ref module, true, "hkl_task_start", "hkl_task_end");
+    glue_globals(borrow g, ref module);
     String pt = p(ref g);
     // What the starting values use may itself be new.
     glue_run_pending(borrow g, ref module);
@@ -3317,6 +3510,8 @@ private void gen_module(borrow Gen g, ref Module module) {
         ref FnDecl main_decl = gen_fn_at(ref module, copy at.item, copy at.index);
         Ty ret = lower(ref main_decl.ret.ty, ref no_self, ref nothing_bound);
         FnState main_saved = enter_fn(borrow g, prim_ty(Prim::Int32));
+        g.fn_name = new String("main");
+        g.cur_home = copy g.program_unit;
         // The module-level variables first: the runtime keeps the arguments in some.
         call(borrow g, "void", "@hkl_start", ref no_args());
         call(borrow g, "void", "@hkl_f_hkl_set_args", ref two_args("i32", "%argc", ref pt, "%argv"));
@@ -3391,56 +3586,116 @@ private void gen_module(borrow Gen g, ref Module module) {
                 }
             }
         }
-        String text = leave_fn(borrow g, move main_saved, ref format "define i32 @main(i32 %argc, {pt} %argv)", "i32");
-        (borrow g.code).push_str(ref text);
+        String head = format "define i32 @main(i32 %argc, {pt} %argv)";
+        String text = leave_fn(borrow g, move main_saved, ref head, "i32");
+        int program = copy g.program_unit;
+        add_function(borrow g, "main", copy program, ref head, ref text);
     }
     // What the start of the program calls.
     glue_run_pending(borrow g, ref module);
 }
 
-// Writes the function `start_name` that gives the module-level variables their values,
-// and the function `end_name` that releases them. With `tasks` only the `mut` ones,
-// which every task has for itself.
-private void glue_globals_start(borrow Gen g, ref Module module, copy bool tasks, ref str start_name, ref str end_name) {
+// A function without parameters that calls the functions `names` in order.
+private String calls_text(ref str head, ref List<String> names) {
+    mut String out = format "{head} {{\nentry:\n";
+    for (int i in 0..(ref names).len()) {
+        ref String name = ref names[i];
+        (borrow out).push_str(ref format "  call void @{name}()\n");
+    }
+    (borrow out).push_str("  ret void\n}\n\n");
+    return out;
+}
+
+// For every module-level variable: a function of its unit that gives it its value
+// (`hkl_gi_...`), and one that releases it (`hkl_gr_...`). The start of the program
+// calls them: `hkl_start` gives all of them their values, in the order they are
+// declared, and `hkl_end` releases them, last one first. A task has its own `mut`
+// ones: `hkl_task_start` and `hkl_task_end` do the same for those.
+private void glue_globals(borrow Gen g, ref Module module) {
     TyMap nothing_bound = no_types();
     Ty no_self = Ty::Unknown;
-    g.self_ty = Ty::Unknown;
-    g.subst = no_types();
     String pt = p(ref g);
-    FnState saved = enter_fn(borrow g, void_ty());
-    mut String release = new String("");
+    mut List<String> starts = new List<String>();
+    mut List<String> task_starts = new List<String>();
+    mut List<String> ends = new List<String>();
+    mut List<String> task_ends = new List<String>();
     for (int i in 0..(ref module.items).len()) {
+        int unit = copy g.item_units[i];
         switch by module.items[i].kind {
             ItemKind::Global v => {
-                if tasks && !v.mutable {
-                    continue;
-                }
+                g.self_ty = Ty::Unknown;
+                g.subst = no_types();
                 Ty ty = lower(ref v.ty, ref no_self, ref nothing_bound);
                 String global_ll = ll(borrow g, ref module, ref ty, copy v.span);
-                String global_name = new String(ref v.name);
-                String pointer = global_pointer(ref g, ref format "hkl_g_{global_name}", ref global_ll);
+                String global_symbol = sym(ref v.name);
+                String pointer = global_pointer(ref g, ref format "hkl_g_{global_symbol}", ref global_ll);
                 switch by v.init {
                     some init => {
+                        String name = format "hkl_gi_{global_symbol}";
+                        FnState saved = enter_fn(borrow g, void_ty());
+                        g.fn_name = new String(ref name);
+                        g.cur_home = copy unit;
                         int scope_at = (ref g.scopes[0]).len();
                         Val value = gen_expr(borrow g, ref module, ref init, true);
                         String op = coerce(borrow g, ref module, move value, ref ty, copy init.span);
                         store(borrow g, ref global_ll, ref op, ref pointer);
                         end_statement(borrow g, ref module, copy scope_at);
+                        String head = format "define internal void @{name}()";
+                        String text = leave_fn(borrow g, move saved, ref head, "void");
+                        add_function(borrow g, ref name, copy unit, ref head, ref text);
+                        if v.mutable {
+                            (borrow task_starts).push(new String(ref name));
+                        }
+                        (borrow starts).push(move name);
                     }
                     none => {}
                 }
                 if droppable(ref g, ref module, ref ty) {
                     String f = drop_fn(borrow g, ref module, ref ty, copy v.span);
-                    String older = replace(borrow release, new String(""));
-                    release = format "  call void @{f}({pt} {pointer})\n{older}";
+                    String name = format "hkl_gr_{global_symbol}";
+                    String head = format "define internal void @{name}()";
+                    add_function(borrow g, ref name, copy unit, ref head, ref format "{head} {{\nentry:\n  call void @{f}({pt} {pointer})\n  ret void\n}}\n\n");
+                    if v.mutable {
+                        (borrow task_ends).insert(0, new String(ref name));
+                    }
+                    (borrow ends).insert(0, move name);
                 }
             }
             default => {}
         }
     }
-    String start_text = leave_fn(borrow g, move saved, ref format "define internal void @{start_name}()", "void");
-    (borrow g.code).push_str(ref start_text);
-    (borrow g.code).push_str(ref format "define internal void @{end_name}() {{\n{release}  ret void\n}}\n\n");
+    int program = copy g.program_unit;
+    add_function(borrow g, "hkl_start", copy program, "define internal void @hkl_start()", ref calls_text("define internal void @hkl_start()", ref starts));
+    add_function(borrow g, "hkl_end", copy program, "define internal void @hkl_end()", ref calls_text("define internal void @hkl_end()", ref ends));
+    add_function(borrow g, "hkl_task_start", copy program, "define internal void @hkl_task_start()", ref calls_text("define internal void @hkl_task_start()", ref task_starts));
+    add_function(borrow g, "hkl_task_end", copy program, "define internal void @hkl_task_end()", ref calls_text("define internal void @hkl_task_end()", ref task_ends));
+}
+
+// The unit a generated function belongs to: the unit of its declaration if it has no
+// generic parameters and no `dynamic` ones; otherwise -1, for code that every unit
+// that uses it gets a copy of.
+private int instance_home(ref Gen g, ref Module module, ref Instance instance) {
+    if (ref instance.narrow_params).len() > 0 {
+        return -1;
+    }
+    int unit = copy g.item_units[instance.item];
+    switch by module.items[instance.item].kind {
+        ItemKind::Fn decl => {
+            if is_plain_fn(ref decl) {
+                return unit;
+            }
+        }
+        ItemKind::Extend decl => {
+            if (ref type_param_names(ref decl.generics)).len() == 0 {
+                ref FnDecl f = ref decl.methods[instance.index];
+                if (ref type_param_names(ref f.generics)).len() == 0 && !has_dynamic(ref f) {
+                    return unit;
+                }
+            }
+        }
+        default => {}
+    }
+    return -1;
 }
 
 // Writes one function or method, for the types it is used with.
@@ -3452,7 +3707,10 @@ private void glue_function(borrow Gen g, ref Module module, ref Instance instanc
             g.subst = deep instance.map;
             GenSig sig = signature_of(ref module, ref instance);
             String ret_ll = ll(borrow g, ref module, ref sig.ret, copy f.ret.ty.span);
+            int home = instance_home(ref g, ref module, ref instance);
             FnState saved = enter_fn(borrow g, deep sig.ret);
+            g.fn_name = new String(ref instance.c);
+            g.cur_home = copy home;
             dbg_function(borrow g, ref f.name, copy f.span);
             own_tasks(borrow g, ref module, ref body);
 
@@ -3507,7 +3765,7 @@ private void glue_function(borrow Gen g, ref Module module, ref Instance instanc
             String joined = join_texts(ref list, ", ");
             String head = format "define internal {ret_ll} @{c}({joined})";
             String text = leave_fn(borrow g, move saved, ref head, ref ret_ll);
-            (borrow g.code).push_str(ref text);
+            add_function(borrow g, ref c, copy home, ref head, ref text);
         }
         none => {}
     }
@@ -5418,10 +5676,9 @@ private Val expr1_for_parallel(borrow Gen g, ref Module module, ref ForLoop loop
     }
 
     // The body. Every part is a task: it has its own `mut` module-level variables.
-    g.tasks += 1;
-    int number = copy g.tasks;
-    String name = format "hkl_part_{number}";
+    String name = kid_name(borrow g, "part");
     FnState saved = enter_fn(borrow g, void_ty());
+    g.fn_name = new String(ref name);
     dbg_function(borrow g, "invoke for", copy span);
     call(borrow g, "void", "@hkl_task_start", ref no_args());
     for (int k in 0..count) {
@@ -5457,8 +5714,9 @@ private Val expr1_for_parallel(borrow Gen g, ref Module module, ref ForLoop loop
     br(borrow g, ref head);
     start(borrow g, ref end);
     call(borrow g, "void", "@hkl_task_end", ref no_args());
-    String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pointer} %env, i64 %low, i64 %high)", "void");
-    (borrow g.code).push_str(ref text);
+    String part_head = format "define internal void @{name}({pointer} %env, i64 %low, i64 %high)";
+    String text = leave_fn(borrow g, move saved, ref part_head, "void");
+    add_own_function(borrow g, ref name, ref part_head, ref text);
 
     // The start: the runtime splits the range, runs the parts and waits for them.
     String pair = format "{{ {pointer}, {pointer} }}";
@@ -6196,7 +6454,8 @@ private Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> se
         if (ref g.globals).contains(ref global_key) {
             Ty ty = expr2_global_ty(ref g, ref first);
             String ll_type = ll(borrow g, ref module, ref ty, copy span);
-            String at = global_pointer(ref g, ref format "hkl_g_{first}", ref ll_type);
+            String global_symbol = sym(ref first);
+            String at = global_pointer(ref g, ref format "hkl_g_{global_symbol}", ref ll_type);
             return place(ref at, move ty);
         }
         // The name of a function, without a call: the function as a value.
@@ -6205,7 +6464,7 @@ private Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> se
             if !at.is_extern {
                 ref FnDecl decl = gen_fn_at(ref module, copy at.item, copy at.index);
                 if (ref type_param_names(ref decl.generics)).len() == 0 && !has_dynamic(ref decl) {
-                    String c = format "hkl_f_{first}";
+                    String c = fn_c(ref first);
                     request(borrow g, instance_of(copy at, ref c, Ty::Unknown, no_types()));
                     Ty whole = ty_of(ref g, ref expr);
                     // A routine as a value is the function and the stack it asks for.
@@ -6220,7 +6479,8 @@ private Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> se
                     // A function value is called with what it captured in front of its
                     // arguments. A plain function captured nothing, so this passes the rest on.
                     String pointer = p(ref g);
-                    String thunk = format "hkl_thunk_{first}";
+                    String first_symbol = sym(ref first);
+                    String thunk = format "hkl_thunk_{first_symbol}";
                     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
                     mut List<String> types = new List<String>();
                     (borrow types).push(new String(ref pointer));
@@ -6252,7 +6512,8 @@ private Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> se
                             body = format "  %r = call {ret_ll} @{c}({passed_text})\n  ret {ret_ll} %r\n";
                         }
                         String list_text = join_texts(ref list, ", ");
-                        (borrow g.code).push_str(ref format "define internal {ret_ll} @{thunk}({list_text}) {{\n{body}}}\n\n");
+                        String head = format "define internal {ret_ll} @{thunk}({list_text})";
+                        add_shared_function(borrow g, ref thunk, ref head, ref format "{head} {{\n{body}}}\n\n");
                     }
                     String code = fn_pointer(ref g, ref thunk, ref ret_ll, ref types);
                     String fn_value = format "{{ {pointer} null, {pointer} {code} }}";
@@ -6386,9 +6647,7 @@ private Val closure_value(borrow Gen g, ref Module module, ref Closure closure, 
     List<Ty> param_tys = expr2_fn_params(ref fn_ty);
     Ty ret = expr2_fn_ret(ref fn_ty);
     String pointer = p(ref g);
-    g.closures += 1;
-    int number = copy g.closures;
-    String name = format "hkl_closure_{number}";
+    String name = kid_name(borrow g, "closure");
     String pair = format "{{ {pointer}, {pointer} }}";
 
     // What it captures is worked out here, in the function around it.
@@ -6451,8 +6710,9 @@ private Val closure_value(borrow Gen g, ref Module module, ref Closure closure, 
                 call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref at));
             }
         }
-        String drop_text = leave_fn(borrow g, move saved_drop, ref format "define internal void @{name}_drop({pointer} %block)", "void");
-        (borrow g.code).push_str(ref drop_text);
+        String drop_head = format "define internal void @{name}_drop({pointer} %block)";
+        String drop_text = leave_fn(borrow g, move saved_drop, ref drop_head, "void");
+        add_own_function(borrow g, ref format "{name}_drop", ref drop_head, ref drop_text);
         mut List<String> drop_params = new List<String>();
         (borrow drop_params).push(new String(ref pointer));
         dropper = fn_pointer(ref g, ref format "{name}_drop", "void", ref drop_params);
@@ -6461,6 +6721,7 @@ private Val closure_value(borrow Gen g, ref Module module, ref Closure closure, 
     // The body is a function of its own.
     String ret_ll = ll(borrow g, ref module, ref ret, copy closure.ret.ty.span);
     FnState saved = enter_fn(borrow g, deep ret);
+    g.fn_name = new String(ref name);
     dbg_function(borrow g, "closure", copy span);
     own_tasks(borrow g, ref module, ref closure.body);
     mut List<String> list = new List<String>();
@@ -6502,7 +6763,7 @@ private Val closure_value(borrow Gen g, ref Module module, ref Closure closure, 
     String list_text = join_texts(ref list, ", ");
     String head = format "define internal {ret_ll} @{name}({list_text})";
     String text = leave_fn(borrow g, move saved, ref head, ref ret_ll);
-    (borrow g.code).push_str(ref text);
+    add_own_function(borrow g, ref name, ref head, ref text);
 
     String code = fn_pointer(ref g, ref name, ref ret_ll, ref types);
     String value = build(borrow g, ref pair, ref two_args(ref pointer, ref env, ref pointer, ref code));
@@ -6602,7 +6863,7 @@ private String expr2_c_callback(borrow Gen g, ref Module module, ref Expr arg, r
         unsupported(borrow g, ref format "handing `{name}` to a C function: its parameters and its result have to be numbers and pointers", copy span);
         return new String("null");
     }
-    String c = format "hkl_f_{name}";
+    String c = fn_c(ref name);
     request(borrow g, instance_of(copy at, ref c, Ty::Unknown, no_types()));
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     mut List<String> types = new List<String>();
@@ -6679,7 +6940,8 @@ private Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> seg
             if (ref g.globals).contains(ref global_key) {
                 Ty ty = expr2_global_ty(ref g, ref first);
                 String ll_type = ll(borrow g, ref module, ref ty, copy span);
-                String at = global_pointer(ref g, ref format "hkl_g_{first}", ref ll_type);
+                String global_symbol = sym(ref first);
+            String at = global_pointer(ref g, ref format "hkl_g_{global_symbol}", ref ll_type);
                 return call_value(borrow g, ref module, place(ref at, move ty), ref args, copy want, copy span);
             }
         }
@@ -6859,7 +7121,8 @@ private Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> seg
             return expr2_extern_call(borrow g, ref module, ref name, ref sig.params, deep sig.ret, move ops, copy has_more, move more, copy want, copy span);
         }
         String tail = suffix(borrow g, ref type_param_names(ref decl.generics), ref map, copy span);
-        String c = format "hkl_f_{first}{tail}";
+        String first_c = fn_c(ref first);
+        String c = format "{first_c}{tail}";
         if has_dynamic(ref decl) {
             return dynamic_call(borrow g, ref module, copy at, ref c, ref map, ref args, ref sig.params, move ops, deep sig.ret, copy want, copy span);
         }
@@ -7605,14 +7868,42 @@ private List<Part> dbg_members(ref Gen g, ref Module module, ref Ty ty) {
 
 // The options of a plain build: checks in, no debugger, only what `main` reaches.
 public GenOptions plain_options() {
-    return new GenOptions(true, false, new List<DebugFile>(), false);
+    return new GenOptions(true, false, new List<DebugFile>(), false, no_units(), false, true);
 }
 
-// Turns a checked module into LLVM IR.
+// Turns a checked module into LLVM IR: the whole program as one text, the text of
+// every unit, or both, as the options ask.
 public Generated generate(ref Module module, move TypeInfo info, ref List<BlockMode> block_modes, move GenOptions options) {
     mut Map<Span, Mode> modes = new Map<Span, Mode>();
     for (int i in 0..(ref block_modes).len()) {
         (borrow modes).insert(copy block_modes[i].span, copy block_modes[i].passing);
+    }
+    // The names that declarations have in the generated code, and the other way round.
+    mut Map<String, String> symbols = new Map<String, String>();
+    mut Map<String, String> by_symbol = new Map<String, String>();
+    for (int i in 0..(ref options.units.symbols).len()) {
+        String key = new String((ref options.units.symbols).key_at(copy i));
+        String value = new String((ref options.units.symbols).value_at(copy i));
+        (borrow by_symbol).insert(new String(ref value), new String(ref key));
+        (borrow symbols).insert(move key, move value);
+    }
+    gen_symbols = move symbols;
+    // The unit of every item: the innermost namespace or file it is in. The start of
+    // the program is a unit of its own, after all the others.
+    int program_unit = (ref options.units.names).len();
+    mut List<int> item_units = new List<int>();
+    for (int i in 0..(ref module.items).len()) {
+        int position = copy module.items[i].span.start;
+        mut int found = copy program_unit;
+        mut int found_start = -1;
+        for (int u in 0..(ref options.units.spans).len()) {
+            ref Span span = ref options.units.spans[u];
+            if span.start <= position && position < span.end && span.start >= found_start {
+                found = copy u;
+                found_start = copy span.start;
+            }
+        }
+        (borrow item_units).push(copy found);
     }
     mut Gen g = new Gen(
         new Map<String, int>(), new Map<String, int>(), new Map<String, int>(),
@@ -7621,12 +7912,12 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
         new Map<String, Ty>(),
         new Map<String, bool>(), new List<String>(), new List<String>(),
         move info, move modes, new List<Diag>(), move options,
-        new String(""), new String(""), new Map<String, String>(), new String(""), new String(""), new String(""), new String(""),
+        new List<Piece>(), new Map<String, int>(), new Map<String, String>(), new Map<String, String>(), move item_units, copy program_unit, move by_symbol, new String(""), 0, -1,
         new Map<String, bool>(), new List<Instance>(),
-        new String(""), new String(""), false, 0, 0,
+        new String(""), new String(""), false, 0,
         new List<List<GenLocal>>(), new List<GenLoop>(), void_ty(), Ty::Unknown, no_types(),
         new Map<String, String>(), false, new List<String>(), new List<String>(),
-        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), 0, new Map<String, LivePublisher>(), new String(""), new String(""), new String(""),
+        new Map<String, FnRef>(), false, new Span(0, 0), none, new String(""), new String(""), new Map<String, LivePublisher>(), new String(""), new String(""), new String(""),
         new List<String>(), new Map<int, String>(), new Map<String, String>(), new String(""), new String(""), 0);
     collect(borrow g, ref module);
     gen_module(borrow g, ref module);
@@ -7650,20 +7941,340 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
             }
             (borrow diags).push(move next);
         }
-        return new Generated(new String(""), move diags);
+        return new Generated(new String(""), new List<GenUnit>(), move diags);
     }
-    mut String start_text = preamble(ref g);
+    preamble(borrow g);
     String meta_text = metadata(borrow g);
     if (ref meta_text).len() > 0 {
-        (borrow start_text).push_str("declare void @llvm.dbg.declare(metadata, metadata, metadata)\n");
+        add_piece(borrow g, "llvm.dbg.declare", PieceKind::Intrinsic, -1, "", "declare void @llvm.dbg.declare(metadata, metadata, metadata)\n");
     }
-    String decls = replace(borrow g.decls, new String(""));
-    String strings = replace(borrow g.strings, new String(""));
-    String globals_ll = replace(borrow g.globals_ll, new String(""));
-    String externs = replace(borrow g.externs, new String(""));
-    String glue = replace(borrow g.glue, new String(""));
-    String code = replace(borrow g.code, new String(""));
-    return new Generated(format "; Generated by hklc.\n\n{decls}\n{strings}\n{globals_ll}\n{externs}\n{start_text}\n{glue}\n{code}\n{meta_text}", new List<Diag>());
+    // What every piece refers to, and what the first line of every function and the
+    // type of every module-level variable refer to.
+    mut List<List<int>> refs = new List<List<int>>();
+    mut List<List<int>> head_refs = new List<List<int>>();
+    // For every piece, the last list of references it was put into.
+    mut List<int> seen_by = new List<int>();
+    for (int i in 0..(ref g.pieces).len()) {
+        (borrow seen_by).push(-1);
+    }
+    for (int i in 0..(ref g.pieces).len()) {
+        if g.pieces[i].kind == PieceKind::Text {
+            (borrow refs).push(new List<int>());
+        } else {
+            (borrow refs).push(refs_in(ref g, ref g.pieces[i].text, copy i, i * 2, borrow seen_by));
+        }
+        if g.pieces[i].kind == PieceKind::Function || g.pieces[i].kind == PieceKind::Global {
+            (borrow head_refs).push(refs_in(ref g, ref g.pieces[i].head, copy i, i * 2 + 1, borrow seen_by));
+        } else {
+            (borrow head_refs).push(new List<int>());
+        }
+    }
+    mut String whole_text = new String("");
+    if g.options.whole {
+        // `main` and what it reaches; without a `main`, or when everything is asked
+        // for, every function of the program.
+        mut List<int> roots = new List<int>();
+        int main_piece = gen_index(ref g.piece_at, "main");
+        if main_piece >= 0 && !g.options.everything {
+            (borrow roots).push(copy main_piece);
+        } else {
+            for (int i in 0..(ref g.pieces).len()) {
+                bool code = g.pieces[i].kind == PieceKind::Function || g.pieces[i].kind == PieceKind::Global;
+                if code && g.pieces[i].home >= 0 {
+                    (borrow roots).push(copy i);
+                }
+            }
+        }
+        int program = copy g.program_unit;
+        List<int> marks = unit_marks(ref g, ref module, ref refs, ref head_refs, copy program, true, ref roots);
+        whole_text = unit_text(ref g, ref marks, copy program, true, "; Generated by hklc.\n");
+        (borrow whole_text).push_str(ref meta_text);
+    }
+    mut List<GenUnit> units = new List<GenUnit>();
+    if g.options.split {
+        for (int u in 0..(g.program_unit + 1)) {
+            mut List<int> roots = new List<int>();
+            for (int i in 0..(ref g.pieces).len()) {
+                bool code = g.pieces[i].kind == PieceKind::Function || g.pieces[i].kind == PieceKind::Global;
+                if code && g.pieces[i].home == u {
+                    (borrow roots).push(copy i);
+                }
+            }
+            if (ref roots).len() == 0 {
+                continue;
+            }
+            mut String name = new String("program");
+            if u < g.program_unit {
+                name = new String(ref g.options.units.names[u]);
+            }
+            List<int> marks = unit_marks(ref g, ref module, ref refs, ref head_refs, copy u, false, ref roots);
+            String text = unit_text(ref g, ref marks, copy u, false, ref format "; Generated by hklc: the unit {name}.\n");
+            (borrow units).push(new GenUnit(move name, move text));
+        }
+    }
+    return new Generated(move whole_text, move units, new List<Diag>());
+}
+
+// ----- putting the output together -----
+
+private bool is_ll_name_byte(copy uint8 b) {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$';
+}
+
+// The pieces a text refers to: by `@name`, and the named types by `%hkl_...`. `list`
+// tells this list from the others in `seen_by`, which says for every piece the list
+// it was put into last.
+private List<int> refs_in(ref Gen g, ref str text, copy int own_index, copy int list, borrow List<int> seen_by) {
+    mut List<int> out = new List<int>();
+    int size = (ref text).len();
+    mut int i = 0;
+    while i < size {
+        uint8 b = (ref text).byte(copy i);
+        bool global_name = b == '@';
+        bool type_name = b == '%' && i + 5 <= size && text[(i + 1)..(i + 5)] == "hkl_";
+        if !global_name && !type_name {
+            i += 1;
+            continue;
+        }
+        int from = if global_name { i + 1; } else { copy i; };
+        mut int end = i + 1;
+        while end < size && is_ll_name_byte((ref text).byte(copy end)) {
+            end += 1;
+        }
+        if end > from {
+            int found = gen_index(ref g.piece_at, ref text[from..end]);
+            if found >= 0 && found != own_index && seen_by[found] != list {
+                seen_by[found] = copy list;
+                (borrow out).push(copy found);
+            }
+        }
+        i = copy end;
+    }
+    return out;
+}
+
+// The file of a unit, or -1 for the start of the program.
+private int unit_file(ref Gen g, copy int unit) {
+    if unit >= 0 && unit < (ref g.options.units.files).len() {
+        return copy g.options.units.files[unit];
+    }
+    return -1;
+}
+
+// Which of the declarations of a C function a unit uses: the one of its own file,
+// else the one of the built-in file, else the first.
+private int extern_variant(ref Gen g, ref Module module, copy int first, copy int unit) {
+    int file = unit_file(ref g, copy unit);
+    mut int at = copy first;
+    while at >= 0 {
+        if file >= 0 && unit_file(ref g, copy g.pieces[at].unit) == file {
+            return at;
+        }
+        at = copy g.pieces[at].next;
+    }
+    at = copy first;
+    while at >= 0 {
+        if unit_file(ref g, copy g.pieces[at].unit) == module.builtin_file {
+            return at;
+        }
+        at = copy g.pieces[at].next;
+    }
+    return first;
+}
+
+// What a unit has of every piece: 0 nothing, 1 the piece itself, 2 a declaration of
+// it, 3 nothing because another declaration of the same C function was taken.
+// `roots` are the pieces it starts from; with `whole`, every piece that is used is
+// in it, as for a program in one text.
+private List<int> unit_marks(ref Gen g, ref Module module, ref List<List<int>> refs, ref List<List<int>> head_refs, copy int unit, copy bool whole, ref List<int> roots) {
+    mut List<int> marks = new List<int>();
+    for (int i in 0..(ref g.pieces).len()) {
+        (borrow marks).push(0);
+    }
+    mut List<int> work = new List<int>();
+    for (int i in 0..(ref roots).len()) {
+        marks[roots[i]] = 1;
+        (borrow work).push(copy roots[i]);
+    }
+    while (ref work).len() > 0 {
+        int at = (borrow work).remove((ref work).len() - 1);
+        for (int k in 0..(ref refs[at]).len()) {
+            int used = copy refs[at][k];
+            if marks[used] != 0 {
+                continue;
+            }
+            PieceKind kind = copy g.pieces[used].kind;
+            if kind == PieceKind::Extern {
+                int chosen = extern_variant(ref g, ref module, copy used, copy unit);
+                if marks[chosen] == 0 {
+                    marks[chosen] = 2;
+                }
+                // The others are not taken, whatever is asked later.
+                marks[used] = if chosen == used { 2; } else { 3; };
+                continue;
+            }
+            if kind == PieceKind::Intrinsic {
+                marks[used] = 2;
+                continue;
+            }
+            bool elsewhere = g.pieces[used].home >= 0 && g.pieces[used].home != unit;
+            if !whole && elsewhere && (kind == PieceKind::Function || kind == PieceKind::Global) {
+                // Declared here; its types are needed for that.
+                marks[used] = 2;
+                for (int t in 0..(ref head_refs[used]).len()) {
+                    int ty = copy head_refs[used][t];
+                    if marks[ty] == 0 {
+                        marks[ty] = 1;
+                        (borrow work).push(copy ty);
+                    }
+                }
+                continue;
+            }
+            marks[used] = 1;
+            (borrow work).push(copy used);
+        }
+    }
+    return marks;
+}
+
+// The number after the last space of a text.
+private int number_after_space(ref str text) {
+    mut int at = (ref text).len();
+    while at > 0 && (ref text).byte(at - 1) != ' ' {
+        at -= 1;
+    }
+    mut int value = 0;
+    for (int i in at..(ref text).len()) {
+        value = value * 10 + ((ref text).byte(copy i) as int - '0');
+    }
+    return value;
+}
+
+// Whether linking keeps one of several copies through a comdat: not on macOS,
+// whose object files have none and keep one copy anyway.
+private bool uses_comdats() {
+    return !on_macos();
+}
+
+// The text of a unit: what `marks` says it has, each part in order of the names.
+private String unit_text(ref Gen g, ref List<int> marks, copy int unit, copy bool whole, ref str header) {
+    // The names of what goes into each part, with the number of the piece after them.
+    mut List<String> types = new List<String>();
+    mut List<String> comdats = new List<String>();
+    mut List<String> texts = new List<String>();
+    mut List<String> globals = new List<String>();
+    mut List<String> tables = new List<String>();
+    mut List<String> declares = new List<String>();
+    mut List<String> helpers = new List<String>();
+    mut List<String> functions = new List<String>();
+    for (int i in 0..(ref marks).len()) {
+        int mark = copy marks[i];
+        if mark != 1 && mark != 2 {
+            continue;
+        }
+        ref Piece piece = ref g.pieces[i];
+        ref String piece_name = ref piece.name;
+        String entry = format "{piece_name} {i}";
+        if mark == 2 {
+            (borrow declares).push(move entry);
+            continue;
+        }
+        if piece.kind == PieceKind::Type {
+            (borrow types).push(move entry);
+        } else if piece.kind == PieceKind::Text {
+            (borrow texts).push(move entry);
+        } else if piece.kind == PieceKind::Global {
+            (borrow globals).push(move entry);
+        } else if piece.kind == PieceKind::Table {
+            if !whole && uses_comdats() {
+                (borrow comdats).push(new String(ref entry));
+            }
+            (borrow tables).push(move entry);
+        } else if piece.kind == PieceKind::Helper {
+            (borrow helpers).push(move entry);
+        } else if piece.kind == PieceKind::Function {
+            if !whole && piece.home < 0 && uses_comdats() {
+                (borrow comdats).push(new String(ref entry));
+            }
+            (borrow functions).push(move entry);
+        } else {
+            (borrow declares).push(move entry);
+        }
+    }
+    mut String out = new String(ref header);
+    (borrow out).push_str("\n");
+    mut List<List<String>> parts = new List<List<String>>();
+    (borrow parts).push(move types);
+    (borrow parts).push(move comdats);
+    (borrow parts).push(move texts);
+    (borrow parts).push(move globals);
+    (borrow parts).push(move tables);
+    (borrow parts).push(move declares);
+    (borrow parts).push(move helpers);
+    (borrow parts).push(move functions);
+    for (int part in 0..(ref parts).len()) {
+        (borrow parts[part]).sort();
+        for (int k in 0..(ref parts[part]).len()) {
+            int index = number_after_space(ref parts[part][k]);
+            ref Piece piece = ref g.pieces[index];
+            if part == 1 {
+                ref String piece_name = ref piece.name;
+                (borrow out).push_str(ref format "${piece_name} = comdat any\n");
+            } else {
+                (borrow out).push_str(ref piece_text(ref piece, copy marks[index], copy unit, copy whole));
+            }
+        }
+        (borrow out).push_str("\n");
+    }
+    return out;
+}
+
+// How a piece is written into a unit: itself (`mark` 1) or a declaration of it (2).
+private String piece_text(ref Piece piece, copy int mark, copy int unit, copy bool whole) {
+    ref String name = ref piece.name;
+    str tls = if piece.tls { "thread_local "; } else { ""; };
+    str comdat = if uses_comdats() { ", comdat"; } else { ""; };
+    str fn_comdat = if uses_comdats() { " comdat"; } else { ""; };
+    if piece.kind == PieceKind::Global {
+        ref String ty = ref piece.head;
+        if mark == 2 {
+            return format "@{name} = external {tls}global {ty}\n";
+        }
+        if whole {
+            return format "@{name} = internal {tls}global {ty} zeroinitializer\n";
+        }
+        return format "@{name} = {tls}global {ty} zeroinitializer\n";
+    }
+    if piece.kind == PieceKind::Table {
+        ref String value = ref piece.text;
+        if whole {
+            return format "@{name} = internal {value}\n";
+        }
+        return format "@{name} = linkonce_odr {value}{comdat}\n";
+    }
+    if piece.kind != PieceKind::Function {
+        return new String(ref piece.text);
+    }
+    str internal = "define internal ";
+    str head = (ref piece.head).as_str();
+    bool plain = (ref head).len() >= (ref internal).len() && head[0..(ref internal).len()] == internal;
+    if !plain {
+        return new String(ref piece.text);
+    }
+    str signature = head[(ref internal).len()..(ref head).len()];
+    if mark == 2 {
+        return format "declare {signature}\n";
+    }
+    if whole {
+        return new String(ref piece.text);
+    }
+    str text = (ref piece.text).as_str();
+    str rest = text[(ref head).len()..(ref text).len()];
+    if piece.home < 0 {
+        // Several units have it; the linker keeps one.
+        return format "define linkonce_odr {signature}{fn_comdat}{rest}";
+    }
+    return format "define {signature}{rest}";
 }
 
 // ===== tasks: `invoke` and `wait` =====
@@ -8226,10 +8837,9 @@ private Val task_start(borrow Gen g, ref Module module, ref Captured captured, r
     }
 
     // The task.
-    g.tasks += 1;
-    int number = copy g.tasks;
-    String name = format "hkl_task_{number}";
+    String name = kid_name(borrow g, "task");
     FnState saved = enter_fn(borrow g, void_ty());
+    g.fn_name = new String(ref name);
     call(borrow g, "void", "@hkl_task_start", ref no_args());
     mut List<Arg> args = new List<Arg>();
     for (int i in 0..(ref captured.params).len()) {
@@ -8299,8 +8909,9 @@ private Val task_start(borrow Gen g, ref Module module, ref Captured captured, r
     }
     call(borrow g, "void", "@hkl_f_hkl_dealloc", ref one_arg(ref pointer, "%record"));
     call(borrow g, "void", "@hkl_task_end", ref no_args());
-    String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pointer} %env, {pointer} %record)", "void");
-    (borrow g.code).push_str(ref text);
+    String head = format "define internal void @{name}({pointer} %env, {pointer} %record)";
+    String text = leave_fn(borrow g, move saved, ref head, "void");
+    add_own_function(borrow g, ref name, ref head, ref text);
 
     // The start.
     String pair = format "{{ {pointer}, {pointer} }}";
@@ -8384,7 +8995,8 @@ private int live_count(ref Gen g, ref Module module, ref str callee) {
 // value (what it captured first).
 private String routine_shown_code(borrow Gen g, ref str first, ref str c, ref List<String> types, ref str ret_ll, copy int live_values) {
     String pointer = p(ref g);
-    String name = format "hkl_shown_{first}";
+    String first_symbol = sym(ref first);
+    String name = format "hkl_shown_{first_symbol}";
     mut List<String> all = deep types;
     (borrow all).push(new String(ref pointer));
     if mark_emitted(borrow g, ref name) {
@@ -8411,8 +9023,9 @@ private String routine_shown_code(borrow Gen g, ref str first, ref str c, ref Li
             ret_ins(borrow g, ref format "{ret_ll} {result}");
         }
         String list_text = join_texts(ref list, ", ");
-        String text = leave_fn(borrow g, move saved, ref format "define internal {ret_ll} @{name}({list_text})", ref ret_ll);
-        (borrow g.code).push_str(ref text);
+        String head = format "define internal {ret_ll} @{name}({list_text})";
+        String text = leave_fn(borrow g, move saved, ref head, ref ret_ll);
+        add_shared_function(borrow g, ref name, ref head, ref text);
     }
     return fn_pointer(ref g, ref name, ref ret_ll, ref all);
 }
@@ -8422,7 +9035,8 @@ private String routine_shown_code(borrow Gen g, ref str first, ref str c, ref Li
 // code above.
 private String routine_starts_code(borrow Gen g, ref Module module, ref FnDecl decl, ref str first, copy Span span) {
     String pointer = p(ref g);
-    String name = format "hkl_starts_{first}";
+    String first_symbol = sym(ref first);
+    String name = format "hkl_starts_{first_symbol}";
     mut List<String> params = new List<String>();
     (borrow params).push(new String(ref pointer));
     if mark_emitted(borrow g, ref name) {
@@ -8454,8 +9068,9 @@ private String routine_starts_code(borrow Gen g, ref Module module, ref FnDecl d
             none => {}
         }
         drops_down_to(borrow g, ref module, 0);
-        String text = leave_fn(borrow g, move saved, ref format "define internal void @{name}({pointer} %lives)", "void");
-        (borrow g.code).push_str(ref text);
+        String head = format "define internal void @{name}({pointer} %lives)";
+        String text = leave_fn(borrow g, move saved, ref head, "void");
+        add_shared_function(borrow g, ref name, ref head, ref text);
     }
     return fn_pointer(ref g, ref name, "void", ref params);
 }

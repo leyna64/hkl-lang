@@ -1,0 +1,11 @@
+check: 0
+tests/cases/units_global_order/main.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+set first
+set count
+main 5 6 5
+released fourth
+released third
+released second
+--- messages

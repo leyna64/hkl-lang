@@ -1,0 +1,14 @@
+check: 0
+tests/cases/units_tasks/main.hkl: ok, 1 declarations
+--- messages
+worker.hkl:5:5: warning: `seen` is a `mut` module-level variable, and every task has its own: what this routine does to it is not seen by other tasks
+   |
+ 5 |     seen += n;
+   |     ^^^^
+
+--- run: 0
+101 102 103 5
+15 15
+1560 15
+55
+--- messages

@@ -73,7 +73,9 @@ File`, `hkl: Run File` and `hkl: Debug File`.
 
 - Programs are built into a `build` folder next to the main file: `main.exe`,
   `main-debug.exe`. Nothing else is left there: the LLVM IR the compiler generates
-  on the way is removed after the build. Files are saved before a build.
+  on the way is removed after the build. The compiled units go into the compiler's
+  cache, shared by all programs (`hklc cache` says where; see "The compiler" in
+  `SPEC.md`). Files are saved before a build.
 - If the build fails, the compiler's messages are shown in the "hkl" output.
 - F5 hands the built program to a debugger for native code, because hkl compiles
   to native code through LLVM: the C/C++ extension (`ms-vscode.cpptools`) or CodeLLDB

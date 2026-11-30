@@ -1,0 +1,9 @@
+import util;
+
+public int area(copy int side) {
+    return side * side + helper();
+}
+
+public str label() {
+    return util::label();
+}

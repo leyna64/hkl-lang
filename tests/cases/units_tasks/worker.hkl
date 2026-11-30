@@ -1,0 +1,19 @@
+// Every task has its own `seen`, which starts at 100.
+private mut int seen = 100;
+
+public routine int work(copy int n) {
+    seen += n;
+    return seen;
+}
+
+public int seen_here() {
+    return seen;
+}
+
+public void set_seen(copy int value) {
+    seen = copy value;
+}
+
+public int square(copy int n) {
+    return n * n;
+}

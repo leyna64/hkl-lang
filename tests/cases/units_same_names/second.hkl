@@ -1,0 +1,25 @@
+private int helper() {
+    return 4;
+}
+
+private int counter = 400;
+
+private type Box {
+    int value;
+    int other;
+}
+
+public int report() {
+    Box box = new Box(7, 8);
+    return helper() + counter + box.value + box.other;
+}
+
+public namespace inner {
+    private int helper() {
+        return 40;
+    }
+
+    public int report() {
+        return helper() * 2 + counter;
+    }
+}

@@ -1,0 +1,25 @@
+// Routines of one unit started as tasks from others, and `mut` module-level variables
+// of another unit, which every task has for itself and which start with their
+// declared value in each task.
+
+import std::io;
+import std::string;
+import worker;
+import boss;
+
+int main() {
+    set_seen(5);
+    group tasks;
+    mut int[3] results = [0; 3];
+    for (int i in 0..3) {
+        results[i] = invoke work(i + 1) in tasks;
+    }
+    wait tasks;
+    println(ref format "{results[0]} {results[1]} {results[2]} {seen_here()}");
+    // Called here, not as a task: it sees what this task has.
+    int direct = work(10);
+    println(ref format "{direct} {seen_here()}");
+    println(ref format "{boss::start(4)} {seen_here()}");
+    println(ref format "{boss::squares(6)}");
+    return 0;
+}

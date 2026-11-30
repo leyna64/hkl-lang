@@ -62,11 +62,15 @@ public type Loaded {
     public List<Diag> errors;
     // What the packages of the program ask to be linked with it.
     public Link link;
+    // The units the program is compiled in: its files and its namespaces.
+    public CodeUnits units;
 }
 
 // A package: a directory of modules, and the other packages it may import from.
 private type Package {
     String root;
+    // What `name = "..."` in `hkl.toml` says, or an empty text.
+    String name;
     // The packages named under `[dependencies]` in `hkl.toml`.
     List<Dependency> dependencies;
     Link link;
@@ -218,6 +222,7 @@ private void quoted_entries(ref str value, ref str root, copy bool below_root, b
 private Package open_package(move String root) {
     mut List<Dependency> dependencies = new List<Dependency>();
     mut Link link = new Link(new List<String>(), new List<String>(), new List<String>());
+    mut String package_name = new String("");
     mut String text = new String("");
     if read_into(ref join_path(ref root, manifest), borrow text) {
         mut String section = new String("");
@@ -239,6 +244,14 @@ private Package open_package(move String root) {
             }
             str name = trim(line[0..equals]);
             str value = line[equals + 1..(ref line).len()];
+            // `name = "app"`, at the top or under `[package]`.
+            if name == "name" && ((ref section).len() == 0 || (ref section).equals("[package]")) {
+                List<str> quoted = split(ref value, '"');
+                if (ref quoted).len() >= 2 {
+                    package_name = new String(ref quoted[1]);
+                }
+                continue;
+            }
             if (ref section).equals("[link]") {
                 // `key = ["a", "b"]`: every text between quotes is one entry.
                 if name == "libraries" {
@@ -272,7 +285,103 @@ private Package open_package(move String root) {
             }
         }
     }
-    return new Package(move root, move dependencies, move link);
+    return new Package(move root, move package_name, move dependencies, move link);
+}
+
+// ----- units -----
+
+// A part of a unit's name: only the signs a name may have.
+private String unit_part(ref str text) {
+    mut String out = new String("");
+    for (int i in 0..(ref text).len()) {
+        uint8 b = (ref text).byte(copy i);
+        bool fits = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+        if fits {
+            (borrow out).push_byte(copy b);
+        } else {
+            (borrow out).push_byte('_');
+        }
+    }
+    if (ref out).len() == 0 {
+        return new String("_");
+    }
+    return out;
+}
+
+// The name of every package as units show it: what `hkl.toml` calls it, else the
+// name of its directory. Two packages of one program never get the same one.
+private List<String> package_names(ref List<Package> packages) {
+    mut List<String> out = new List<String>();
+    for (int i in 0..(ref packages).len()) {
+        mut String name = new String(ref packages[i].name);
+        if (ref name).len() == 0 {
+            String root_text = plain_path(ref packages[i].root);
+            str root = (ref root_text).as_str();
+            int slash = last_slash(ref root);
+            str last = root[(slash + 1)..(ref root).len()];
+            if (ref last).len() > 0 && last != "." && last != ".." && !ends_with(ref last, ":") {
+                name = new String(ref last);
+            } else {
+                name = new String("main");
+            }
+        }
+        mut String part = unit_part(ref name);
+        // `std` is the standard library.
+        if (ref part).equals("std") {
+            part = new String("std_");
+        }
+        mut String unique = new String(ref part);
+        mut int extra = 2;
+        while (ref out).contains(ref unique) {
+            unique = format "{part}_{extra}";
+            extra += 1;
+        }
+        (borrow out).push(move unique);
+    }
+    return out;
+}
+
+// A text without its last four bytes: a path without `.hkl`.
+private String without_ending(ref str text) {
+    return new String(text[0..((ref text).len() - 4)]);
+}
+
+// The unit of a file: its package, then the path of the module in the package with
+// `.` between the parts. `std.list` for a module of the standard library.
+private String file_unit(ref str key, ref str path, copy int package, ref List<Package> packages, ref List<String> names) {
+    if package < 0 {
+        mut str module_name = copy key;
+        if starts_with(ref key, "std:") {
+            module_name = key[4..(ref key).len()];
+        }
+        String part = unit_part(ref module_name);
+        return format "std.{part}";
+    }
+    String file = plain_path(ref slashes(ref path));
+    String root = plain_path(ref slashes(ref packages[package].root));
+    mut String inside = new String(ref file);
+    String prefix = format "{root}/";
+    if (ref root).len() > 0 && starts_with(ref file, ref prefix) {
+        str whole = (ref file).as_str();
+        inside = new String(whole[(ref prefix).len()..(ref whole).len()]);
+    } else if (ref root).len() > 0 && !(ref root).equals(".") {
+        int slash = last_slash(ref file);
+        str whole = (ref file).as_str();
+        inside = new String(whole[(slash + 1)..(ref whole).len()]);
+    }
+    if ends_with(ref inside, ".hkl") {
+        inside = new String(ref without_ending(ref inside));
+    }
+    mut String out = new String(ref names[package]);
+    List<str> parts = split(ref inside, '/');
+    for (int i in 0..(ref parts).len()) {
+        if (ref parts[i]).len() == 0 || parts[i] == "." {
+            continue;
+        }
+        (borrow out).push_str(".");
+        (borrow out).push_str(ref unit_part(ref parts[i]));
+    }
+    return out;
 }
 
 // Reads a file into `text`. Gives false if it cannot be read.
@@ -428,7 +537,7 @@ public Loaded load(ref str main_file) {
     if !file_exists(ref main_path) {
         mut List<Diag> unread = new List<Diag>();
         (borrow unread).push(problem(ref format "cannot read `{main_file}`", new Span(0, 0)));
-        return new Loaded(new List<SourceFile>(), module_of(new List<Item>()), move unread, no_link());
+        return new Loaded(new List<SourceFile>(), module_of(new List<Item>()), move unread, no_link(), no_units());
     }
     mut String dir = new String(".");
     if has_parent(ref main_path) && last_slash(ref main_path) >= 0 {
@@ -450,6 +559,8 @@ public Loaded load(ref str main_file) {
     (borrow queue).push(new Pending(new String("main"), new String(ref main_file), new String(ref main_path), false, 0));
     (borrow queue).push(std_pending("builtin", "builtin"));
     mut int next_start = 0;
+    // What the unit of every file is named after.
+    mut List<Pending> read_files = new List<Pending>();
 
     while (ref queue).len() > 0 {
         Pending pending = (borrow queue).remove(0);
@@ -472,6 +583,7 @@ public Loaded load(ref str main_file) {
         // has no such place.
         parse_in(ref text, copy start, ref dir_of(ref pending.path), pending.package >= 0, borrow items, borrow errors);
         (borrow sources).push(new SourceFile(new String(ref pending.name), copy start, move text));
+        (borrow read_files).push(new Pending(new String(ref pending.key), new String(ref pending.name), new String(ref pending.path), copy pending.embedded, copy pending.package));
         (borrow indices).insert(new String(ref pending.key), (ref files).len());
         (borrow names).push(new String(ref pending.name));
 
@@ -522,7 +634,7 @@ public Loaded load(ref str main_file) {
         }
     }
     if (ref errors).len() > 0 {
-        return new Loaded(move sources, module_of(new List<Item>()), move errors, no_link());
+        return new Loaded(move sources, module_of(new List<Item>()), move errors, no_link(), no_units());
     }
 
     // Everything the packages of the program want linked, the main package first.
@@ -546,9 +658,19 @@ public Loaded load(ref str main_file) {
     if (ref indices).contains(ref builtin_key) {
         builtin_file = (ref indices).at(ref builtin_key);
     }
-    link(borrow files, copy builtin_file, ref names, borrow errors);
+    // Every file is a unit of compiled code, named after its package and module.
+    List<String> package_list = package_names(ref packages);
+    mut List<String> file_units = new List<String>();
+    mut List<Span> file_spans = new List<Span>();
+    for (int i in 0..(ref read_files).len()) {
+        ref Pending read = ref read_files[i];
+        (borrow file_units).push(file_unit(ref read.key, ref read.path, copy read.package, ref packages, ref package_list));
+        int start = copy sources[i].start;
+        (borrow file_spans).push(new Span(copy start, start + (ref sources[i].text).len() + 1));
+    }
+    CodeUnits units = link_units(borrow files, copy builtin_file, ref names, ref file_units, ref file_spans, borrow errors);
     if (ref errors).len() > 0 {
-        return new Loaded(move sources, module_of(new List<Item>()), move errors, move asked_link);
+        return new Loaded(move sources, module_of(new List<Item>()), move errors, move asked_link, no_units());
     }
 
     mut List<Item> items = new List<Item>();
@@ -566,7 +688,7 @@ public Loaded load(ref str main_file) {
         move_all(borrow files[i].items, borrow items);
     }
     Module module = new Module(move items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>());
-    return new Loaded(move sources, move module, move errors, move asked_link);
+    return new Loaded(move sources, move module, move errors, move asked_link, move units);
 }
 
 private List<String>? copy_listed(ref List<String>? names) {

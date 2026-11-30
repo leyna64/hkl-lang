@@ -1,0 +1,5 @@
+[package]
+name = "geo"
+
+[dependencies]
+shapes = "shapes"

@@ -836,7 +836,10 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             // `hklc check` accepts it.
             if lsp_only_warnings(ref diags) {
                 TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>()));
-                mut Generated made = generate(ref module, move info, ref resolved.block_modes, plain_options());
+                // Only what it says is wanted, not the code itself.
+                mut GenOptions options = plain_options();
+                options.whole = false;
+                mut Generated made = generate(ref module, move info, ref resolved.block_modes, move options);
                 for (int i in 0..(ref made.diags).len()) {
                     made.diags[i].is_warning = true;
                 }

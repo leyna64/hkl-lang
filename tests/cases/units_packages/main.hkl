@@ -1,0 +1,17 @@
+// A program and a package it depends on, each with a module `util` that has a
+// `helper` and a `Point`, and both packages called `geo` in their `hkl.toml`. Every
+// one of them is a unit of its own, with names of its own.
+
+import std::io;
+import std::string;
+import util;
+import shapes;
+import shapes::util as theirs;
+
+int main() {
+    util::Point here = new util::Point(1, 2);
+    theirs::Point there = theirs::origin();
+    println(ref format "{util::helper()} {theirs::helper()} {shapes::area(3)}");
+    println(ref format "{here.x} {here.y} {there.x} {there.y} {util::label()} {shapes::label()}");
+    return 0;
+}

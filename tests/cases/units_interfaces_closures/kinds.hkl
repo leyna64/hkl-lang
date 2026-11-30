@@ -1,0 +1,44 @@
+import shape;
+
+public type Square {
+    public int side;
+}
+
+extend Square with Shape {
+    int area(ref self) {
+        return self.side * self.side;
+    }
+
+    int sides(ref self) {
+        return 4;
+    }
+}
+
+public namespace round {
+    type Circle {
+        int radius;
+    }
+
+    extend Circle with Shape {
+        int area(ref self) {
+            return 3 * self.radius * self.radius;
+        }
+    }
+
+    public heap<Shape> make(copy int radius) {
+        return heap new Circle(copy radius);
+    }
+}
+
+// A closure that owns what it captures can leave the function that makes it.
+public heap<function<int(copy int)>> adder(copy int amount) {
+    return heap function int(copy int x) with (copy amount) { return x + amount; };
+}
+
+public int twice(copy int x) {
+    return x * 2;
+}
+
+public int apply(copy function<int(copy int)> f, copy int x) {
+    return f(copy x);
+}

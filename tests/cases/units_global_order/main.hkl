@@ -1,0 +1,20 @@
+// Module-level variables of several units get their values in the order they are
+// declared, a namespace in the middle of a file included, and are released the
+// other way round when `main` returns.
+
+import std::io;
+import std::string;
+import other;
+
+int first = note("first");
+
+namespace middle {
+    public Noisy second = new Noisy(new String("second"));
+}
+
+Noisy third = new Noisy(new String("third"));
+
+int main() {
+    println(ref format "main {first} {(ref middle::second.name).len()} {other::count}");
+    return 0;
+}

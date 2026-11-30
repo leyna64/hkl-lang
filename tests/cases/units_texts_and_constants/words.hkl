@@ -1,0 +1,21 @@
+public namespace limits {
+    public const int high = 41;
+    public const int size = 3;
+}
+
+public const str name = "words";
+
+public str greeting() {
+    return "hello";
+}
+
+// Signs that a text written into the generated code has to spell out.
+public str odd() {
+    return "tab:\t quote:\" backslash:\\ percent:% at:@hkl_f_main end";
+}
+
+public namespace quoted {
+    public str line() {
+        return "\"hello\" from a namespace";
+    }
+}

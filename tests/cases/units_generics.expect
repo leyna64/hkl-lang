@@ -1,0 +1,12 @@
+check: 0
+tests/cases/units_generics/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+42 main
+7 made 7
+99 other
+3 made 3
+100 next
+100 5
+keep was called 10 times
+--- messages

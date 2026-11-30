@@ -1,0 +1,28 @@
+import std::list;
+import std::string;
+
+public interface Shape {
+    int area(ref self);
+    int sides(ref self) {
+        return 0;
+    }
+}
+
+public int total(ref List<heap<Shape>> shapes) {
+    mut int sum = 0;
+    for (int i in 0..(ref shapes).len()) {
+        sum += (ref shapes[i]).area();
+    }
+    return sum;
+}
+
+public String described(ref Shape shape) {
+    return format "{(ref shape).area()}/{(ref shape).sides()}";
+}
+
+// Calls `visit` once for every side.
+public void each_side(ref Shape shape, copy function<void(copy int)> visit) {
+    for (int i in 0..(ref shape).sides()) {
+        visit(i + 1);
+    }
+}

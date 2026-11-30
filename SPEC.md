@@ -1326,14 +1326,20 @@ The compiler generates LLVM IR and has clang turn it into a program:
 
 - The IR is an in-between step that nobody needs to see. It is written where temporary
   files go and removed after the build; the only thing a build leaves is the program
-  (and, for `--debug`, what the debugger needs). `hklc build --keep-llvm` leaves it
-  next to the program as `program.ll`, and `hklc emit-llvm` prints it.
-- That one piece of IR is the whole program: the runtime (memory, output, the checks
-  that stop a program) is hkl code in the built-in declarations and is compiled along
-  with everything else. The only thing a program is linked with is the C library.
-- Only what the program uses is generated: `main`, the values of the module-level
-  variables, and everything those reach. A function that nothing calls is checked like
-  any other, but no code is made for it.
+  (and, for `--debug`, what the debugger needs). `hklc build --keep-llvm` leaves the IR
+  of the whole program next to it as `program.ll`, and `hklc emit-llvm` prints it.
+- A program is compiled in units: every file is one, and so is every
+  `namespace name { ... }` in a file (one inside another is a unit of its own too). Each
+  unit becomes IR and an object file of its own; clang compiles them at the same time,
+  and they are linked into the program. How that works is described under "The
+  compiler".
+- The runtime (memory, output, the checks that stop a program) is hkl code in the
+  built-in declarations and is compiled like everything else, as the unit
+  `std.builtin`. The only thing a program is linked with is the C library.
+- Every function without generic parameters is compiled, in the unit that declares
+  it, whether the program calls it or not; the linker leaves out what nothing uses.
+  Generic code is compiled where it is used: each unit that uses `List<Token>`, or
+  `max` for `int`, has its own copy, and the linker keeps one.
 
 - clang is the only tool needed. The IR is written for the LLVM the clang on the
   machine has: `ptr` for every pointer from LLVM 15 on, `i8*` with casts before that.
@@ -1522,11 +1528,59 @@ The compiler is written in hkl. Its source is the package in `src/`.
   others), name resolution, putting in constants, aliases, `format` and `auto`, the type checker, the
   borrow checker, and code generation to LLVM IR, which clang compiles. A program
   relies on the C library and nothing else; the runtime is written in hkl, in
-  `std/builtin.hkl`.
+  `std/builtin.hkl`. Checking is done for the whole program at once; only compiling
+  is done unit by unit.
+- **Units.** Every file and every `namespace` block is a unit, named after its
+  package, the path of its module in the package and its namespaces:
+  `app.geometry.shapes`, `app.geometry.shapes$geo`, `std.list`. The package's name is
+  what `name = "..."` in its `hkl.toml` says, else the name of its directory; two
+  packages of one program with the same name get `_2`, `_3`, ... in the order they
+  are found. In the generated code, a declaration is named after its unit and its
+  name as written (`hkl_f_app.geometry.shapes$geo.area`), so the name never depends on
+  what other files declare; the built-in declarations, the `main` of the program and
+  C functions keep their names. The start of the program (the C `main`, and what gives
+  the module-level variables their values and releases them) is a unit of its own,
+  `program`.
+- **What a unit holds.** Its own functions, methods (those of an `extend` block
+  belong to the unit of the block), closures and tasks, and its module-level variables,
+  each with a function that gives it its value. The types it uses, the texts written
+  in it, and the generic code, interface tables and functions that release, copy and
+  compare values that it uses are in it too: such shared code is in every unit that
+  uses it (`linkonce_odr`, with a comdat where the object files have them), and the
+  linker keeps one copy. What another unit declares is only declared. So the IR of a
+  unit depends on its own source and on the declarations it uses from others, and on
+  nothing else: changing the body of a function in one file changes no other unit,
+  unless that unit uses generic code of the file.
+- **The cache.** The object file of a unit is kept in a cache under a key made from
+  the unit's IR, the options that change what clang makes of it (`--release`, the
+  target, the form of pointers, the command that starts clang) and what
+  `clang --version` says. The same IR always gives the same object, so nothing else
+  has to be tracked, and an object of the cache is never out of date. Only the units
+  that the cache does not have are compiled, as many at a time as the machine has
+  processors; then all objects are linked. The cache is a directory of the user's,
+  shared by every program, so the units of the standard library are compiled once on
+  a machine: what `HKL_CACHE` names, else `%LOCALAPPDATA%\hkl\cache` on Windows and
+  `$XDG_CACHE_HOME/hkl` or `~/.cache/hkl` elsewhere. An object is written under a
+  name of its own and then renamed, so compilers that run at the same time never see
+  half of one. The cache also remembers what clang says about its version (under the
+  path and size of its program) and which linker it starts with which words, so a
+  build that finds everything in the cache does not start clang at all (unless C
+  files of `[link]` are compiled along); if the remembered linker fails, clang links
+  instead, and it is asked again the next time.
+  Nothing is ever removed from the cache by itself: `hklc cache clear` empties it.
 - **Commands.** `check`, `emit-llvm`, `build [-o exe]`, `run`, with `--release`,
-  `--debug`, `--shared-libc` and `--keep-llvm`. Each stage can also print its result in
-  a fixed form: `tokens`, `tree`, `linked`, `resolved`, `expanded`, `typed`, `borrowed`,
-  `ir`.
+  `--debug`, `--shared-libc` and `--keep-llvm`. `--no-cache` compiles every unit and
+  leaves the cache alone, and so does the environment variable `HKL_NO_CACHE` set to
+  anything but `0`; `--verbose` says of every unit whether it was compiled or came
+  from the cache, and how long the steps took. `hklc cache` says where the cache is,
+  how many compiled units it holds and how big they are; `hklc cache clear` empties
+  it. A `--debug` build compiles the whole program as one text, as its debug
+  information belongs to the whole program, and does not use the cache. Each stage
+  can also print its result in a fixed form: `tokens`, `tree`, `linked`, `resolved`,
+  `expanded`, `typed`, `borrowed`, `ir`. `ir` prints the whole program as one text
+  that clang can compile by itself, which is what `bootstrap/` holds;
+  `hklc ir --units <dir> file.hkl` writes the text of every unit into `<dir>`, one
+  `.ll` file per unit, the way a build compiles them.
 - **The standard library** is part of the compiler (`embed`); if `HKL_STD` names a
   directory, it is read from there instead.
 - **Tests.** `tests/cases` holds programs, each with a `.expect` file that says what

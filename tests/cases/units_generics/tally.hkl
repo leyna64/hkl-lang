@@ -1,0 +1,33 @@
+import std::list;
+import std::string;
+
+// How often `keep` ran, for every type it was used with.
+private mut int kept = 0;
+
+public T keep<T>(move T value) {
+    kept += 1;
+    return value;
+}
+
+public int calls() {
+    return kept;
+}
+
+public type Pair<A, B> {
+    public A first;
+    public B second;
+}
+
+public Pair<int, String> make_pair(copy int number) {
+    return new Pair<int, String>(keep(copy number), keep(format "made {number}"));
+}
+
+public int biggest<B>(ref List<Pair<int, B>> pairs) {
+    mut int most = 0;
+    for (Pair<int, B> pair in ref pairs) {
+        if pair.first > most {
+            most = copy pair.first;
+        }
+    }
+    return most;
+}

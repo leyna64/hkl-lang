@@ -1,0 +1,12 @@
+import std::list;
+import std::string;
+import tally;
+
+public void add_pairs(borrow List<Pair<int, String>> pairs) {
+    (borrow pairs).push(new Pair<int, String>(keep(99), keep(new String("other"))));
+    (borrow pairs).push(make_pair(keep(3)));
+    bool flag = keep(true);
+    if flag {
+        (borrow pairs).push(new Pair<int, String>(biggest(ref pairs) + 1, new String("next")));
+    }
+}

@@ -1,0 +1,8 @@
+check: 0
+tests/cases/units_interfaces_closures/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+22 9/4 12/0
+6 14 15 42
+10
+--- messages

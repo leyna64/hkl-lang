@@ -1,0 +1,7 @@
+check: 0
+tests/cases/units_packages/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+1 100 109
+1 2 10 20 app shapes
+--- messages

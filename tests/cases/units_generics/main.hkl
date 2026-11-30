@@ -1,0 +1,25 @@
+// Generic code is compiled where it is used: `keep<int>` and `List<Pair<int, String>>`
+// are in every unit that uses them, and the linker keeps one copy. What the copies
+// share, a module-level variable of the unit that declares the generic function, is
+// one variable.
+
+import std::io;
+import std::list;
+import std::string;
+import tally;
+import other;
+
+int main() {
+    int number = keep(42);
+    String name = keep(new String("main"));
+    mut List<Pair<int, String>> pairs = new List<Pair<int, String>>();
+    (borrow pairs).push(new Pair<int, String>(copy number, move name));
+    (borrow pairs).push(make_pair(7));
+    other::add_pairs(borrow pairs);
+    for (Pair<int, String> pair in ref pairs) {
+        println(ref format "{pair.first} {pair.second}");
+    }
+    println(ref format "{biggest(ref pairs)} {(ref pairs).len()}");
+    println(ref format "keep was called {calls()} times");
+    return 0;
+}

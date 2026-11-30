@@ -1,0 +1,21 @@
+import std::io;
+import std::string;
+
+public type Noisy {
+    public String name;
+}
+
+extend Noisy with Drop {
+    void drop(borrow self) {
+        println(ref format "released {self.name}");
+    }
+}
+
+public int note(ref str what) {
+    println(ref format "set {what}");
+    return (ref what).len();
+}
+
+public int count = note("count");
+
+public Noisy fourth = new Noisy(new String("fourth"));

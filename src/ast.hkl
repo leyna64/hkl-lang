@@ -1,6 +1,7 @@
 // The syntax tree the parser makes.
 
 import std::list;
+import std::map;
 import std::string;
 import token;
 
@@ -186,6 +187,28 @@ public type Written {
     public Span span;
     // What the piece is for, as a message says it: "the field `hp` of `Player`".
     public String what;
+}
+
+// The parts a program is compiled in. Every file is a unit, and so is every
+// `namespace name { ... }` in one: each becomes LLVM IR and an object file of its
+// own. A unit is named after its package, its module and its namespaces:
+// `app.geometry.shapes`, `app.geometry.shapes$geo`.
+public type CodeUnits {
+    public List<String> names;
+    // The file each unit is in.
+    public List<int> files;
+    // Where each unit is: a whole file, or the block of a namespace.
+    public List<Span> spans;
+    // The name in the generated code of every declaration of the program that has
+    // one of its own: the unit, then the name as written, `app.shapes$geo.area`. It
+    // does not depend on what other files declare. The built-in declarations, the
+    // `main` of the program and C functions keep their names and are not listed.
+    public Map<String, String> symbols;
+}
+
+// No units: everything is one piece, named as inside the compiler.
+public CodeUnits no_units() {
+    return new CodeUnits(new List<String>(), new List<int>(), new List<Span>(), new Map<String, String>());
 }
 
 // One import of a file: the file it reads, and the names it takes from it.

@@ -8,10 +8,12 @@ import std::list;
 import std::map;
 import std::process;
 import std::string;
+import std::sync;
 import std::time;
 import ast;
 import borrowck;
 import codegen;
+import digest;
 import expand;
 import load;
 import resolve;
@@ -245,16 +247,27 @@ private str path_separator() {
 }
 
 // A path for a temporary file whose name ends in `name`. No other run of the
-// compiler that starts at another moment has the same.
+// compiler has the same.
 private String temp_path(ref str name) {
     String dir = temp_dir();
     str between = path_separator();
+    String run = run_name();
+    return format "{dir}{between}hklc-{run}-{name}";
+}
+
+private extern "C" {
+    int32 c_process_id() as "getpid" windows "_getpid";
+}
+
+// What tells this run of the compiler from every other one: the moment, the number
+// of the process, and where it gets memory.
+private String run_name() {
     int stamp = now_ms();
-    // Two compilers that start in the same moment get memory at different places.
+    int process = unsafe { c_process_id(); } as int;
     ptr<uint8> somewhere = hkl_mem_alloc(1);
     int more = (somewhere as int) % 1000000 + cpu_ms();
     hkl_mem_free(copy somewhere);
-    return format "{dir}{between}hklc-{stamp}-{more}-{name}";
+    return format "{stamp}-{process}-{more}";
 }
 
 // One word of a command line, in quotes if it needs them.
@@ -273,17 +286,8 @@ private String quoted(ref str word) {
     return format "\"{word}\"";
 }
 
-// Runs a program with arguments, waits for it, and gives its exit code. `tail` is
-// put after the arguments as it is: a redirection, for example.
-private int run_words(ref List<String> words, ref str tail) {
-    mut String line = new String("");
-    for (int i in 0..(ref words).len()) {
-        if i > 0 {
-            (borrow line).push_str(" ");
-        }
-        (borrow line).push_str(ref quoted(ref words[i]));
-    }
-    (borrow line).push_str(ref tail);
+// Runs a command line the way the shell does, waits for it, and gives its exit code.
+private int shell(ref str line) {
     if on_windows() {
         // The shell of Windows takes the outermost quotes away.
         int code = run(ref format "\"{line}\"");
@@ -295,6 +299,53 @@ private int run_words(ref List<String> words, ref str tail) {
         return (status / 256) % 256;
     }
     return status;
+}
+
+// A command line: the words, each quoted if it needs it, and `tail` after them as it
+// is (a redirection, for example).
+private String command_line(ref List<String> words, ref str tail) {
+    mut String line = new String("");
+    for (int i in 0..(ref words).len()) {
+        if i > 0 {
+            (borrow line).push_str(" ");
+        }
+        (borrow line).push_str(ref quoted(ref words[i]));
+    }
+    (borrow line).push_str(ref tail);
+    return line;
+}
+
+// Runs a program with arguments, waits for it, and gives its exit code.
+private int run_words(ref List<String> words, ref str tail) {
+    return shell(ref command_line(ref words, ref tail));
+}
+
+// A path written with the separator of this machine.
+private String native_path(ref str path) {
+    mut String out = new String("");
+    for (int i in 0..(ref path).len()) {
+        uint8 b = (ref path).byte(copy i);
+        if on_windows() && b == '/' {
+            (borrow out).push_byte('\\');
+        } else {
+            (borrow out).push_byte(copy b);
+        }
+    }
+    return out;
+}
+
+// A path written with `/`, which every program here understands.
+private String forward_path(ref str path) {
+    mut String out = new String("");
+    for (int i in 0..(ref path).len()) {
+        uint8 b = (ref path).byte(copy i);
+        if b == '\\' {
+            (borrow out).push_byte('/');
+        } else {
+            (borrow out).push_byte(copy b);
+        }
+    }
+    return out;
 }
 
 // The program that turns the generated code into an executable: `clang`, or what
@@ -323,35 +374,138 @@ private List<String> c_compiler() {
     return words;
 }
 
-// Whether the clang on this machine wants pointers written as `ptr` (LLVM 15 and
-// later) or as `i8*`. Without a clang to ask, the newer form is assumed.
-private bool opaque_pointers() {
+// What is known about the C compiler: how it is started, what it says about its
+// version, and whether it wants pointers written as `ptr` (LLVM 15 and later) or as
+// `i8*`.
+private type Clang {
+    List<String> words;
+    String version;
+    bool opaque;
+}
+
+// Where a program that a command line names is: the first one on `PATH`, or an empty
+// text if there is none.
+private String find_program(ref str word) {
+    mut List<String> places = new List<String>();
+    bool has_dir = contains_byte(ref word, '/') || contains_byte(ref word, '\\');
+    if has_dir {
+        (borrow places).push(new String(ref word));
+    } else {
+        switch by env_var("PATH") {
+            some all => {
+                uint8 between = if on_windows() { ';' as uint8; } else { ':' as uint8; };
+                str text = (ref all).as_str();
+                mut int start = 0;
+                for (int i in 0..((ref text).len() + 1)) {
+                    if i == (ref text).len() || (ref text).byte(copy i) == between {
+                        if i > start {
+                            str dir = text[start..i];
+                            str slash = path_separator();
+                            (borrow places).push(format "{dir}{slash}{word}");
+                        }
+                        start = i + 1;
+                    }
+                }
+            }
+            none => {}
+        }
+    }
+    for (int i in 0..(ref places).len()) {
+        ref String place = ref places[i];
+        if file_exists(ref place) {
+            return new String(ref place);
+        }
+        if on_windows() {
+            String with_ending = format "{place}.exe";
+            if file_exists(ref with_ending) {
+                return with_ending;
+            }
+        }
+    }
+    return new String("");
+}
+
+private bool contains_byte(ref str text, copy uint8 wanted) {
+    for (int i in 0..(ref text).len()) {
+        if (ref text).byte(copy i) == wanted {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What the C compiler said about its version, as remembered in the cache: under a
+// name made from how it is started, where its program is and how big that is, so
+// that another clang, or a new version of it, is asked again. Asking takes a moment
+// on every build otherwise. An empty text if there is nothing to go by.
+private String version_file(ref List<String> words) {
+    String program = find_program(ref words[0]);
+    if (ref program).len() == 0 {
+        return new String("");
+    }
+    String dir = cache_dir();
+    if !open_cache(ref dir) {
+        return new String("");
+    }
+    int size = file_size(ref program);
+    String started = command_line(ref words, "");
+    String key = short_digest(ref format "{started}\n{program}\n{size}");
+    str between = path_separator();
+    return format "{dir}{between}clang-{key}.txt";
+}
+
+// Asks the C compiler for its version, if that is needed: for the keys of the cache,
+// or to know how pointers are written. Without a clang to ask, the newer form is
+// assumed.
+private Clang ask_clang(copy bool need_version, copy bool remember) {
+    List<String> words = c_compiler();
     // `HKL_LLVM_POINTERS=opaque` or `=typed` decides without asking.
+    mut int decided = -1;
     switch by env_var("HKL_LLVM_POINTERS") {
         some wanted => {
             if (ref wanted).equals("opaque") {
-                return true;
+                decided = 1;
             }
             if (ref wanted).equals("typed") {
-                return false;
+                decided = 0;
             }
         }
         none => {}
     }
-    mut List<String> words = c_compiler();
-    (borrow words).push(new String("--version"));
-    String answer = temp_path("version.txt");
-    String to_file = quoted(ref answer);
-    int code = run_words(ref words, ref format " > {to_file}");
+    if decided >= 0 && !need_version {
+        return new Clang(move words, new String(""), decided == 1);
+    }
+    mut String remembered = new String("");
+    if remember {
+        remembered = version_file(ref words);
+    }
     mut String said = new String("");
-    switch by read_file(ref answer) {
-        ok found => { said = move found; }
-        error problem => {}
+    if (ref remembered).len() > 0 && file_exists(ref remembered) {
+        switch by read_file(ref remembered) {
+            ok found => { said = move found; }
+            error problem => {}
+        }
     }
-    remove_file(ref answer);
-    if code != 0 {
-        return true;
+    if (ref said).len() == 0 {
+        mut List<String> asking = deep words;
+        (borrow asking).push(new String("--version"));
+        String answer = temp_path("version.txt");
+        String to_file = quoted(ref answer);
+        int code = run_words(ref asking, ref format " > {to_file}");
+        switch by read_file(ref answer) {
+            ok found => { said = move found; }
+            error problem => {}
+        }
+        if code != 0 || (ref said).len() == 0 {
+            remove_file(ref answer);
+            return new Clang(move words, new String(""), decided != 0);
+        }
+        // Kept for the next time, under its name in one step.
+        if (ref remembered).len() == 0 || !rename_file(ref answer, ref remembered) {
+            remove_file(ref answer);
+        }
     }
+    mut bool opaque = true;
     str text = (ref said).as_str();
     str marker = "version ";
     mut int at = 0;
@@ -365,14 +519,15 @@ private bool opaque_pointers() {
                 digits += 1;
                 any = true;
             }
-            if !any {
-                return true;
-            }
-            return major >= 15;
+            opaque = !any || major >= 15;
+            break;
         }
         at += 1;
     }
-    return true;
+    if decided >= 0 {
+        opaque = decided == 1;
+    }
+    return new Clang(move words, move said, copy opaque);
 }
 
 // The directory the compiler was started in.
@@ -433,18 +588,225 @@ private List<DebugFile> debug_files(ref Loaded loaded) {
     return out;
 }
 
+// ----- the cache of compiled units -----
+
+private extern "C" {
+    int32 c_rename(copy ptr<uint8> from, copy ptr<uint8> to) as "rename";
+    ptr<uint8> c_open(copy ptr<uint8> name, copy ptr<uint8> how) as "fopen";
+    int32 c_close(copy ptr<uint8> file) as "fclose";
+    int32 c_seek(copy ptr<uint8> file, copy int offset, copy int32 origin) as "fseek";
+    int c_tell(copy ptr<uint8> file) as "ftello" windows "_ftelli64";
+}
+
+// Gives a file another name. False if that did not work, also when a file of that
+// name is there already.
+private bool rename_file(ref str from, ref str to) {
+    ptr<uint8> old_name = hkl_c_string(ref from);
+    ptr<uint8> new_name = hkl_c_string(ref to);
+    int32 result = unsafe { c_rename(copy old_name, copy new_name); };
+    hkl_c_string_free(copy old_name);
+    hkl_c_string_free(copy new_name);
+    return result == 0;
+}
+
+// How many bytes a file has; 0 if it cannot be read.
+private int file_size(ref str path) {
+    ptr<uint8> name = hkl_c_string(ref path);
+    ptr<uint8> how = hkl_c_string("rb");
+    ptr<uint8> file = unsafe { c_open(copy name, copy how); };
+    hkl_c_string_free(copy name);
+    hkl_c_string_free(copy how);
+    if (file as int) == 0 {
+        return 0;
+    }
+    mut int size = 0;
+    unsafe {
+        if c_seek(copy file, 0, 2) == 0 {
+            size = c_tell(copy file);
+        }
+        c_close(copy file);
+    }
+    if size < 0 {
+        return 0;
+    }
+    return size;
+}
+
+// The names of the files in a directory.
+private List<String> files_in(ref str dir) {
+    String listing = temp_path("listing.txt");
+    String where = native_path(ref dir);
+    if on_windows() {
+        shell(ref format "dir /b /a-d \"{where}\" > \"{listing}\" 2>NUL");
+    } else {
+        shell(ref format "ls -1 \"{where}\" > \"{listing}\" 2>/dev/null");
+    }
+    mut String all = new String("");
+    switch by read_file(ref listing) {
+        ok found => { all = move found; }
+        error problem => {}
+    }
+    remove_file(ref listing);
+    mut List<String> out = new List<String>();
+    str text = (ref all).as_str();
+    mut int start = 0;
+    for (int i in 0..((ref text).len() + 1)) {
+        bool ends = i == (ref text).len() || (ref text).byte(copy i) == '\n' || (ref text).byte(copy i) == '\r';
+        if ends {
+            if i > start {
+                (borrow out).push(new String(ref text[start..i]));
+            }
+            start = i + 1;
+        }
+    }
+    return out;
+}
+
+// Where compiled units are kept: what `HKL_CACHE` names, else a directory of the
+// user's, `%LOCALAPPDATA%\hkl\cache` on Windows and `$XDG_CACHE_HOME/hkl` or
+// `~/.cache/hkl` elsewhere. It is shared by every program, so the units of the
+// standard library are compiled once on a machine.
+public String cache_dir() {
+    switch by env_var("HKL_CACHE") {
+        some found => {
+            if (ref found).len() > 0 {
+                return found;
+            }
+        }
+        none => {}
+    }
+    if on_windows() {
+        switch by env_var("LOCALAPPDATA") {
+            some found => {
+                if (ref found).len() > 0 {
+                    return format "{found}\\hkl\\cache";
+                }
+            }
+            none => {}
+        }
+        String temp = temp_dir();
+        return format "{temp}\\hkl-cache";
+    }
+    switch by env_var("XDG_CACHE_HOME") {
+        some found => {
+            if (ref found).len() > 0 {
+                return format "{found}/hkl";
+            }
+        }
+        none => {}
+    }
+    switch by env_var("HOME") {
+        some found => {
+            if (ref found).len() > 0 {
+                return format "{found}/.cache/hkl";
+            }
+        }
+        none => {}
+    }
+    return new String("/tmp/hkl-cache");
+}
+
+// The file that marks the cache as such; backup programs leave such a directory out.
+private String cache_tag(ref str dir) {
+    str between = path_separator();
+    return format "{dir}{between}CACHEDIR.TAG";
+}
+
+// Makes the cache if it is not there. False if it cannot be used.
+private bool open_cache(ref str dir) {
+    String tag = cache_tag(ref dir);
+    if file_exists(ref tag) {
+        return true;
+    }
+    String where = native_path(ref dir);
+    if on_windows() {
+        shell(ref format "mkdir \"{where}\" 2>NUL");
+    } else {
+        shell(ref format "mkdir -p \"{where}\" 2>/dev/null");
+    }
+    // Several compilers may do this at once; one of them writes the tag.
+    switch by write_file(ref tag, "Signature: 8a477f597d28d172789f06886806bc55\n# The hkl compiler keeps compiled code here: `hklc cache clear` empties it.\n") {
+        ok => {}
+        error problem => {}
+    }
+    return file_exists(ref tag);
+}
+
+// What an object file of the cache ends with on this machine.
+private str object_ending() {
+    if on_windows() {
+        return ".obj";
+    }
+    return ".o";
+}
+
+// `cache`: says where the cache is, and how many compiled units it holds in how many
+// bytes. `cache clear` empties it.
+public int cache_command(copy bool clear) {
+    String dir = cache_dir();
+    List<String> names = files_in(ref dir);
+    str between = path_separator();
+    mut int count = 0;
+    mut int bytes = 0;
+    mut int removed = 0;
+    for (int i in 0..(ref names).len()) {
+        ref String name = ref names[i];
+        String path = format "{dir}{between}{name}";
+        if (ref name).equals("CACHEDIR.TAG") {
+            continue;
+        }
+        if clear {
+            if remove_file(ref path) {
+                removed += 1;
+            }
+            continue;
+        }
+        if ends_with_text(ref name, object_ending()) {
+            count += 1;
+            bytes += file_size(ref path);
+        }
+    }
+    println(ref dir);
+    if clear {
+        println(ref format "{removed} files removed");
+        return 0;
+    }
+    int kilobytes = (bytes + 1023) / 1024;
+    println(ref format "{count} compiled units, {kilobytes} KB");
+    return 0;
+}
+
+private bool ends_with_text(ref str text, ref str end) {
+    int size = (ref text).len();
+    int tail = (ref end).len();
+    return size >= tail && text[(size - tail)..size] == end;
+}
+
 // ----- the commands -----
 
-// Loads and checks a program and generates its LLVM IR. Prints every message.
-// Gives nothing if that did not work.
-private String? compile(borrow Loaded loaded, copy BuildKind kind) {
+// How a program is built, as the command line says.
+public type BuildSetup {
+    public BuildKind kind;
+    public bool shared_libc;
+    // Leave the LLVM IR of the whole program next to it.
+    public bool keep;
+    // Compile every unit anew and leave the cache alone.
+    public bool no_cache;
+    // Say of every unit whether it was compiled or came from the cache.
+    public bool verbose;
+}
+
+// Loads and checks a program and generates its LLVM IR: the text of every unit with
+// `split`, the whole program in one text with `whole`. Prints every message. Gives
+// nothing if that did not work.
+private Generated? compile(borrow Loaded loaded, copy BuildKind kind, copy bool opaque, copy bool split, copy bool whole) {
     switch by check_program(borrow loaded) {
         some checked => {
             mut List<DebugFile> debug = new List<DebugFile>();
             if kind == BuildKind::Debug {
                 debug = debug_files(ref loaded);
             }
-            GenOptions options = new GenOptions(opaque_pointers(), kind == BuildKind::Release, move debug, false);
+            GenOptions options = new GenOptions(copy opaque, kind == BuildKind::Release, move debug, false, replace(borrow loaded.units, no_units()), copy split, copy whole);
             mut Checked found = move checked;
             TypeInfo info = replace(borrow found.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>()));
             mut Generated made = generate(ref loaded.module, move info, ref found.block_modes, move options);
@@ -452,7 +814,7 @@ private String? compile(borrow Loaded loaded, copy BuildKind kind) {
                 report(ref made.diags, ref loaded);
                 return none;
             }
-            return replace(borrow made.text, new String(""));
+            return made;
         }
         none => {}
     }
@@ -513,35 +875,10 @@ private String program_path(ref str file) {
     return format "{before}{stem}";
 }
 
-// Compiles the generated code with clang. The program is linked with the C library
-// and nothing else. The generated code is an in-between step: it is put where
-// temporary files go and removed again, unless `keep` asks for it next to the program.
-private bool build(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc, copy bool keep) {
-    mut Loaded loaded = load(ref file);
-    mut String ir = new String("");
-    switch by compile(borrow loaded, copy kind) {
-        some text => { ir = move text; }
-        none => { return false; }
-    }
-    PathParts parts = path_parts(ref exe);
-    ref String dir = ref parts.dir;
-    ref String stem = ref parts.stem;
-    str between = path_separator();
-    mut String ir_path = temp_path(ref format "{stem}.ll");
-    if keep {
-        ir_path = format "{dir}{between}{stem}.ll";
-    }
-    switch by write_file(ref ir_path, ref ir) {
-        ok => {}
-        error problem => {
-            eprintln(ref format "cannot write {ir_path}");
-            return false;
-        }
-    }
-    mut List<String> words = c_compiler();
-    (borrow words).push(new String("-w"));
-    // A release build optimises harder; its code was generated without overflow checks.
-    // A debug build is not optimised, so every line and variable is there to look at.
+// What clang is told about optimising: a release build optimises harder, and its code
+// was generated without overflow checks; a debug build is not optimised, so every
+// line and variable is there to look at.
+private void push_optimising(borrow List<String> words, copy BuildKind kind) {
     if kind == BuildKind::Release {
         (borrow words).push(new String("-O2"));
     } else if kind == BuildKind::Debug {
@@ -550,8 +887,11 @@ private bool build(ref str file, ref str exe, copy BuildKind kind, copy bool sha
     } else {
         (borrow words).push(new String("-O1"));
     }
-    (borrow words).push(new String(ref ir_path));
-    // What `[link]` in `hkl.toml` asks for.
+}
+
+// What the program is linked with: what `[link]` in `hkl.toml` asks for, and the C
+// library.
+private void push_linking(borrow List<String> words, ref Loaded loaded, copy bool shared_libc) {
     for (int i in 0..(ref loaded.link.sources).len()) {
         (borrow words).push(new String(ref loaded.link.sources[i]));
     }
@@ -575,6 +915,31 @@ private bool build(ref str file, ref str exe, copy BuildKind kind, copy bool sha
         // `snprintf` and its relatives are only in here when the library is shared.
         add_linker_word(borrow words, "/DEFAULTLIB:legacy_stdio_definitions");
     }
+}
+
+// Compiles a whole program in one text with clang, straight to the program: the way
+// a debug build is made, whose debug information belongs to the whole program.
+private bool build_whole(ref Loaded loaded, ref str ir, ref str exe, ref BuildSetup setup, ref Clang clang) {
+    PathParts parts = path_parts(ref exe);
+    ref String dir = ref parts.dir;
+    ref String stem = ref parts.stem;
+    str between = path_separator();
+    mut String ir_path = temp_path(ref format "{stem}.ll");
+    if setup.keep {
+        ir_path = format "{dir}{between}{stem}.ll";
+    }
+    switch by write_file(ref ir_path, ref ir) {
+        ok => {}
+        error problem => {
+            eprintln(ref format "cannot write {ir_path}");
+            return false;
+        }
+    }
+    mut List<String> words = deep clang.words;
+    (borrow words).push(new String("-w"));
+    push_optimising(borrow words, copy setup.kind);
+    (borrow words).push(new String(ref ir_path));
+    push_linking(borrow words, ref loaded, copy setup.shared_libc);
     (borrow words).push(new String("-o"));
     (borrow words).push(new String(ref exe));
     // The math functions are a separate library everywhere but on Windows.
@@ -584,7 +949,7 @@ private bool build(ref str file, ref str exe, copy BuildKind kind, copy bool sha
     int code = run_words(ref words, "");
     // Kept after a failure too: it is what the message is about.
     if code == 0 {
-        if !keep {
+        if !setup.keep {
             remove_file(ref ir_path);
         }
         return true;
@@ -593,9 +958,490 @@ private bool build(ref str file, ref str exe, copy BuildKind kind, copy bool sha
     return false;
 }
 
+// One unit to compile: its name, its LLVM IR in a file, and the command that turns
+// it into an object file.
+private type Job {
+    String unit;
+    String ir_path;
+    String errors_path;
+    // Where clang writes the object, and where it goes when it is done.
+    String made_path;
+    String object_path;
+    String line;
+    int size;
+    // Where the object is among the objects of the program.
+    int object_index;
+}
+
+// Runs the jobs at once, as many at a time as the machine has processors, the biggest
+// first. Gives the exit code of each.
+private List<int> run_jobs(ref List<Job> jobs) {
+    int count = (ref jobs).len();
+    // The biggest first, so that no big one is left for the end.
+    mut List<int> order = new List<int>();
+    for (int i in 0..count) {
+        mut int at = (ref order).len();
+        while at > 0 && jobs[order[at - 1]].size < jobs[i].size {
+            at -= 1;
+        }
+        (borrow order).insert(copy at, copy i);
+    }
+    mut List<String> lines = new List<String>();
+    for (int i in 0..count) {
+        (borrow lines).push(new String(ref jobs[order[i]].line));
+    }
+    mut List<int> codes = new List<int>();
+    mut List<int> taken = new List<int>();
+    for (int i in 0..count) {
+        (borrow codes).push(0);
+        (borrow taken).push(0);
+    }
+    // Each round takes the next job that is left, so a thread that is done with a
+    // small one goes on with the next.
+    Atomic next = new Atomic(0);
+    invoke for (int i in 0..count) {
+        int job = (ref next).add(1) - 1;
+        taken[i] = copy job;
+        codes[i] = shell(ref lines[job]);
+    }
+    mut List<int> out = new List<int>();
+    for (int i in 0..count) {
+        (borrow out).push(0);
+    }
+    for (int i in 0..count) {
+        out[order[taken[i]]] = copy codes[i];
+    }
+    return out;
+}
+
+// Compiles every unit that the cache does not have, all at once, and links the
+// objects into the program. The cache keeps an object under a key made from the
+// unit's LLVM IR, the options that change what clang makes of it, and clang's
+// version: the same text always gives the same object, so nothing else has to be
+// tracked, and an object of the cache is never out of date.
+private bool build_units(ref Loaded loaded, ref List<GenUnit> units, ref str exe, ref BuildSetup setup, ref Clang clang) {
+    mut bool cached = !setup.no_cache;
+    String dir = cache_dir();
+    if cached && !open_cache(ref dir) {
+        cached = false;
+    }
+    // Where the files of this build go: next to each other, named after this run.
+    String run = run_name();
+    String prefix = temp_path("");
+    str between = path_separator();
+    // What decides the object besides the text.
+    mut List<String> options = new List<String>();
+    (borrow options).push(new String("-c"));
+    (borrow options).push(new String("-w"));
+    push_optimising(borrow options, copy setup.kind);
+    // So that the linker leaves out what nothing uses.
+    (borrow options).push(new String("-ffunction-sections"));
+    (borrow options).push(new String("-fdata-sections"));
+    String compiler = command_line(ref clang.words, "");
+    String flags = command_line(ref options, "");
+    ref String version = ref clang.version;
+    mut List<Job> jobs = new List<Job>();
+    mut List<String> objects = new List<String>();
+    // Objects that are not kept, removed after linking.
+    mut List<String> passing = new List<String>();
+    for (int i in 0..(ref units).len()) {
+        ref GenUnit unit = ref units[i];
+        String text_key = digest(ref unit.text);
+        String key = digest(ref format "{text_key}\n{compiler}\n{flags}\n{version}");
+        str ending = object_ending();
+        mut String object_path = format "{prefix}{i}{ending}";
+        if cached {
+            object_path = format "{dir}{between}{key}{ending}";
+            if file_exists(ref object_path) {
+                if setup.verbose {
+                    ref String name = ref unit.name;
+                    eprintln(ref format "{name}: from the cache");
+                }
+                (borrow objects).push(move object_path);
+                continue;
+            }
+        } else {
+            (borrow passing).push(new String(ref object_path));
+        }
+        String ir_path = format "{prefix}{i}.ll";
+        switch by write_file(ref ir_path, ref unit.text) {
+            ok => {}
+            error problem => {
+                eprintln(ref format "cannot write {ir_path}");
+                return false;
+            }
+        }
+        // Written under a name of its own and then renamed: a compiler that runs at
+        // the same time never sees half an object.
+        mut String made_path = new String(ref object_path);
+        if cached {
+            made_path = format "{dir}{between}{key}.{run}.{i}.tmp";
+        }
+        String errors_path = format "{prefix}{i}.err";
+        mut List<String> words = deep clang.words;
+        for (int k in 0..(ref options).len()) {
+            (borrow words).push(new String(ref options[k]));
+        }
+        (borrow words).push(new String(ref ir_path));
+        (borrow words).push(new String("-o"));
+        (borrow words).push(new String(ref made_path));
+        String to_file = quoted(ref errors_path);
+        String line = command_line(ref words, ref format " 2> {to_file}");
+        (borrow jobs).push(new Job(new String(ref unit.name), move ir_path, move errors_path, move made_path, new String(ref object_path), move line, (ref unit.text).len(), (ref objects).len()));
+        (borrow objects).push(move object_path);
+    }
+    int started = now_ms();
+    List<int> codes = run_jobs(ref jobs);
+    if setup.verbose {
+        int took = now_ms() - started;
+        int count = (ref jobs).len();
+        int kept = (ref units).len() - count;
+        eprintln(ref format "{count} units compiled, {kept} from the cache, in {took} ms");
+    }
+    mut bool all_made = true;
+    for (int i in 0..(ref jobs).len()) {
+        ref Job job = ref jobs[i];
+        if codes[i] != 0 {
+            all_made = false;
+            mut String said = new String("");
+            switch by read_file(ref job.errors_path) {
+                ok found => { said = move found; }
+                error problem => {}
+            }
+            remove_file(ref job.errors_path);
+            ref String name = ref job.unit;
+            ref String ir_path = ref job.ir_path;
+            eprint(ref said);
+            // The text is kept: it is what the message is about.
+            eprintln(ref format "clang could not compile the generated code of the unit `{name}` in {ir_path}");
+            continue;
+        }
+        remove_file(ref job.errors_path);
+        remove_file(ref job.ir_path);
+        if setup.verbose {
+            ref String name = ref job.unit;
+            eprintln(ref format "{name}: compiled");
+        }
+        if cached && !(ref job.made_path).equals(ref job.object_path) {
+            if !rename_file(ref job.made_path, ref job.object_path) {
+                // Another compiler put the same object there first; or the cache
+                // cannot take it, and this one is used and removed afterwards.
+                if file_exists(ref job.object_path) {
+                    remove_file(ref job.made_path);
+                } else {
+                    (borrow passing).push(new String(ref job.made_path));
+                    objects[job.object_index] = new String(ref job.made_path);
+                }
+            }
+        }
+    }
+    if !all_made {
+        for (int i in 0..(ref passing).len()) {
+            remove_file(ref passing[i]);
+        }
+        return false;
+    }
+    // The objects are named in a file of their own: a command line has a limited
+    // length.
+    mut String listed = new String("");
+    for (int i in 0..(ref objects).len()) {
+        String path = forward_path(ref objects[i]);
+        (borrow listed).push_str(ref format "\"{path}\"\n");
+    }
+    String list_path = format "{prefix}objects.txt";
+    switch by write_file(ref list_path, ref listed) {
+        ok => {}
+        error problem => {
+            eprintln(ref format "cannot write {list_path}");
+            return false;
+        }
+    }
+    // What clang is told besides the objects and the program.
+    mut List<String> extra = new List<String>();
+    (borrow extra).push(new String("-w"));
+    push_optimising(borrow extra, copy setup.kind);
+    push_linking(borrow extra, ref loaded, copy setup.shared_libc);
+    if on_macos() {
+        (borrow extra).push(new String("-Wl,-dead_strip"));
+    } else if !on_windows() {
+        (borrow extra).push(new String("-Wl,--gc-sections"));
+    }
+    // The math functions are a separate library everywhere but on Windows.
+    if !on_windows() {
+        (borrow extra).push(new String("-lm"));
+    }
+    int linking = now_ms();
+    mut int code = -1;
+    // clang takes a while to find out how to link on some machines; the linker it
+    // starts is quick. What it starts is remembered in the cache and started
+    // directly, unless C files are compiled along.
+    if cached && (ref loaded.link.sources).len() == 0 {
+        code = link_directly(ref clang, ref extra, ref list_path, ref exe, ref dir);
+    }
+    if code != 0 {
+        mut List<String> words = deep clang.words;
+        for (int i in 0..(ref extra).len()) {
+            (borrow words).push(new String(ref extra[i]));
+        }
+        (borrow words).push(format "@{list_path}");
+        (borrow words).push(new String("-o"));
+        (borrow words).push(new String(ref exe));
+        code = run_words(ref words, "");
+    }
+    if setup.verbose {
+        int took = now_ms() - linking;
+        eprintln(ref format "linked in {took} ms");
+    }
+    remove_file(ref list_path);
+    for (int i in 0..(ref passing).len()) {
+        remove_file(ref passing[i]);
+    }
+    if code != 0 {
+        eprintln("clang could not link the compiled units");
+        return false;
+    }
+    return true;
+}
+
+// The words of the commands that `clang -###` says it would run: each in quotes,
+// with `\` and `\"` inside. Gives the line that names `input`, split into its words,
+// or nothing if there is not exactly one.
+private List<String>? linker_words(ref str said, ref str input) {
+    mut List<String>? found = none;
+    mut int count = 0;
+    str text = copy said;
+    mut int start = 0;
+    for (int i in 0..((ref text).len() + 1)) {
+        if i < (ref text).len() && (ref text).byte(copy i) != '\n' {
+            continue;
+        }
+        str line = text[start..i];
+        start = i + 1;
+        if (ref line).len() < 2 || (ref line).byte(0) != ' ' || (ref line).byte(1) != '"' {
+            continue;
+        }
+        mut List<String> words = new List<String>();
+        mut bool names_input = false;
+        mut int at = 0;
+        while at < (ref line).len() {
+            if (ref line).byte(copy at) != '"' {
+                at += 1;
+                continue;
+            }
+            mut String word = new String("");
+            at += 1;
+            while at < (ref line).len() && (ref line).byte(copy at) != '"' {
+                uint8 b = (ref line).byte(copy at);
+                if b == '\\' && at + 1 < (ref line).len() {
+                    at += 1;
+                }
+                (borrow word).push_byte((ref line).byte(copy at));
+                at += 1;
+            }
+            at += 1;
+            if (ref word).equals(ref input) {
+                names_input = true;
+            }
+            (borrow words).push(move word);
+        }
+        if names_input {
+            count += 1;
+            found = move words;
+        }
+    }
+    if count != 1 {
+        return none;
+    }
+    return found;
+}
+
+// Links the objects listed in `list` into `exe` with the linker that clang would
+// start for these options, without starting clang: what clang would start is asked
+// once, with `clang -###`, and kept in the cache, one word on each line, with
+// `@objects` and `hkl-link-output.exe` where the objects and the program go. Gives
+// the linker's exit code, or -1 if this cannot be done; then clang links, and says
+// what is wrong.
+private int link_directly(ref Clang clang, ref List<String> extra, ref str list, ref str exe, ref str dir) {
+    str output = "hkl-link-output.exe";
+    str marker = "@objects";
+    // What decides the linker's words: how clang is started, and what it is told.
+    mut List<String> told = deep clang.words;
+    for (int i in 0..(ref extra).len()) {
+        (borrow told).push(new String(ref extra[i]));
+    }
+    String asked = command_line(ref told, "");
+    ref String version = ref clang.version;
+    String key = short_digest(ref format "{asked}\n{version}");
+    str between = path_separator();
+    String remembered = format "{dir}{between}link-{key}.txt";
+    mut List<String> words = new List<String>();
+    bool known = file_exists(ref remembered);
+    if known {
+        mut String kept = new String("");
+        switch by read_file(ref remembered) {
+            ok found => { kept = move found; }
+            error problem => {}
+        }
+        str text = (ref kept).as_str();
+        mut int start = 0;
+        for (int i in 0..(ref text).len()) {
+            if (ref text).byte(copy i) == '\n' {
+                (borrow words).push(new String(ref text[start..i]));
+                start = i + 1;
+            }
+        }
+    } else {
+        // clang wants the object to be there, though it does not read it.
+        str ending = object_ending();
+        String input = temp_path(ref format "input{ending}");
+        switch by write_file(ref input, "") {
+            ok => {}
+            error problem => { return -1; }
+        }
+        mut List<String> asking = deep clang.words;
+        (borrow asking).push(new String("-###"));
+        for (int i in 0..(ref extra).len()) {
+            (borrow asking).push(new String(ref extra[i]));
+        }
+        (borrow asking).push(new String(ref input));
+        (borrow asking).push(new String("-o"));
+        (borrow asking).push(new String(ref output));
+        String answer = temp_path("link.txt");
+        String to_file = quoted(ref answer);
+        int code = run_words(ref asking, ref format " 2> {to_file}");
+        remove_file(ref input);
+        mut String said = new String("");
+        switch by read_file(ref answer) {
+            ok found => { said = move found; }
+            error problem => {}
+        }
+        remove_file(ref answer);
+        if code != 0 {
+            return -1;
+        }
+        switch by linker_words(ref said, ref input) {
+            some found => { words = move found; }
+            none => { return -1; }
+        }
+        mut String kept = new String("");
+        for (int i in 0..(ref words).len()) {
+            if words[i] == input {
+                (borrow kept).push_str(ref marker);
+            } else {
+                (borrow kept).push_str(ref words[i]);
+            }
+            (borrow kept).push_str("\n");
+        }
+        // Under its name in one step, for compilers that run at the same time.
+        String writing = temp_path("link-words.txt");
+        switch by write_file(ref writing, ref kept) {
+            ok => {
+                if !rename_file(ref writing, ref remembered) {
+                    remove_file(ref writing);
+                }
+            }
+            error problem => {}
+        }
+        for (int i in 0..(ref words).len()) {
+            if words[i] == input {
+                words[i] = new String(ref marker);
+            }
+        }
+    }
+    // The objects, and the program instead of the names that stood for them.
+    mut List<String> line = new List<String>();
+    mut bool has_objects = false;
+    mut bool has_output = false;
+    for (int i in 0..(ref words).len()) {
+        str word = (ref words[i]).as_str();
+        if word == marker {
+            has_objects = true;
+            (borrow line).push(format "@{list}");
+            continue;
+        }
+        mut int at = -1;
+        int size = (ref output).len();
+        mut int k = 0;
+        while at < 0 && k + size <= (ref word).len() {
+            if word[k..(k + size)] == output {
+                at = copy k;
+            }
+            k += 1;
+        }
+        if at >= 0 {
+            has_output = true;
+            str before = word[0..at];
+            str after = word[(at + size)..(ref word).len()];
+            (borrow line).push(format "{before}{exe}{after}");
+            continue;
+        }
+        (borrow line).push(new String(ref word));
+    }
+    if !has_objects || !has_output {
+        remove_file(ref remembered);
+        return -1;
+    }
+    int code = run_words(ref line, "");
+    if code != 0 && known {
+        // What was remembered may be out of date: asked again next time.
+        remove_file(ref remembered);
+    }
+    return code;
+}
+
 private void add_linker_word(borrow List<String> words, ref str word) {
     (borrow words).push(new String("-Xlinker"));
     (borrow words).push(new String(ref word));
+}
+
+// Whether the cache is to be left alone: `--no-cache`, or `HKL_NO_CACHE` set to
+// anything but `0` or nothing.
+private bool cache_off(ref BuildSetup setup) {
+    if setup.no_cache {
+        return true;
+    }
+    switch by env_var("HKL_NO_CACHE") {
+        some value => {
+            return (ref value).len() > 0 && !(ref value).equals("0");
+        }
+        none => {}
+    }
+    return false;
+}
+
+// Builds a program: every unit compiled on its own, or taken from the cache, and
+// linked. A debug build is compiled as one text.
+private bool build(ref str file, ref str exe, ref BuildSetup given) {
+    mut BuildSetup setup = new BuildSetup(copy given.kind, copy given.shared_libc, copy given.keep, cache_off(ref given), copy given.verbose);
+    int started = now_ms();
+    mut Loaded loaded = load(ref file);
+    bool whole_only = setup.kind == BuildKind::Debug;
+    Clang clang = ask_clang(!whole_only, !setup.no_cache);
+    switch by compile(borrow loaded, copy setup.kind, copy clang.opaque, !whole_only, whole_only || setup.keep) {
+        some made => {
+            if setup.verbose {
+                int took = now_ms() - started;
+                eprintln(ref format "checked and generated in {took} ms");
+            }
+            if whole_only {
+                return build_whole(ref loaded, ref made.text, ref exe, ref setup, ref clang);
+            }
+            if setup.keep {
+                PathParts parts = path_parts(ref exe);
+                ref String dir = ref parts.dir;
+                ref String stem = ref parts.stem;
+                str between = path_separator();
+                String ir_path = format "{dir}{between}{stem}.ll";
+                switch by write_file(ref ir_path, ref made.text) {
+                    ok => {}
+                    error problem => { eprintln(ref format "cannot write {ir_path}"); }
+                }
+            }
+            return build_units(ref loaded, ref made.units, ref exe, ref setup, ref clang);
+        }
+        none => {}
+    }
+    return false;
 }
 
 // `check`: says whether the program is right.
@@ -617,12 +1463,45 @@ public int check_command(ref str file) {
     return 1;
 }
 
-// `emit-llvm`: prints the generated LLVM IR.
-public int emit_command(ref str file, copy BuildKind kind) {
+// `emit-llvm`: prints the generated LLVM IR of the whole program.
+public int emit_command(ref str file, ref BuildSetup setup) {
     mut Loaded loaded = load(ref file);
-    switch by compile(borrow loaded, copy kind) {
-        some text => {
-            println(ref text);
+    Clang clang = ask_clang(false, !cache_off(ref setup));
+    switch by compile(borrow loaded, copy setup.kind, copy clang.opaque, false, true) {
+        some made => {
+            println(ref made.text);
+            return 0;
+        }
+        none => {}
+    }
+    return 1;
+}
+
+// `ir --units <dir>`: writes the LLVM IR of every unit into a directory, one file
+// per unit, named after it: what a build compiles.
+public int units_command(ref str file, ref str dir, ref BuildSetup setup) {
+    mut Loaded loaded = load(ref file);
+    Clang clang = ask_clang(false, !cache_off(ref setup));
+    switch by compile(borrow loaded, copy setup.kind, copy clang.opaque, true, false) {
+        some made => {
+            String where = native_path(ref dir);
+            if on_windows() {
+                shell(ref format "mkdir \"{where}\" 2>NUL");
+            } else {
+                shell(ref format "mkdir -p \"{where}\" 2>/dev/null");
+            }
+            str between = path_separator();
+            for (int i in 0..(ref made.units).len()) {
+                ref String name = ref made.units[i].name;
+                String path = format "{dir}{between}{name}.ll";
+                switch by write_file(ref path, ref made.units[i].text) {
+                    ok => {}
+                    error problem => {
+                        eprintln(ref format "cannot write {path}");
+                        return 1;
+                    }
+                }
+            }
             return 0;
         }
         none => {}
@@ -631,22 +1510,22 @@ public int emit_command(ref str file, copy BuildKind kind) {
 }
 
 // `build`: compiles to a program. An empty `exe` means: next to the source file.
-public int build_command(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc, copy bool keep) {
+public int build_command(ref str file, ref str exe, ref BuildSetup setup) {
     mut String target = new String(ref exe);
     if (ref target).len() == 0 {
         target = program_path(ref file);
     }
-    if build(ref file, ref target, copy kind, copy shared_libc, copy keep) {
+    if build(ref file, ref target, ref setup) {
         return 0;
     }
     return 1;
 }
 
 // `run`: compiles the program, runs it, and gives its exit code.
-public int run_command(ref str file, copy BuildKind kind, copy bool shared_libc) {
+public int run_command(ref str file, ref BuildSetup setup) {
     str ending = if on_windows() { "program.exe"; } else { "program"; };
     String exe = temp_path(ref ending);
-    if !build(ref file, ref exe, copy kind, copy shared_libc, false) {
+    if !build(ref file, ref exe, ref setup) {
         return 1;
     }
     mut List<String> words = new List<String>();

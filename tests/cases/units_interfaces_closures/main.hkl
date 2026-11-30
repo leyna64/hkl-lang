@@ -1,0 +1,26 @@
+// Values of an interface whose types and implementations are in other units, the
+// tables that go with them, closures made in one unit and called in another, and
+// functions of other units used as values.
+
+import std::io;
+import std::list;
+import std::string;
+import shape;
+import kinds;
+
+int main() {
+    mut List<heap<Shape>> shapes = new List<heap<Shape>>();
+    (borrow shapes).push(heap new kinds::Square(3));
+    (borrow shapes).push(kinds::round::make(2));
+    (borrow shapes).push(heap new kinds::Square(1));
+    println(ref format "{total(ref shapes)} {described(ref shapes[0])} {described(ref shapes[1])}");
+
+    heap<function<int(copy int)>> add = kinds::adder(5);
+    function<int(copy int)> twice = kinds::twice;
+    println(ref format "{add(1)} {twice(add(2))} {kinds::apply(*add, 10)} {kinds::apply(copy twice, 21)}");
+
+    mut int count = 0;
+    each_side(ref shapes[0], function void(copy int side) with (borrow count) { count += side; });
+    println(ref format "{count}");
+    return 0;
+}

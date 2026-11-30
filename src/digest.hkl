@@ -1,0 +1,60 @@
+// Hashes of texts: names in the generated code that depend only on what they name,
+// and the keys under which compiled code is kept in the cache.
+//
+// A digest has 128 bits, from two different hashes that each go over every byte of
+// the text, and the length mixed in at the end. Two different texts with the same
+// digest are not to be expected in practice.
+
+import std::string;
+
+// Mixes the bits of a number so that every bit of the result depends on every bit
+// of the number (the end of SplitMix64).
+private uint64 mixed(copy uint64 value) {
+    mut uint64 x = copy value;
+    x = x ^ (x >> 30);
+    x = wrapping_mul(copy x, 0xbf58476d1ce4e5b9);
+    x = x ^ (x >> 27);
+    x = wrapping_mul(copy x, 0x94d049bb133111eb);
+    x = x ^ (x >> 31);
+    return x;
+}
+
+private void push_hex(borrow String out, copy uint64 value) {
+    for (int k in 0..16) {
+        uint64 digit = (value >> (60 - (k as uint64) * 4)) & 15;
+        if digit < 10 {
+            (borrow out).push_byte(('0' + digit) as uint8);
+        } else {
+            (borrow out).push_byte(('a' + digit - 10) as uint8);
+        }
+    }
+}
+
+// 64 bits that depend on every byte of a text, as 16 hexadecimal digits.
+String short_digest(ref str text) {
+    mut uint64 a = 0xcbf29ce484222325;
+    int size = (ref text).len();
+    for (int i in 0..size) {
+        a = wrapping_mul(a ^ ((ref text).byte(copy i) as uint64), 0x100000001b3);
+    }
+    mut String out = new String("");
+    push_hex(borrow out, mixed(a ^ (size as uint64)));
+    return out;
+}
+
+// 128 bits that depend on every byte of a text, as 32 hexadecimal digits: FNV-1a,
+// and a multiply-and-rotate hash with other constants.
+String digest(ref str text) {
+    mut uint64 a = 0xcbf29ce484222325;
+    mut uint64 b = 0x6a09e667f3bcc908;
+    int size = (ref text).len();
+    for (int i in 0..size) {
+        uint64 next = (ref text).byte(copy i) as uint64;
+        a = wrapping_mul(a ^ next, 0x100000001b3);
+        b = wrapping_mul(((b << 5) | (b >> 59)) ^ next, 0x9e3779b97f4a7c15);
+    }
+    mut String out = new String("");
+    push_hex(borrow out, mixed(a ^ (size as uint64)));
+    push_hex(borrow out, mixed(wrapping_add(copy b, size as uint64)));
+    return out;
+}

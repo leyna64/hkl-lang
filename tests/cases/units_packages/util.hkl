@@ -1,0 +1,14 @@
+public type Point {
+    public int x;
+    public int y;
+}
+
+private str name = "app";
+
+public int helper() {
+    return 1;
+}
+
+public str label() {
+    return name;
+}

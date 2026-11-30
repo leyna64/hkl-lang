@@ -1,0 +1,26 @@
+// Texts written in several units, the same ones and different ones, and constants
+// of other units and namespaces. Each unit has its own copy of the texts it uses.
+
+import std::io;
+import std::string;
+import words;
+
+const int local_limit = limits::high + 1;
+
+namespace here {
+    public str greeting() {
+        return "hello";
+    }
+}
+
+int main() {
+    println("hello");
+    println(ref here::greeting());
+    println(ref words::greeting());
+    println(ref words::odd());
+    println(ref words::quoted::line());
+    int[limits::size] numbers = [limits::high; limits::size];
+    println(ref format "{local_limit} {limits::high} {numbers[limits::size - 1]} {(ref numbers).len()}");
+    println(ref format "{words::name} {(ref words::name).len()}");
+    return 0;
+}

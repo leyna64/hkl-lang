@@ -14,6 +14,10 @@
 //
 // Names of the top of a file that no other file declares are left alone; whether a
 // file may use them is checked during name resolution.
+//
+// It also says what the units of compiled code are, every file and every namespace,
+// and what every declaration is called in the generated code: after its unit, so
+// that the name does not depend on what other files declare.
 
 import std::list;
 import std::map;
@@ -75,6 +79,10 @@ private type Space {
     Map<String, int> children;
     // How the names of its members end: `__m3__shapes__geo`.
     String suffix;
+    // Its name as a unit of compiled code: `app.shapes$geo`.
+    String unit;
+    // Where its declarations are: for a namespace, its block.
+    Span span;
 }
 
 private type Linker {
@@ -102,12 +110,21 @@ private type Linker {
     // The generic parameters around the current point.
     List<String> type_params;
     List<Diag> diags;
+    // The name in the generated code of each declaration that gets one of its own.
+    Map<String, String> symbols;
 }
 
 // Links the files. `builtin` is the file with the built-in declarations, or -1.
 // `names` are the names of the files as messages show them.
 public void link(borrow List<LinkFile> files, copy int builtin, ref List<String> names, borrow List<Diag> diags) {
-    mut Linker l = new Linker(new List<Space>(), new List<Decl>(), new Map<String, bool>(), new List<Map<String, bool>>(), copy builtin, new List<List<LinkImport>>(), new List<int>(), new List<int>(), 0, 0, 0, new List<List<String>>(), new List<String>(), new List<Diag>());
+    link_units(borrow files, copy builtin, ref names, ref new List<String>(), ref new List<Span>(), borrow diags);
+}
+
+// Links the files, and says what units of compiled code the program is made of.
+// `units` names the unit of each file (`app.geometry.shapes`) and `spans` says where
+// each file is; without them a file is named after its module.
+public CodeUnits link_units(borrow List<LinkFile> files, copy int builtin, ref List<String> names, ref List<String> units, ref List<Span> spans, borrow List<Diag> diags) {
+    mut Linker l = new Linker(new List<Space>(), new List<Decl>(), new Map<String, bool>(), new List<Map<String, bool>>(), copy builtin, new List<List<LinkImport>>(), new List<int>(), new List<int>(), 0, 0, 0, new List<List<String>>(), new List<String>(), new List<Diag>(), new Map<String, String>());
 
     for (int i in 0..(ref files).len()) {
         (borrow l.packages).push(copy files[i].package);
@@ -162,7 +179,15 @@ public void link(borrow List<LinkFile> files, copy int builtin, ref List<String>
             module = module_name(ref names[i]);
         }
         String suffix = format "__m{i}__{module}";
-        (borrow l.spaces).push(new Space(copy i, -1, move module, Visibility::Public, new Map<String, int>(), new Map<String, int>(), move suffix));
+        mut String unit = new String(ref module);
+        if i < (ref units).len() {
+            unit = new String(ref units[i]);
+        }
+        mut Span span = new Span(0, 0);
+        if i < (ref spans).len() {
+            span = copy spans[i];
+        }
+        (borrow l.spaces).push(new Space(copy i, -1, move module, Visibility::Public, new Map<String, int>(), new Map<String, int>(), move suffix, move unit, copy span));
     }
     for (int i in 0..(ref files).len()) {
         l.file = copy i;
@@ -204,6 +229,14 @@ public void link(borrow List<LinkFile> files, copy int builtin, ref List<String>
     while (ref l.diags).len() > 0 {
         (borrow diags).push((borrow l.diags).remove(0));
     }
+    mut CodeUnits out = no_units();
+    for (int i in 0..(ref l.spaces).len()) {
+        (borrow out.names).push(new String(ref l.spaces[i].unit));
+        (borrow out.files).push(copy l.spaces[i].file);
+        (borrow out.spans).push(copy l.spaces[i].span);
+    }
+    out.symbols = replace(borrow l.symbols, new Map<String, String>());
+    return out;
 }
 
 // The name of a module as a namespace: the name of its file without the directory and
@@ -307,6 +340,15 @@ private void declare(borrow Linker l, copy int space, ref str name, copy Visibil
         return;
     }
     String internal = internal_of(ref l, copy space, ref name);
+    // In the generated code: the unit and the name as written. The built-in
+    // declarations, which the compiler calls by name, and the `main` of the program
+    // keep theirs; a C function keeps its own anyway.
+    int file = copy l.spaces[space].file;
+    bool keeps = file == l.builtin || (file == 0 && l.spaces[space].parent < 0 && name == "main");
+    if !keeps {
+        String unit = new String(ref l.spaces[space].unit);
+        (borrow l.symbols).insert(new String(ref internal), format "{unit}.{name}");
+    }
     Visibility reach = narrower(copy visibility, copy l.spaces[space].visibility);
     (borrow l.decls).push(new Decl(move internal, copy l.spaces[space].file, copy reach, copy sort));
     (borrow l.spaces[space].decls).insert(move key, (ref l.decls).len() - 1);
@@ -340,8 +382,10 @@ private void declare_items(borrow Linker l, copy int space, ref List<Item> items
                 }
                 String outer_suffix = new String(ref l.spaces[space].suffix);
                 String suffix = format "{outer_suffix}__{key}";
+                String outer_unit = new String(ref l.spaces[space].unit);
+                String unit = format "{outer_unit}${key}";
                 Visibility reach = narrower(copy visibility, copy l.spaces[space].visibility);
-                (borrow l.spaces).push(new Space(copy l.file, copy space, new String(ref key), copy reach, new Map<String, int>(), new Map<String, int>(), move suffix));
+                (borrow l.spaces).push(new Space(copy l.file, copy space, new String(ref key), copy reach, new Map<String, int>(), new Map<String, int>(), move suffix, move unit, copy item.span));
                 int child = (ref l.spaces).len() - 1;
                 if !twice {
                     (borrow l.spaces[space].children).insert(move key, copy child);

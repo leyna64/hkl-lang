@@ -1,0 +1,9 @@
+check: 0
+tests/cases/units_same_names/main.hkl: ok, 10 declarations
+--- messages
+--- run: 0
+1 100 5 6
+1010 40
+205 419
+230 480
+--- messages

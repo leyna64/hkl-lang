@@ -205,6 +205,7 @@ public void ir(borrow Loaded loaded, ref str how, borrow String out) {
     mut String text = new String("");
     if !has_errors(ref diags) {
         mut GenOptions options = plain_options();
+        options.units = replace(borrow loaded.units, no_units());
         if how == "ir-all" {
             options.everything = true;
         } else if how == "ir-typed" {

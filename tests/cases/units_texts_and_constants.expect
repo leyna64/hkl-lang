@@ -1,0 +1,12 @@
+check: 0
+tests/cases/units_texts_and_constants/main.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+hello
+hello
+hello
+tab:	 quote:" backslash:\ percent:% at:@hkl_f_main end
+"hello" from a namespace
+42 41 41 3
+words 5
+--- messages

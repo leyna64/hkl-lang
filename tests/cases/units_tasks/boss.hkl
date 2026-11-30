@@ -1,0 +1,31 @@
+import worker;
+
+// Starts tasks of another unit, and waits for them.
+public int start(copy int count) {
+    group tasks;
+    mut int[4] results = [0; 4];
+    for (int i in 0..count) {
+        results[i] = invoke work(i * 10) in tasks;
+    }
+    wait tasks;
+    int last = wait invoke work(1000);
+    return results[0] + results[1] + results[2] + results[3] + last;
+}
+
+namespace parts {
+    public int sum_of_squares(copy int count) {
+        mut int[8] squares = [0; 8];
+        invoke for (int i in 0..count) {
+            squares[i] = square(copy i);
+        }
+        mut int total = 0;
+        for (int i in 0..8) {
+            total += squares[i];
+        }
+        return total;
+    }
+}
+
+public int squares(copy int count) {
+    return parts::sum_of_squares(copy count);
+}
