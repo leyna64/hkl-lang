@@ -19,14 +19,16 @@ void show(ref char[9] board) {
     }
 }
 
-bool three(ref char[9] board, copy int a, copy int b, copy int c) {
-    return board[a] == board[b] && board[b] == board[c];
-}
-
-bool has_won(ref char[9] board) {
-    return three(ref board, 0, 1, 2) || three(ref board, 3, 4, 5) || three(ref board, 6, 7, 8)
-        || three(ref board, 0, 3, 6) || three(ref board, 1, 4, 7) || three(ref board, 2, 5, 8)
-        || three(ref board, 0, 4, 8) || three(ref board, 2, 4, 6);
+// Whether a row, a column or a diagonal is all the player's.
+bool has_won(ref char[9] board, copy char player) {
+    for (int i in 0..3) {
+        bool row = board[i * 3] == player && board[i * 3 + 1] == player && board[i * 3 + 2] == player;
+        bool column = board[i] == player && board[i + 3] == player && board[i + 6] == player;
+        if row || column {
+            return true;
+        }
+    }
+    return board[4] == player && ((board[0] == player && board[8] == player) || (board[2] == player && board[6] == player));
 }
 
 // The number that was typed, or 0 if it was not one.
@@ -58,7 +60,7 @@ int main() {
         }
         board[place] = copy player;
         turns += 1;
-        if has_won(ref board) {
+        if has_won(ref board, copy player) {
             show(ref board);
             println(ref format "{player} wins!");
             return 0;
