@@ -1,0 +1,56 @@
+// Namespaces. Run it with `hklc run examples/namespaces/main.hkl`.
+//
+// Every file is a namespace, named by the last part of its import (`units`) or by
+// what `as` says. Its public names can be used plainly or with that name in front.
+// `namespace name { ... }` makes one inside a file. Names in different namespaces
+// never clash.
+
+import std::io;
+import std::string;
+import std::text;
+import units;
+import convert as to;
+
+namespace shapes {
+    public type Rect {
+        public float width;
+        public float height;
+    }
+
+    public enum Shape {
+        Rect Box,
+        float Circle,
+    }
+
+    // Inside the namespace its own names are written plainly.
+    public float area(ref Shape shape) {
+        return switch by shape {
+            Shape::Box rect => rect.width * rect.height,
+            Shape::Circle radius => pi * radius * radius,
+        };
+    }
+
+    const float pi = 3.14159;
+}
+
+// Another `area`, in the file itself: it does not clash with `shapes::area`.
+float area(ref shapes::Rect rect) {
+    return rect.width * rect.height;
+}
+
+int main() {
+    shapes::Rect room = new shapes::Rect(4.0, 2.5);
+    shapes::Shape plate = shapes::Shape::Circle(1.0);
+    println(ref format "room: {area(ref room)} square metres");
+    println(ref format "plate: {shapes::area(ref plate)} square metres");
+
+    // `units` has a public namespace `length`; it comes in with the import.
+    float metres = length::from_feet(10.0);
+    println(ref format "10 feet are {metres} metres, {units::length::to_feet(copy metres)} feet back");
+
+    // `std::text` and `convert` both have a public `trim`: written plainly it would be
+    // unclear, so each one has its module's name in front.
+    str padded = "  hello  ";
+    println(ref format "[{text::trim(ref padded)}] [{to::trim(ref padded)}]");
+    return 0;
+}

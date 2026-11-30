@@ -1,0 +1,6 @@
+// An import brings in the public namespaces of a module, never their members.
+import geo;
+
+int main() {
+    return perimeter(2);
+}

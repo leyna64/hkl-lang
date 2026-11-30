@@ -1,0 +1,11 @@
+// An import that lists its names gives no module name to put in front of them.
+import limits::{top};
+import geometry::shapes::{area};
+
+int main() {
+    int a = limits::top;
+    int b = limits::bottom;
+    int c = shapes::area(1);
+    int d = geometry::shapes::area(2);
+    return 0;
+}

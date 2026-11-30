@@ -1,0 +1,118 @@
+// Namespaces in one file: the same names in two of them, nested ones, and every
+// kind of declaration written with its namespace in front.
+import std::io;
+import std::string;
+
+const int size = 1;
+int counter = 5;
+
+interface Named {
+    String name(ref self);
+}
+
+namespace geo {
+    const int size = 2;
+    mut int counter = 20;
+
+    public type Point {
+        public int x;
+        public int y;
+    }
+
+    public type Box<T> {
+        public T value;
+    }
+
+    public enum Shape {
+        int Circle,
+        (int, int) Rect,
+        Empty,
+    }
+
+    extend Point with Named {
+        String name(ref self) { return format "geo point {self.x},{self.y}"; }
+    }
+
+    extend Point {
+        public int sum(ref self) { return self.x + self.y; }
+    }
+
+    // A parameter hides a declaration of the same name.
+    public int pick(copy int area) { return area; }
+
+    public int area(ref Shape shape) {
+        return switch by shape {
+            Shape::Circle r => 3 * r * r,
+            Shape::Rect (w, h) => w * h,
+            Shape::Empty => 0,
+        };
+    }
+
+    // Plain names inside a namespace are its own first, then the file's.
+    public int sizes() { return size * 100 + outer_size(); }
+
+    namespace inner {
+        const int size = 3;
+        public int sizes() { return size * 10 + geo::size; }
+        public int counted() {
+            counter += 1;
+            return counter;
+        }
+    }
+}
+
+namespace text {
+    public type Point {
+        public str label;
+    }
+
+    extend Point with Named {
+        String name(ref self) { return format "text point {self.label}"; }
+    }
+
+    extend Point {
+        public int sum(ref self) { return (ref self.label).len(); }
+    }
+
+    public int area(copy int n) { return n + 1; }
+}
+
+int outer_size() { return size; }
+
+String describe<T: Named>(ref T value) {
+    return (ref value).name();
+}
+
+int[geo::size] pair = [0; geo::size];
+
+int apply(copy function<int(copy int)> f, copy int x) {
+    return f(copy x);
+}
+
+int main() {
+    geo::Point p = new geo::Point(1, 2);
+    text::Point q = new text::Point("hi");
+    println(ref describe(ref p));
+    println(ref describe(ref q));
+    println(ref format "{(ref p).sum()} {(ref q).sum()}");
+    geo::Box<int> boxed = new geo::Box<int>(41);
+    println(ref format "{boxed.value + 1}");
+    geo::Shape shape = geo::Shape::Rect(3, 4);
+    println(ref format "{geo::area(ref shape)} {text::area(3)}");
+    str kind = switch by shape {
+        geo::Shape::Circle r => "circle",
+        geo::Shape::Rect (w, h) => "rect",
+        geo::Shape::Empty => "empty",
+    };
+    println(ref kind);
+    println(ref format "{size} {geo::size} {geo::inner::size} {geo::sizes()} {geo::inner::sizes()}");
+    println(ref format "{counter} {geo::counter} {geo::inner::counted()} {geo::counter}");
+    println(ref format "{apply(text::area, 10)} {(ref pair).len()}");
+    int limit = switch by 2 {
+        geo::size => 22,
+        default => 0,
+    };
+    println(ref format "{limit}");
+    println(ref format "{geo::pick(6)}");
+    return 0;
+}

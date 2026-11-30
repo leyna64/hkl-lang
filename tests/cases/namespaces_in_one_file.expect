@@ -1,0 +1,16 @@
+check: 0
+tests/cases/namespaces_in_one_file.hkl: ok, 25 declarations
+--- messages
+--- run: 0
+geo point 1,2
+text point hi
+3 2
+42
+12 4
+rect
+1 2 3 201 32
+5 20 21 21
+11 2
+22
+6
+--- messages

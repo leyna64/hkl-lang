@@ -1,0 +1,18 @@
+check: 1
+--- messages
+tests/cases/namespace_missing_member.hkl:10:12: error: the namespace `geo` has no `missing`
+    |
+ 10 |     return geo::missing() + geo::other::f() + geo::inner::g();
+    |            ^^^^^^^^^^^^
+
+tests/cases/namespace_missing_member.hkl:10:29: error: the namespace `geo` has no namespace `other`
+    |
+ 10 |     return geo::missing() + geo::other::f() + geo::inner::g();
+    |                             ^^^^^^^^^^^^^
+
+tests/cases/namespace_missing_member.hkl:10:47: error: the namespace `geo::inner` has no `g`
+    |
+ 10 |     return geo::missing() + geo::other::f() + geo::inner::g();
+    |                                               ^^^^^^^^^^^^^
+
+3 errors

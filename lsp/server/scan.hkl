@@ -491,13 +491,13 @@ void scan_collect(ref List<Token> toks, borrow ScanState s) {
             if scan_type_ident_at(ref toks, i + 1) {
                 String name = scan_name_text(ref toks[i + 1].tok);
                 if scan_kw_at(ref toks, copy i, Kw::Type) {
-                    scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Struct, none);
+                    scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Struct, scan_copy_text(ref ctx.container));
                     pending = ScanPending::Type(new String(ref name));
                 } else if scan_kw_at(ref toks, copy i, Kw::Enum) {
-                    scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Enum, none);
+                    scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Enum, scan_copy_text(ref ctx.container));
                     pending = ScanPending::Enum(new String(ref name));
                 } else {
-                    scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Interface, none);
+                    scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Interface, scan_copy_text(ref ctx.container));
                     String? owner = new String(ref name);
                     pending = ScanPending::Block(move owner, true);
                 }
@@ -523,6 +523,15 @@ void scan_collect(ref List<Token> toks, borrow ScanState s) {
             }
             pending = ScanPending::Block(move container, true);
             continue;
+        } else if in_decls && scan_kw_at(ref toks, copy i, Kw::Namespace) {
+            // `namespace geo { ... }`: what it declares is written `geo::name` outside it.
+            mut String? container = none;
+            if scan_ident_at(ref toks, i + 1) {
+                String name = scan_name_text(ref toks[i + 1].tok);
+                scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Namespace, scan_copy_text(ref ctx.container));
+                container = new String(ref name);
+            }
+            pending = ScanPending::Block(move container, false);
         } else if in_decls && scan_kw_at(ref toks, copy i, Kw::Extern) {
             pending = ScanPending::Block(none, false);
         } else if in_decls
@@ -851,8 +860,9 @@ extend Scan {
         }
         String name = scan_name_text(ref self.tokens[i].tok);
         // `Shape::Circle`: the variant of that enum, not one with the same name elsewhere.
+        // `geo::area`: the `area` of that namespace.
         mut String? owner = none;
-        if scan_sign_at(ref self.tokens, i - 1, Punct::ColonColon) && scan_type_ident_at(ref self.tokens, i - 2) {
+        if scan_sign_at(ref self.tokens, i - 1, Punct::ColonColon) && (scan_type_ident_at(ref self.tokens, i - 2) || scan_ident_at(ref self.tokens, i - 2)) {
             owner = scan_name_text(ref self.tokens[i - 2].tok);
         }
         bool after_dot = scan_sign_at(ref self.tokens, i - 1, Punct::Dot);
@@ -892,7 +902,7 @@ extend Scan {
                     } else if name.is_type {
                         pick = scan_is_type_decl(copy d.kind) || d.kind == ScanKind::EnumMember || (d.kind == ScanKind::TypeParameter && has_at);
                     } else {
-                        pick = d.kind == ScanKind::Function;
+                        pick = d.kind == ScanKind::Function || d.kind == ScanKind::Namespace;
                     }
                 }
             }

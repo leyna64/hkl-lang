@@ -1,0 +1,20 @@
+// A module named `text`, like the one of the standard library.
+import std::string;
+
+const int limit = 2;
+mut int counter = 0;
+
+public type Word {
+    public int size;
+}
+
+public str trim(ref str padded) {
+    return "trimmed";
+}
+
+public int limit_seen() { return limit; }
+
+public int count() {
+    counter += 1;
+    return counter;
+}

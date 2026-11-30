@@ -1,0 +1,12 @@
+public namespace shapes {
+    public int area(copy int n) { return n; }
+    public int perimeter(copy int n) { return n; }
+    int hidden() { return 1; }
+    namespace inner {
+        public int down() { return 2; }
+    }
+}
+
+namespace secret {
+    public int thing() { return 3; }
+}

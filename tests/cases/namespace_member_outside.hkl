@@ -1,0 +1,8 @@
+// Outside its namespace, a member is written with the namespace in front.
+namespace geo {
+    int area() { return 1; }
+}
+
+int main() {
+    return area();
+}

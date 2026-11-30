@@ -1,0 +1,21 @@
+import std::string;
+
+public int scale(copy int n) { return n * 10; }
+
+public namespace shapes {
+    public const int sides = 4;
+
+    public type Square {
+        public int side;
+    }
+
+    public enum Kind {
+        int Big,
+        Small,
+    }
+
+    public int area(ref Square s) { return s.side * s.side + helper(); }
+
+    // Private to the namespace's file, like any other declaration without `public`.
+    int helper() { return 0; }
+}

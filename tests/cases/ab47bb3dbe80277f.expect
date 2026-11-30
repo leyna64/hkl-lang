@@ -1,6 +1,6 @@
 check: 1
 --- messages
-tests/cases/ab47bb3dbe80277f.hkl:1:80: error: `malloc__m0` is declared `extern`: calling it needs an `unsafe` block
+tests/cases/ab47bb3dbe80277f.hkl:1:80: error: `malloc` is declared `extern`: calling it needs an `unsafe` block
    |
  1 | extern "C" { ptr<uint8> malloc(copy uint64 size); }  void f() { ptr<uint8> p = malloc(8); }
    |                                                                                ^^^^^^^^^

@@ -1,0 +1,12 @@
+check: 0
+tests/cases/namespaces_kinds/main.hkl: ok, 16 declarations
+--- messages
+--- run: 0
+tag a
+point 3
+point 9
+p a Point
+8 2.5
+42 5
+3
+--- messages

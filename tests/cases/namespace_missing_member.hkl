@@ -1,0 +1,11 @@
+// A namespace that has no such member.
+namespace geo {
+    int area() { return 1; }
+    namespace inner {
+        int f() { return 2; }
+    }
+}
+
+int main() {
+    return geo::missing() + geo::other::f() + geo::inner::g();
+}

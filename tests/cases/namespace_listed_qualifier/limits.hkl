@@ -1,0 +1,2 @@
+public const int top = 1;
+public const int bottom = 0;

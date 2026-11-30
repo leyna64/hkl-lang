@@ -605,6 +605,14 @@ void dump_item(borrow String out, copy int outer, ref Item item) {
             put(borrow out, "\n");
             dump_functions(borrow out, depth + 1, ref block.fns);
         }
+        ItemKind::Namespace decl => {
+            open(borrow out, copy depth, "namespace ");
+            put(borrow out, ref decl.name);
+            put(borrow out, "\n");
+            for (int i in 0..(ref decl.items).len()) {
+                dump_item(borrow out, depth + 1, ref decl.items[i]);
+            }
+        }
     }
 }
 

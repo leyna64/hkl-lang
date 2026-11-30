@@ -1,0 +1,94 @@
+// Interfaces, aliases, generic functions, routines, `extern` functions, `auto` and
+// constants in a namespace, used from outside it.
+import std::io;
+import std::string;
+
+namespace geo {
+    public interface Named {
+        String name(ref self);
+    }
+
+    public interface Describe {
+        String describe(ref self);
+        auto String describe(ref self) {
+            return format "a {type_name}";
+        }
+    }
+
+    public type Point {
+        public int x;
+        public String label;
+    }
+
+    extend Point with Deepcopy auto;
+    extend Point with Describe auto;
+
+    public type Count = int;
+
+    public T biggest<T: Ordered>(copy T a, copy T b) {
+        if a < b {
+            return b;
+        }
+        return a;
+    }
+
+    public routine int work(copy int n) {
+        return n * 2;
+    }
+
+    extern "C" {
+        int abs(copy int x);
+    }
+
+    public int positive(copy int x) {
+        unsafe {
+            return abs(copy x);
+        }
+    }
+
+    public const int size = 3;
+}
+
+type Tag {
+    str text;
+}
+
+extend Tag with geo::Named {
+    String name(ref self) { return format "tag {self.text}"; }
+}
+
+extend geo::Point with geo::Named {
+    String name(ref self) { return format "point {self.x}"; }
+}
+
+String described<T: geo::Named>(ref T value) {
+    return (ref value).name();
+}
+
+String through(ref geo::Named value) {
+    return (ref value).name();
+}
+
+int main() {
+    geo::Count c = 3;
+    println(ref described(ref new Tag("a")));
+    geo::Point p = new geo::Point(copy c, new String("p"));
+    println(ref through(ref p));
+    heap<geo::Named> boxed = heap new geo::Point(9, new String("q"));
+    println(ref (ref boxed).name());
+    geo::Point copied = deep p;
+    println(ref format "{copied.label} {(ref copied).describe()}");
+    println(ref format "{geo::biggest::<int>(3, 8)} {geo::biggest(2.5, 1.5)}");
+    int doubled = wait invoke geo::work(21);
+    group tasks;
+    invoke geo::work(1) in tasks;
+    wait tasks;
+    println(ref format "{doubled} {geo::positive(-5)}");
+    int[geo::size] cells = [7; geo::size];
+    int matched = switch by 3 {
+        geo::size => (ref cells).len(),
+        default => 0,
+    };
+    println(ref format "{matched}");
+    return 0;
+}

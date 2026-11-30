@@ -548,20 +548,14 @@ int method_of(ref Resolver r, ref str type_name, ref str name) {
 
 // ----- declarations -----
 
-// The name as it was written: the internal name of a declaration that shares its
-// name with others ends in `__m<file>`.
-str shown_name(ref str name) {
-    switch by find(ref name, "__m") {
-        some at => { return name[0..at]; }
-        none => {}
-    }
-    return name;
-}
-
 // Why a module-level name cannot be used in the current file, if it cannot: it is
 // private to another file, or it belongs to a module this file does not import.
 // An empty text if it can be used.
 String out_of_reach(ref Resolver r, ref str name) {
+    // Linking writes a name of its own only where the declaration can be used.
+    if is_internal(ref name) {
+        return new String("");
+    }
     String key = new String(ref name);
     if !(ref r.homes).contains(ref key) {
         return new String("");
@@ -572,7 +566,7 @@ String out_of_reach(ref Resolver r, ref str name) {
     if file == r.current_file {
         return new String("");
     }
-    str shown = shown_name(ref name);
+    String shown = shown_name(ref name);
     if !is_public {
         return format "`{shown}` is private to its file: declare it `public` to use it here";
     }
@@ -718,6 +712,8 @@ void resolve_item(borrow Resolver r, ref Item item) {
                 resolve_function(borrow r, ref block.fns[i]);
             }
         }
+        // Linking has put its declarations among the others.
+        ItemKind::Namespace decl => {}
     }
     cut(borrow r.type_params, copy types);
     cut(borrow r.lifetimes, copy lifetimes);
@@ -943,7 +939,7 @@ Found lookup(borrow Resolver r, ref TypePath path, copy Span span) {
     str first = (ref path.segments[0]).as_str();
     int extra = (ref path.segments).len() - 1;
     if !is_upper(ref first) {
-        fail(borrow r, ref format "cannot find module `{first}`: modules are not implemented yet", copy span);
+        fail(borrow r, ref format "cannot find the module or namespace `{first}`", copy span);
         return Found::Missing;
     }
     if has_name(ref r.type_params, ref first) {
@@ -1823,7 +1819,7 @@ int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span
     str first = (ref segments[0].name).as_str();
     if !is_upper(ref first) {
         if (ref segments).len() > 1 {
-            fail(borrow r, ref format "cannot find module `{first}`: modules are not implemented yet", copy span);
+            fail(borrow r, ref format "cannot find the module or namespace `{first}`", copy span);
             return -1;
         }
         if is_local(ref r, ref first) {

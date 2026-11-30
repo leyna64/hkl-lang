@@ -83,6 +83,7 @@ public type LspAnalysis {
 // The text of the files open in the editor, by `path_key`.
 public type LspOpenFiles = Map<String, String>;
 
+const int lsp_sym_namespace = 3;
 const int lsp_sym_method = 6;
 const int lsp_sym_field = 8;
 const int lsp_sym_enum = 10;
@@ -286,7 +287,7 @@ LspProblem lsp_problem(ref List<LspLoadedFile> files, ref Diag diag) {
             start = copy file.via.start;
             end = copy file.via.end;
         }
-        ref String msg = ref diag.message;
+        String msg = shown_message(ref diag.message, copy index);
         ref String name = ref file.name;
         return new LspProblem(copy start, copy end, format "{msg} (in `{name}`, line {line})", copy diag.is_warning);
     }
@@ -312,7 +313,7 @@ LspProblem lsp_problem(ref List<LspLoadedFile> files, ref Diag diag) {
             start -= 1;
         }
     }
-    return new LspProblem(copy start, copy end, new String(ref diag.message), copy diag.is_warning);
+    return new LspProblem(copy start, copy end, shown_message(ref diag.message, 0), copy diag.is_warning);
 }
 
 // ----- packages -----
@@ -787,7 +788,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
     if (ref diags).len() == 0 {
         // Gives every file its own view of the names: what it declares, what the
         // modules it imports make public, and the built-in declarations.
-        link(borrow files, copy builtin_file, borrow diags);
+        link(borrow files, copy builtin_file, ref names, borrow diags);
     }
     if (ref diags).len() == 0 {
         mut List<Item> all_items = new List<Item>();
@@ -819,7 +820,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             for (int i in 0..(ref result.info.types).len()) {
                 ref Span span = ref (ref result.info.types).key_at(copy i);
                 if span.end <= size && span.start < span.end {
-                    (borrow out.types).push(new LspTypeAt(copy span.start, copy span.end, type_text(ref (ref result.info.types).value_at(copy i))));
+                    (borrow out.types).push(new LspTypeAt(copy span.start, copy span.end, shown_message(ref type_text(ref (ref result.info.types).value_at(copy i)), 0)));
                 }
             }
             // Borrows are only checked once every type is right.
@@ -991,6 +992,9 @@ List<LspSymbol> lsp_symbols(ref List<Item> items, ref str src) {
             ItemKind::Extern block => {
                 ref String abi = ref block.abi;
                 (borrow out).push(lsp_symbol(format "extern \"{abi}\"", new String(""), lsp_sym_object, copy item.span, lsp_methods(ref block.fns, lsp_sym_function, ref src)));
+            }
+            ItemKind::Namespace decl => {
+                (borrow out).push(lsp_symbol(new String(ref decl.name), new String("namespace"), lsp_sym_namespace, copy item.span, lsp_symbols(ref decl.items, ref src)));
             }
         }
     }

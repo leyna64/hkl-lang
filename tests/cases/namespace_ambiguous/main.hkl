@@ -1,0 +1,16 @@
+// Importing two modules that have the same names is fine; a name they both have must
+// be written with the module in front where it is used.
+import std::text;
+import strings::text as mine;
+import strings::tools;
+import geo;
+import other::geo;
+
+int main() {
+    str fine = text::trim("  x  ");
+    str t = trim("  x  ");
+    Word v = new Word(2);
+    int a = geo::area(1);
+    str b = std::text::trim("x");
+    return 0;
+}

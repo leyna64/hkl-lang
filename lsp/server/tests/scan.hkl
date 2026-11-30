@@ -193,6 +193,25 @@ void definitions_follow_names(borrow Tally t, ref Scan builtin) {
     expect_len(borrow t, "definitions at `return`", (ref none_found).len(), 0);
 }
 
+const str namespace_src = "namespace geo {\n    public type Point { int x; }\n    public int area() { return 1; }\n}\n\nint area() { return 2; }\n\nint main() {\n    geo::Point p = new geo::Point(1);\n    return geo::area() + area();\n}\n";
+
+// What a namespace declares belongs to it: `geo::area` leads to the `area` in `geo`.
+void namespaces_hold_declarations(borrow Tally t, ref Scan builtin) {
+    Scan s = scan_file(ref namespace_src, ref builtin, new List<ScanDecl>());
+    ref List<ScanDecl> d = ref s.decls;
+    expect_decl(borrow t, ref d, 0, "geo", ScanKind::Namespace, "");
+    expect_decl(borrow t, ref d, 1, "Point", ScanKind::Struct, "geo");
+    expect_decl(borrow t, ref d, 3, "area", ScanKind::Function, "geo");
+    expect_decl(borrow t, ref d, 4, "area", ScanKind::Function, "");
+    List<ScanDecl> qualified = (ref s).definitions(offset_of(ref namespace_src, "area() + area") + 1);
+    expect_len(borrow t, "definitions at `geo::area`", (ref qualified).len(), 1);
+    if (ref qualified).len() == 1 {
+        expect_true(borrow t, "`geo::area` leads into the namespace", qualified[0].start == offset_of(ref namespace_src, "area() { return 1"));
+    }
+    List<ScanDecl> spaces = (ref s).definitions(offset_of(ref namespace_src, "geo::area") + 1);
+    expect_len(borrow t, "definitions at `geo`", (ref spaces).len(), 1);
+}
+
 int find_count(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
     switch by (ref scanned).name_at(offset_of(ref src, ref needle)) {
         some name => { return (ref (ref library).find(ref name, none)).len(); }
@@ -288,6 +307,7 @@ int main() {
     the_test_helper_rejects_missing_text(borrow t, ref builtin);
     broken_lines_do_not_stop_the_colours(borrow t);
     definitions_follow_names(borrow t, ref builtin);
+    namespaces_hold_declarations(borrow t, ref builtin);
     imported_declarations_are_known(borrow t, ref builtin);
     the_built_in_declarations_are_scanned(borrow t, ref builtin);
     the_legend_matches(borrow t);

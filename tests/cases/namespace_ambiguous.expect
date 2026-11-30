@@ -1,0 +1,28 @@
+check: 1
+--- messages
+tests/cases/namespace_ambiguous/main.hkl:11:13: error: `trim` is in both `text` and `mine`: write `text::trim` or `mine::trim`
+    |
+ 11 |     str t = trim("  x  ");
+    |             ^^^^
+
+tests/cases/namespace_ambiguous/main.hkl:12:5: error: `Word` is in both `mine` and `tools`: write `mine::Word` or `tools::Word`
+    |
+ 12 |     Word v = new Word(2);
+    |     ^^^^
+
+tests/cases/namespace_ambiguous/main.hkl:12:18: error: `Word` is in both `mine` and `tools`: write `mine::Word` or `tools::Word`
+    |
+ 12 |     Word v = new Word(2);
+    |                  ^^^^
+
+tests/cases/namespace_ambiguous/main.hkl:13:13: error: `geo` can mean `geo` or `other::geo` here: give one of the imports another name with `as`
+    |
+ 13 |     int a = geo::area(1);
+    |             ^^^^^^^^^
+
+tests/cases/namespace_ambiguous/main.hkl:14:13: error: the module `std::text` is imported as `text`: write `text::trim`
+    |
+ 14 |     str b = std::text::trim("x");
+    |             ^^^^^^^^^^^^^^^
+
+5 errors

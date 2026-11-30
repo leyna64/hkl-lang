@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/namespace_member_outside.hkl:7:12: error: cannot find `area`
+   |
+ 7 |     return area();
+   |            ^^^^
+

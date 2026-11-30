@@ -21,6 +21,147 @@ public Diag warning(ref str message, copy Span span) {
     return new Diag(new String(ref message), copy span, true);
 }
 
+// ----- names inside the compiler -----
+//
+// Linking gives a declaration a name of its own when another one somewhere in the
+// program has the same name, and always to a declaration in a `namespace`:
+// `area__m3__shapes__geo` is `area` in the namespace `geo` of the module `shapes`,
+// which is file 3. Messages show such a name the way a program writes it.
+
+bool is_name_byte(copy uint8 b) {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+}
+
+// Where the part that linking added to a name starts; the length of the name if
+// nothing was added.
+public int internal_cut(ref str name) {
+    int size = (ref name).len();
+    mut int at = 0;
+    while at + 3 < size {
+        if (ref name).byte(copy at) == '_' && (ref name).byte(at + 1) == '_' && (ref name).byte(at + 2) == 'm' {
+            uint8 digit = (ref name).byte(at + 3);
+            if digit >= '0' && digit <= '9' {
+                return at;
+            }
+        }
+        at += 1;
+    }
+    return size;
+}
+
+// Whether linking gave a name a name of its own.
+public bool is_internal(ref str name) {
+    return internal_cut(ref name) < (ref name).len();
+}
+
+// A name as the program writes it where it is declared: `area`.
+public String shown_name(ref str name) {
+    return new String(name[0..internal_cut(ref name)]);
+}
+
+// A name with the namespaces it is in: `shapes::geo::area`. Seen from the file
+// `here`, its own module is left out: `geo::area`.
+public String qualified_name(ref str name, copy int here) {
+    int cut = internal_cut(ref name);
+    int size = (ref name).len();
+    if cut == size {
+        return new String(ref name);
+    }
+    // Past `__m` and the number of the file.
+    mut int at = cut + 3;
+    mut int file = 0;
+    while at < size && (ref name).byte(copy at) >= '0' && (ref name).byte(copy at) <= '9' {
+        file = file * 10 + ((ref name).byte(copy at) - '0') as int;
+        at += 1;
+    }
+    mut String out = new String("");
+    mut bool first = true;
+    while at + 2 <= size && (ref name).byte(copy at) == '_' && (ref name).byte(at + 1) == '_' {
+        bool skip = first && file == here;
+        first = false;
+        int from = at + 2;
+        mut int end = copy from;
+        while end < size && !(end + 1 < size && (ref name).byte(copy end) == '_' && (ref name).byte(end + 1) == '_') {
+            end += 1;
+        }
+        if !skip {
+            (borrow out).push_str(name[from..end]);
+            (borrow out).push_str("::");
+        }
+        at = copy end;
+    }
+    (borrow out).push_str(name[0..cut]);
+    return out;
+}
+
+bool has_text(ref List<String> texts, ref str wanted) {
+    for (int i in 0..(ref texts).len()) {
+        if (ref texts[i]).equals(ref wanted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A message with every name that linking made written the way a program writes it.
+// Where two different declarations would look the same, both are shown with their
+// namespaces, seen from the file `here` (-1 if none): `expected `geo::Point`, found
+// `Point``.
+public String shown_message(ref str text, copy int here) {
+    int size = (ref text).len();
+    // The names linking made, and whether another one looks the same.
+    mut List<String> found = new List<String>();
+    mut int at = 0;
+    while at < size {
+        if !is_name_byte((ref text).byte(copy at)) {
+            at += 1;
+            continue;
+        }
+        int start = copy at;
+        while at < size && is_name_byte((ref text).byte(copy at)) {
+            at += 1;
+        }
+        str word = text[start..at];
+        if is_internal(ref word) && !has_text(ref found, ref word) {
+            (borrow found).push(new String(ref word));
+        }
+    }
+    if (ref found).len() == 0 {
+        return new String(ref text);
+    }
+    mut String out = new String("");
+    at = 0;
+    while at < size {
+        if !is_name_byte((ref text).byte(copy at)) {
+            (borrow out).push_byte((ref text).byte(copy at));
+            at += 1;
+            continue;
+        }
+        int start = copy at;
+        while at < size && is_name_byte((ref text).byte(copy at)) {
+            at += 1;
+        }
+        str word = text[start..at];
+        if !is_internal(ref word) {
+            (borrow out).push_str(ref word);
+            continue;
+        }
+        String short = shown_name(ref word);
+        mut bool alike = false;
+        for (int i in 0..(ref found).len()) {
+            if !(ref found[i]).equals(ref word) && shown_name(ref found[i]) == short {
+                alike = true;
+            }
+        }
+        if alike {
+            (borrow out).push_str(ref qualified_name(ref word, copy here));
+        } else {
+            (borrow out).push_str(ref short);
+        }
+    }
+    return out;
+}
+
 public type Module {
     public List<Item> items;
     // The position at which each file of the program starts, in ascending order.
@@ -90,6 +231,15 @@ public enum ItemKind {
     // A module-level variable.
     VarDecl Global,
     ExternBlock Extern,
+    // `namespace geo { ... }`. Linking puts its declarations among the others, each
+    // under a name of its own, so the stages after it never see one.
+    NamespaceDecl Namespace,
+}
+
+// `namespace geo { ... }`: declarations whose names are written `geo::name` outside it.
+public type NamespaceDecl {
+    public String name;
+    public List<Item> items;
 }
 
 // `import geometry::shapes;`, `import geometry::shapes as geo;` or
@@ -290,6 +440,7 @@ extend FileImport with Deepcopy auto;
 extend Item with Deepcopy auto;
 extend ItemKind with Deepcopy auto;
 extend ImportDecl with Deepcopy auto;
+extend NamespaceDecl with Deepcopy auto;
 extend GenericParam with Deepcopy auto;
 extend TypeDecl with Deepcopy auto;
 extend Field with Deepcopy auto;

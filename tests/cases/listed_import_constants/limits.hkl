@@ -1,0 +1,8 @@
+public const int top = 100;
+public const str word = "stop";
+public int made = 7;
+public type Range {
+    public int low;
+    public int high;
+}
+public int bump(copy int n) { return n + 1; }

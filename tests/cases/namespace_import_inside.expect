@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/namespace_import_inside.hkl:3:5: error: an `import` belongs to the whole file: write it outside the namespace
+   |
+ 3 |     import std::io;
+   |     ^^^^^^
+

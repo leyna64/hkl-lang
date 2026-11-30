@@ -1,0 +1,9 @@
+// An import that lists a namespace brings in its name, and nothing else.
+import std::string;
+import geo::{shapes};
+
+public String summary() {
+    shapes::Square s = new shapes::Square(5);
+    int a = shapes::area(ref s);
+    return format "area {a}";
+}

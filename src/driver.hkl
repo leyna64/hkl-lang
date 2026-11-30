@@ -62,11 +62,13 @@ int char_count(ref str text) {
 // A message with the name and the source line of the file it points into, and a
 // marker under what it is about.
 String render(ref Loaded loaded, ref Diag diag) {
-    ref String message = ref diag.message;
     if (ref loaded.files).len() == 0 {
-        return format "error: {message}";
+        String alone = shown_message(ref diag.message, -1);
+        return format "error: {alone}";
     }
     int file = file_of(ref loaded, copy diag.span.start);
+    // The names that linking gave declarations are shown the way the file writes them.
+    String message = shown_message(ref diag.message, copy file);
     ref String name = ref loaded.files[file].name;
     str src = (ref loaded.files[file].text).as_str();
     int size = (ref src).len();

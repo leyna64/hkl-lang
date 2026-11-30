@@ -1,0 +1,1 @@
+public int area(copy int n) { return n; }

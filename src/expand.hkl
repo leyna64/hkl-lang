@@ -1323,6 +1323,8 @@ void expand_item(borrow Expander x, borrow Item item) {
         ItemKind::Fn decl => { expand_function(borrow x, borrow decl); }
         ItemKind::Global decl => { expand_var(borrow x, borrow decl); }
         ItemKind::Extern block => { expand_functions(borrow x, borrow block.fns); }
+        // Linking has put its declarations among the others.
+        ItemKind::Namespace decl => {}
     }
 }
 
@@ -1339,29 +1341,6 @@ type Shape {
 }
 
 extend Shape with Deepcopy auto;
-
-// The name of a type as it is written in the program.
-String shown_name(ref str name) {
-    int size = (ref name).len();
-    mut int at = size - 3;
-    while at >= 0 {
-        if (ref name).byte(copy at) == '_' && (ref name).byte(at + 1) == '_' && (ref name).byte(at + 2) == 'm' {
-            mut bool digits = at + 3 < size;
-            for (int i in at + 3..size) {
-                uint8 b = (ref name).byte(copy i);
-                if b < '0' || b > '9' {
-                    digits = false;
-                }
-            }
-            if digits {
-                return new String(name[0..at]);
-            }
-            return new String(ref name);
-        }
-        at -= 1;
-    }
-    return new String(ref name);
-}
 
 // What is known about the `type` or `enum` with a name, if there is one.
 Shape? shape_of(ref Module module, ref str name) {

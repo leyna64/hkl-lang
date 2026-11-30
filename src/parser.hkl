@@ -68,7 +68,7 @@ public void parse_in(ref str src, copy int base, ref str dir, copy bool has_dir,
             ok => {}
             error wrong => {
                 (borrow p.diags).push(problem(ref wrong.message, copy wrong.span));
-                skip_declaration(borrow p, copy before);
+                skip_declaration(borrow p, copy before, false);
             }
         }
     }
@@ -441,9 +441,10 @@ void skip_statement(borrow Parser p, copy int before) {
 }
 
 // Skips the rest of a broken declaration: up to and including the next `;` outside
-// braces, or the `}` that ends its body.
-void skip_declaration(borrow Parser p, copy int before) {
-    if p.pos == before {
+// braces, or the `}` that ends its body. Inside a namespace (`nested`), the `}` that
+// closes the namespace is left where it is.
+void skip_declaration(borrow Parser p, copy int before, copy bool nested) {
+    if p.pos == before && !(nested && at(ref p, Punct::RBrace)) {
         bump(borrow p);
     }
     mut int depth = 0;
@@ -458,6 +459,9 @@ void skip_declaration(borrow Parser p, copy int before) {
         if at(ref p, Punct::LBrace) {
             depth += 1;
         } else if at(ref p, Punct::RBrace) {
+            if nested && depth == 0 {
+                break;
+            }
             if depth <= 1 {
                 bump(borrow p);
                 break;
@@ -467,7 +471,7 @@ void skip_declaration(borrow Parser p, copy int before) {
         bump(borrow p);
     }
     // Closing braces left over from the broken declaration.
-    while at(ref p, Punct::RBrace) {
+    while !nested && at(ref p, Punct::RBrace) {
         bump(borrow p);
     }
 }
@@ -484,6 +488,9 @@ Item!Diag parse_item(borrow Parser p) {
 ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_public) {
     if at_kw(ref p, Kw::Import) {
         return parse_import(borrow p);
+    }
+    if at_kw(ref p, Kw::Namespace) {
+        return parse_namespace(borrow p);
     }
     if at_kw(ref p, Kw::Type) {
         return parse_type_decl(borrow p);
@@ -584,6 +591,37 @@ ItemKind!Diag parse_import(borrow Parser p) {
     }
     expect(borrow p, Punct::Semi)?;
     return ItemKind::Import(new ImportDecl(move path, move alias, move names));
+}
+
+// `namespace geo { ... }`: everything a file may hold, except imports.
+ItemKind!Diag parse_namespace(borrow Parser p) {
+    expect_kw(borrow p, Kw::Namespace)?;
+    String name = ident(borrow p, "a name for the namespace")?;
+    if !at(ref p, Punct::LBrace) {
+        return expected(ref p, "`{` with the declarations of the namespace");
+    }
+    Span open_span = bump(borrow p);
+    mut List<Item> items = new List<Item>();
+    while !at(ref p, Punct::RBrace) {
+        if at_eof(ref p) {
+            return problem("this namespace is never closed", copy open_span);
+        }
+        int before = copy p.pos;
+        if at_kw(ref p, Kw::Import) || (at_kw(ref p, Kw::Public) && kw_ahead(ref p, 1, Kw::Import)) {
+            (borrow p.diags).push(fail(ref p, "an `import` belongs to the whole file: write it outside the namespace"));
+            skip_declaration(borrow p, copy before, true);
+            continue;
+        }
+        switch by item_into(borrow p, borrow items) {
+            ok => {}
+            error wrong => {
+                (borrow p.diags).push(problem(ref wrong.message, copy wrong.span));
+                skip_declaration(borrow p, copy before, true);
+            }
+        }
+    }
+    bump(borrow p);
+    return ItemKind::Namespace(new NamespaceDecl(move name, move items));
 }
 
 List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
@@ -1045,8 +1083,13 @@ Type!Diag parse_type(borrow Parser p) {
                 expect(borrow p, Punct::RBracket)?;
                 ty = new Type(TypeKind::Array(heap move ty, copy length), since(ref p, copy start));
             } else if is_ident(ref p, 0) {
-                // The name of a constant.
-                String length = ident(borrow p, "an array length")?;
+                // The name of a constant, maybe with namespaces in front: `geo::size`.
+                mut String length = ident(borrow p, "an array length")?;
+                while at(ref p, Punct::ColonColon) && is_ident(ref p, 1) {
+                    bump(borrow p);
+                    (borrow length).push_str("::");
+                    (borrow length).push_str(ref take_name(borrow p));
+                }
                 expect(borrow p, Punct::RBracket)?;
                 ty = new Type(TypeKind::ArrayNamed(heap move ty, move length), since(ref p, copy start));
             } else {
@@ -2224,6 +2267,12 @@ Pattern!Diag parse_pattern(borrow Parser p) {
         String name = ident(borrow p, "a name for the value")?;
         return new Pattern(PatternKind::Binding(move name), since(ref p, copy start));
     }
+    // `geo::limit`: a constant of a namespace or a module stands for its value.
+    if is_ident(ref p, 0) && qualified_value_ahead(ref p) {
+        List<PathSegment> segments = parse_expr_path(borrow p)?;
+        Expr value = new Expr(ExprKind::Path(move segments), since(ref p, copy start));
+        return new Pattern(PatternKind::Literal(move value), since(ref p, copy start));
+    }
     if is_type_ident(ref p, 0) || is_ident(ref p, 0) {
         TypePath path = parse_type_path(borrow p)?;
         // What the variant carries: several patterns in parentheses, or one without.
@@ -2245,6 +2294,16 @@ Pattern!Diag parse_pattern(borrow Parser p) {
         return new Pattern(PatternKind::Variant(move path, move parts), since(ref p, copy start));
     }
     return expected(ref p, "a pattern: an enum variant, a literal, a name or `default`");
+}
+
+// Whether a path of lowercase names starts here, `a::b::c`, that does not go on to an
+// uppercase name.
+bool qualified_value_ahead(ref Parser p) {
+    mut int ahead = 0;
+    while is_ident(ref p, copy ahead) && at_ahead(ref p, ahead + 1, Punct::ColonColon) {
+        ahead += 2;
+    }
+    return ahead > 0 && is_ident(ref p, copy ahead);
 }
 
 // A pattern for something a variant or a case carries.

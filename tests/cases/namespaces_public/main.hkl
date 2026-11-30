@@ -1,0 +1,22 @@
+// A public namespace of another module: its name comes in with the import, so its
+// members are written `shapes::area`, or `geo::shapes::area` with the module in front.
+import std::io;
+import std::string;
+import geo;
+import report;
+
+int main() {
+    shapes::Square s = new shapes::Square(3);
+    geo::shapes::Square t = new geo::shapes::Square(4);
+    println(ref format "{shapes::area(ref s)} {geo::shapes::area(ref t)} {geo::shapes::sides}");
+    shapes::Kind k = shapes::Kind::Big(9);
+    str said = switch by k {
+        geo::shapes::Kind::Big n => "big",
+        shapes::Kind::Small => "small",
+    };
+    println(ref said);
+    // A module-level name of `geo` comes in plainly as well.
+    println(ref format "{scale(2)} {geo::scale(3)}");
+    println(ref summary());
+    return 0;
+}

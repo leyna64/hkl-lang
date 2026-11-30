@@ -1,0 +1,12 @@
+// A namespace name is declared once in a scope.
+namespace geo {
+    int area() { return 1; }
+}
+
+namespace geo {
+    int other() { return 2; }
+}
+
+int main() {
+    return 0;
+}

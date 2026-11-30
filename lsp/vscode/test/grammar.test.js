@@ -43,6 +43,10 @@ int! main() {
     for (int i in 0..n) { continue; }
     return none;
 }
+
+public namespace geo {
+    int inside() { return 1; }
+}
 `;
 
 async function main() {
@@ -138,6 +142,8 @@ async function main() {
     expect('\\q', 'invalid.illegal.unknown-escape.hkl');
     expect("'\\n'", 'string.quoted.single.hkl');
     expect('if', 'keyword.control.hkl');
+    expect('namespace', 'storage.type.hkl');
+    expect('geo', 'entity.name.namespace.hkl');
     expect('>=', 'keyword.operator.comparison.hkl');
     expect('&&', 'keyword.operator.logical.hkl');
     expect('true', 'constant.language.hkl');

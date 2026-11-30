@@ -545,7 +545,7 @@ public Loaded load(ref str main_file) {
     if (ref indices).contains(ref builtin_key) {
         builtin_file = (ref indices).at(ref builtin_key);
     }
-    link(borrow files, copy builtin_file, borrow errors);
+    link(borrow files, copy builtin_file, ref names, borrow errors);
     if (ref errors).len() > 0 {
         return new Loaded(move sources, module_of(new List<Item>()), move errors, move asked_link);
     }

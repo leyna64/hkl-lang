@@ -621,22 +621,27 @@ Imports:
   not imported is an error that names the `import` to add.
 - Everything is private to its file unless declared `public`. This applies to functions,
   types, enums, interfaces, module-level variables, methods and fields.
-- Private names may repeat: two files can each have a private `helper`.
-- An imported name is used directly: `area(...)`. It can also be written with its module
-  in front: `shapes::area(...)`, `shapes::Rect`, or the full `geometry::shapes::area(...)`.
-- If two imported modules have a `public` declaration of the same name, a use must say
-  which one: `circles::area(2)`. A file's own declaration wins over an imported one.
+- Names never clash between files: two files can each have functions, types,
+  constants and module-level variables of the same name, `public` or not.
+- An imported name is used directly: `area(...)`. It can also be written with the
+  module's name in front: `shapes::area(...)`, `shapes::Rect`. That name is the last
+  part of the import's path; the whole path, `geometry::shapes::area(...)`, is not
+  another way to write it.
+- Two imported modules may both have a `public` declaration of the same name. Importing
+  both is fine; a use without a name in front is an error, and says which ones to choose
+  from: `circles::area(2)`. A file's own declaration wins over imported ones, without a
+  message.
 - `import geometry::shapes as geo;` gives the module another name: `geo::area(...)`. The
   names are still usable directly; only the name in front changes.
-- `import geometry::shapes::{area, Rect};` takes only the listed names. The others cannot
-  be used, with or without the module in front. This is how two modules that share names
-  are used side by side.
+- `import geometry::shapes::{area, Rect};` takes only the listed names: functions, types,
+  constants, module-level variables, interfaces or namespaces. The others cannot be
+  used, and the module's name cannot be put in front of the listed ones either.
+- Each file is a namespace; see "Namespaces" for the rules of names with a namespace in
+  front.
 - A method that implements an interface is reachable wherever the interface is.
 - A type with a private field can only be made with `new` in its own file, unless it has
   a `public` constructor.
 - Error messages name the file they point into.
-- Module-level variables keep one name across the whole program; two files may not
-  declare the same one.
 
 Packages:
 
@@ -695,7 +700,6 @@ The standard library:
 | `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round` |
 | `std::time` | `now_ms`, `cpu_ms` |
 | `std::map` | `Map<K, V>` with `insert`, `remove`, `contains`, `map[key]`, `clear`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
-
 - `List<T>` has `push`, `pop`, `insert`, `remove`, `swap`, `reverse`, `contains`, `clear`,
   `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `sort` (for an ordered `T`) and
   `sort_by` (with a function that says which element comes first).
@@ -711,6 +715,54 @@ The standard library:
 - All of it is written in hkl, the runtime included. There is no C code in the
   compiler or in a program: where something needs the operating system, it calls the
   C library (`malloc`, `putchar`, `fopen`, ...) through `extern "C"`.
+
+## Namespaces
+
+```
+namespace geo {
+    public type Point { public int x; public int y; }
+    public int area(copy int w, copy int h) { return w * h; }
+
+    namespace inner {
+        public int twice(copy int n) { return n * 2; }
+    }
+}
+
+geo::Point p = new geo::Point(1, 2);
+int a = geo::area(3, 4) + geo::inner::twice(5);
+```
+
+- Every file is a namespace. It is named by the last part of its module path, `shapes`
+  for `import geometry::shapes;`, or by what `as` says.
+- `namespace name { ... }` declares a namespace in a file or in another namespace. It
+  may hold everything a file may hold, except imports. `namespace` is a reserved word.
+- Outside a namespace, its members are written with its name in front: `geo::area`,
+  `geo::inner::twice`. Inside it, its own names, those of the namespaces around it and
+  those of the file are written plainly, the innermost first.
+- A name written plainly is looked for in this order: the local variables; the
+  namespace the code is in, then each one around it, out to the file; the names that
+  imports bring in; what is there without an import (`std/builtin.hkl`).
+- Two imports that bring in different declarations of one name are an error only where
+  the name is used plainly: "`trim` is in both `text` and `mine`: write `text::trim` or
+  `mine::trim`". Two imports that give the same name to their modules are an error only
+  where that name is put in front of another.
+- A name with namespaces in front works wherever a name can stand: in calls, as a
+  function value, for constants and module-level variables, in types (`geo::Point`,
+  `geo::Box<int>`), after `new`, for variants and in patterns (`geo::Shape::Circle r`,
+  `geo::limit => ...`), for interfaces in bounds and after `with`, for the length of an
+  array (`int[geo::size]`), and for routines after `invoke`. `a::b` is always such a
+  name, also where a variable is called `a`.
+- `public` works on a namespace and on its members as on any declaration. Another file
+  sees a member only if it and every namespace around it are `public`. Within its file,
+  everything is reachable.
+- An import brings in the public namespaces of the module as names: `shapes::area`, or
+  with the module in front, `geo::shapes::area`. The members of a namespace are never
+  brought in without its name.
+- A namespace name is declared once in a scope.
+- Names in different namespaces never clash, in the whole program.
+- Messages write a name the way the code at that place writes it. Where two different
+  things would look the same, both are shown with their namespaces: "expected
+  `geo::Point`, found `Point`".
 
 ## Concurrency
 
@@ -1181,7 +1233,8 @@ These were not discussed; they are the parser's current behaviour and open to ch
   body in the interface are optional.
 - Built in until the standard library exists: `String`, `List<T>`, `Error`, and the
   interfaces `Drop` (`drop`), `Deepcopy` (`deepcopy`), `From<E>` (`from`).
-- A name can be written with its module in front (`shapes::area`); see "Modules and packages".
+- A name can be written with its module or namespace in front (`shapes::area`); see
+  "Modules and packages" and "Namespaces".
 
 ## Provisional rules chosen while writing the type checker
 
@@ -1430,8 +1483,11 @@ The compiler is written in hkl. Its source is the package in `src/`.
   the script writes `bootstrap/` anew; that is done, and committed, when `src/` starts
   to use something the compiler in `bootstrap/` does not know. The IR is written for
   one system: so far there is the one for Windows, in both ways LLVM writes pointers.
-- **Stages.** Reading the files of a program and linking them into one module, name
-  resolution, putting in constants, aliases, `format` and `auto`, the type checker, the
+- **Stages.** Reading the files of a program and linking them into one module (which
+  gives every declaration in a namespace, and every name that more than one file
+  declares, a name of its own that ends in the file and the namespaces, such as
+  `area__m3__shapes__geo`, and puts the declarations of each `namespace` among the
+  others), name resolution, putting in constants, aliases, `format` and `auto`, the type checker, the
   borrow checker, and code generation to LLVM IR, which clang compiles. A program
   relies on the C library and nothing else; the runtime is written in hkl, in
   `std/builtin.hkl`.

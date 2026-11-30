@@ -1,0 +1,19 @@
+// An import that lists names may list constants and module-level variables too.
+import std::io;
+import std::string;
+import limits::{top, word, made, Range, bump};
+
+int main() {
+    Range r = new Range(1, top);
+    println(ref format "{top} {word} {made} {r.high} {bump(1)}");
+    str said = switch by "stop" {
+        word => "the word",
+        default => "another word",
+    };
+    int matched = switch by 100 {
+        top => 1,
+        default => 0,
+    };
+    println(ref format "{said} {matched}");
+    return 0;
+}

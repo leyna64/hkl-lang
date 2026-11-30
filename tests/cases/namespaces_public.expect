@@ -1,0 +1,9 @@
+check: 0
+tests/cases/namespaces_public/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+9 16 4
+big
+20 30
+area 25
+--- messages

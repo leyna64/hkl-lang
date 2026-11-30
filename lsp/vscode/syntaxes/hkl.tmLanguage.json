@@ -7,6 +7,7 @@
     { "include": "#strings" },
     { "include": "#characters" },
     { "include": "#imports" },
+    { "include": "#namespaces" },
     { "include": "#numbers" },
     { "include": "#keywords" },
     { "include": "#types" },
@@ -72,6 +73,13 @@
         }
       ]
     },
+    "namespaces": {
+      "match": "\\b(namespace)\\s+([a-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.hkl" },
+        "2": { "name": "entity.name.namespace.hkl" }
+      }
+    },
     "numbers": {
       "patterns": [
         {
@@ -108,7 +116,7 @@
         },
         {
           "name": "storage.type.hkl",
-          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as|const|format|embed|routine)\\b"
+          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as|const|format|embed|routine|namespace)\\b"
         },
         {
           "name": "storage.modifier.hkl",

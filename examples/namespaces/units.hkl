@@ -1,0 +1,13 @@
+// A module with a public namespace.
+
+public namespace length {
+    const float feet_per_metre = 3.28084;
+
+    public float from_feet(copy float feet) {
+        return feet / feet_per_metre;
+    }
+
+    public float to_feet(copy float metres) {
+        return metres * feet_per_metre;
+    }
+}

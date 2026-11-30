@@ -1,0 +1,9 @@
+// An import belongs to the whole file.
+namespace calc {
+    import std::io;
+    int f() { return 1; }
+}
+
+int main() {
+    return calc::f();
+}

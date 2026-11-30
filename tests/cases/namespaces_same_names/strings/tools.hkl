@@ -1,0 +1,12 @@
+import std::string;
+
+const int limit = 3;
+
+public type Word {
+    public str text;
+    public int size;
+}
+
+public String shout(ref str said) {
+    return format "{said}!";
+}

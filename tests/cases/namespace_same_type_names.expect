@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/namespace_same_type_names.hkl:13:10: error: expected `geo::Point`, found `Point`
+    |
+ 13 |     take(copy p);
+    |          ^^^^^^
+

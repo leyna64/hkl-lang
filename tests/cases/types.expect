@@ -5,7 +5,7 @@ tests/cases/types/main.hkl:8:10: error: cannot find the type `Missing`
  8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
    |          ^^^^^^^
 
-tests/cases/types/main.hkl:8:21: error: cannot find module `lower`: modules are not implemented yet
+tests/cases/types/main.hkl:8:21: error: cannot find the module or namespace `lower`
    |
  8 | type B { Missing m; lower::Thing t; T u; List<int> l; String s; Map<int, int> mm; }
    |                     ^^^^^^^^^^^^

@@ -220,7 +220,7 @@ tests/cases/expressions/main.hkl:24:139: error: expected `Type::name`
  24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
     |                                                                                                                                           ^^^^^^^^
 
-tests/cases/expressions/main.hkl:24:149: error: cannot find module `lower`: modules are not implemented yet
+tests/cases/expressions/main.hkl:24:149: error: cannot find the module or namespace `lower`
     |
  24 |     Sh::Circle; Sh::Circle(1, 2); Sh::Empty(1); Sh::Empty; Sh::Nope; Sh::Rect(1, 2); Sh::lower(); P::get; P::nope(); P::get(ref p, 1); P; Sh::a::b; lower::f(); Missing::z; Error::NotFound; Self::y;
     |                                                                                                                                                     ^^^^^^^^

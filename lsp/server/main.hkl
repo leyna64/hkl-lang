@@ -641,8 +641,9 @@ str lsp_keyword_note(copy Kw kw) {
         Kw::Stack => "`stack`: guaranteed stack allocation; a compile error if impossible.",
         Kw::Dynamic => "`dynamic<...>`: the compiler generates one specialised copy of the code per enum variant.",
         Kw::Function => "`function<Result(mode Type, ...)>`: a function as a value. There are no closures.",
-        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the `public` names of the modules it imports itself.",
+        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the `public` names of the modules it imports itself, plainly or as `b::name`.",
         Kw::Public => "`public`: visible in the files that import this one. Everything else is private to its file.",
+        Kw::Namespace => "`namespace name { ... }`: declarations written `name::member` outside it. Inside, its own names are written plainly.",
         Kw::Failable => "`failable<T>`, written `T?`: a `T` or nothing.",
         Kw::Errorable => "`errorable<T, E>`, written `T!E` (`T!` for the built-in `Error`): a `T` or an error.",
         Kw::Extend => "`extend T { }` adds methods to `T`; `extend T with I { }` implements the interface `I` for it.",
@@ -743,6 +744,7 @@ const int complete_function = 3;
 const int complete_field = 5;
 const int complete_variable = 6;
 const int complete_interface = 8;
+const int complete_module = 9;
 const int complete_enum = 13;
 const int complete_keyword = 14;
 const int complete_enum_member = 20;
@@ -761,6 +763,7 @@ int lsp_completion_kind(copy ScanKind kind) {
         ScanKind::EnumMember => complete_enum_member,
         ScanKind::TypeParameter => complete_type_parameter,
         ScanKind::Keyword => complete_keyword,
+        ScanKind::Namespace => complete_module,
         default => complete_variable,
     };
 }
@@ -818,6 +821,7 @@ List<Kw> lsp_keywords() {
     (borrow out).push(Kw::Live);
     (borrow out).push(Kw::Wait);
     (borrow out).push(Kw::Cancel);
+    (borrow out).push(Kw::Namespace);
     return out;
 }
 
@@ -911,7 +915,7 @@ JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonValue par
         for (int i in 0..(ref all_decls).len()) {
             ref ScanDecl decl = ref all_decls[i];
             ScanKind kind = copy decl.kind;
-            if kind == ScanKind::Function || kind == ScanKind::Struct || kind == ScanKind::Enum || kind == ScanKind::Interface || kind == ScanKind::TypeParameter {
+            if kind == ScanKind::Function || kind == ScanKind::Struct || kind == ScanKind::Enum || kind == ScanKind::Interface || kind == ScanKind::TypeParameter || kind == ScanKind::Namespace {
                 (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy kind), new String("")));
             }
         }

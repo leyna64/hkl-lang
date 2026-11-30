@@ -1,0 +1,16 @@
+// A module whose `trim` has the same name as the one in `std::text`.
+
+import std::string;
+
+// Takes the spaces away and marks where the text was cut.
+public String trim(ref str text) {
+    mut int start = 0;
+    mut int end = (ref text).len();
+    while start < end && (ref text).byte(copy start) == ' ' {
+        start += 1;
+    }
+    while end > start && (ref text).byte(end - 1) == ' ' {
+        end -= 1;
+    }
+    return format "|{text[start..end]}|";
+}

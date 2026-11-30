@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/namespace_twice.hkl:6:1: error: the namespace name `geo` is already used here
+   |
+ 6 | namespace geo {
+   | ^^^^^^^^^^^^^^^
+

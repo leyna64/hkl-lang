@@ -1,0 +1,7 @@
+check: 0
+tests/cases/listed_import_constants/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+100 stop 7 100 2
+the word 1
+--- messages

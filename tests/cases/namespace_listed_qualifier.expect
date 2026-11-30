@@ -1,0 +1,23 @@
+check: 1
+--- messages
+tests/cases/namespace_listed_qualifier/main.hkl:6:13: error: `top` is imported from `limits` by name: write it without `limits::` in front
+   |
+ 6 |     int a = limits::top;
+   |             ^^^^^^^^^^^
+
+tests/cases/namespace_listed_qualifier/main.hkl:7:13: error: `bottom` is not among the names this file imports from `limits`
+   |
+ 7 |     int b = limits::bottom;
+   |             ^^^^^^^^^^^^^^
+
+tests/cases/namespace_listed_qualifier/main.hkl:8:13: error: `area` is imported from `shapes` by name: write it without `shapes::` in front
+   |
+ 8 |     int c = shapes::area(1);
+   |             ^^^^^^^^^^^^
+
+tests/cases/namespace_listed_qualifier/main.hkl:9:13: error: `area` is imported from `geometry::shapes` by name: write it without `geometry::shapes::` in front
+   |
+ 9 |     int d = geometry::shapes::area(2);
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+4 errors

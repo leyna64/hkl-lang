@@ -1,16 +1,16 @@
 check: 1
 --- messages
-tests/cases/ambiguous/main.hkl:2:14: error: `Thing` is declared by more than one imported module: say which one, as in `module::Thing`
+tests/cases/ambiguous/main.hkl:2:14: error: `Thing` is in both `a` and `b`: write `a::Thing` or `b::Thing`
    |
  2 | int main() { Thing t = make(); int n = a::size() + b::size(); return size(); }
    |              ^^^^^
 
-tests/cases/ambiguous/main.hkl:2:24: error: `make` is declared by more than one imported module: say which one, as in `module::make`
+tests/cases/ambiguous/main.hkl:2:24: error: `make` is in both `a` and `b`: write `a::make` or `b::make`
    |
  2 | int main() { Thing t = make(); int n = a::size() + b::size(); return size(); }
    |                        ^^^^
 
-tests/cases/ambiguous/main.hkl:2:70: error: `size` is declared by more than one imported module: say which one, as in `module::size`
+tests/cases/ambiguous/main.hkl:2:70: error: `size` is in both `a` and `b`: write `a::size` or `b::size`
    |
  2 | int main() { Thing t = make(); int n = a::size() + b::size(); return size(); }
    |                                                                      ^^^^

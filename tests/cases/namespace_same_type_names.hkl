@@ -1,0 +1,15 @@
+// Where a message would show two different types with the same name, it shows where
+// each one is.
+namespace geo {
+    public type Point { int x; }
+}
+
+type Point { int x; }
+
+void take(copy geo::Point p) {}
+
+int main() {
+    Point p = new Point(1);
+    take(copy p);
+    return 0;
+}

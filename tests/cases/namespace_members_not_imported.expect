@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/namespace_members_not_imported/main.hkl:5:12: error: cannot find `perimeter`
+   |
+ 5 |     return perimeter(2);
+   |            ^^^^^^^^^
+

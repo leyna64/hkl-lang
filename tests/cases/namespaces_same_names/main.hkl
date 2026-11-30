@@ -1,0 +1,33 @@
+// Two modules with a public `trim` each, both imported: each is written with the
+// name its import gives it in front. Both files also have private constants and
+// module-level variables of the same names as this one.
+import std::io;
+import std::string;
+import std::text;
+import strings::text as mine;
+import strings::tools;
+
+const int limit = 1;
+mut int counter = 100;
+
+// `strings::text` has a public `count` too: the file's own declaration wins, without a
+// message.
+int count() { return 0; }
+
+int main() {
+    str padded = "  hello  ";
+    println(ref format "[{text::trim(ref padded)}] [{mine::trim(ref padded)}]");
+    // A name only one import has is still written plainly.
+    println(ref format "{shout(ref padded)} {tools::shout(ref padded)}");
+    counter += 1;
+    println(ref format "{limit} {counter} {mine::limit_seen()} {mine::count()} {mine::count()}");
+    println(ref format "{count()}");
+    mine::Word w = new mine::Word(3);
+    tools::Word v = new tools::Word("x", 4);
+    println(ref format "{w.size} {v.size}");
+    // A variable named like a module: `.` reads from the variable, `::` names the module.
+    mine::Word tools = new mine::Word(5);
+    str text = "four";
+    println(ref format "{tools.size} {(ref text).len()} {tools::shout(ref text)} {text::trim(ref text)}");
+    return 0;
+}

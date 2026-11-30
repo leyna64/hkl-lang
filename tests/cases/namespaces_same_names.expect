@@ -1,0 +1,11 @@
+check: 0
+tests/cases/namespaces_same_names/main.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+[hello] [trimmed]
+  hello  !   hello  !
+1 101 2 1 2
+0
+3 4
+5 4 four! four
+--- messages

@@ -1,6 +1,6 @@
 check: 1
 --- messages
-tests/cases/autos_in_modules/main.hkl:5:1: error: `Thing__m2` has no method named `show`, in what `auto` writes for the field `b` of `Thing`
+tests/cases/autos_in_modules/main.hkl:5:1: error: `Thing` has no method named `show`, in what `auto` writes for the field `b` of `Thing`
    |
  5 | extend Thing with Show auto;
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

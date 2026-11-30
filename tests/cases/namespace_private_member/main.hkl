@@ -1,0 +1,10 @@
+// From another file a namespace and its member must both be `public`.
+import geo;
+
+int main() {
+    int fine = shapes::area(1);
+    int b = geo::shapes::hidden();
+    int c = geo::secret::thing();
+    int d = shapes::inner::down();
+    return 0;
+}

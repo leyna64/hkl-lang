@@ -1,16 +1,16 @@
 check: 1
 --- messages
-tests/cases/everything_renamed/main.hkl:2:94: error: `Shape__m0` takes 1 generic argument, but 0 were given
+tests/cases/everything_renamed/main.hkl:2:94: error: `Shape` takes 1 generic argument, but 0 were given
    |
  2 | interface Shape<T: Shape<T>> { T make(ref self); auto T make(ref self) { for field in self { Shape s; } return self; } }
    |                                                                                              ^^^^^
 
-tests/cases/everything_renamed/main.hkl:2:94: error: `Shape__m0` is an interface: a value of it is written `heap<Shape__m0>`, `ref Shape__m0` or `borrow Shape__m0`; or use a generic parameter, like `<T: Shape__m0>`
+tests/cases/everything_renamed/main.hkl:2:94: error: `Shape` is an interface: a value of it is written `heap<Shape>`, `ref Shape` or `borrow Shape`; or use a generic parameter, like `<T: Shape>`
    |
  2 | interface Shape<T: Shape<T>> { T make(ref self); auto T make(ref self) { for field in self { Shape s; } return self; } }
    |                                                                                              ^^^^^
 
-tests/cases/everything_renamed/main.hkl:3:13: error: `Shape__m0` is an interface: a value of it is written `heap<Shape__m0>`, `ref Shape__m0` or `borrow Shape__m0`; or use a generic parameter, like `<T: Shape__m0>`
+tests/cases/everything_renamed/main.hkl:3:13: error: `Shape` is an interface: a value of it is written `heap<Shape>`, `ref Shape` or `borrow Shape`; or use a generic parameter, like `<T: Shape>`
    |
  3 | enum Kind { Shape<Kind> One, (Kind, heap<Kind>?) Two }
    |             ^^^^^^^^^^^

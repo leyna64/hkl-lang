@@ -1,0 +1,18 @@
+check: 1
+--- messages
+tests/cases/namespace_private_member/main.hkl:6:13: error: the namespace `geo::shapes` has no public `hidden`
+   |
+ 6 |     int b = geo::shapes::hidden();
+   |             ^^^^^^^^^^^^^^^^^^^
+
+tests/cases/namespace_private_member/main.hkl:7:13: error: the module `geo` has no public namespace `secret`
+   |
+ 7 |     int c = geo::secret::thing();
+   |             ^^^^^^^^^^^^^^^^^^
+
+tests/cases/namespace_private_member/main.hkl:8:13: error: the namespace `shapes` has no public namespace `inner`
+   |
+ 8 |     int d = shapes::inner::down();
+   |             ^^^^^^^^^^^^^^^^^^^
+
+3 errors
