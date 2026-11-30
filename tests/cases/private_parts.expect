@@ -1,21 +1,21 @@
 check: 1
 --- messages
-tests/cases/private_parts/main.hkl:2:37: error: `T::make` is private to its file: declare it `public` to use it here
+tests/cases/private_parts/main.hkl:2:37: error: `T::make` is private to its file: remove `private` to use it here
    |
  2 | int main() { T t = T::open(); T u = T::make(); T v = new T(1); U w = new U(2); int n = t.x + w.y; return (ref t).hidden() + (ref t).shown(); }
    |                                     ^^^^^^^^^
 
-tests/cases/private_parts/main.hkl:2:54: error: `T` has private fields, so only its own file can make one with `new`: give it a constructor or make its fields `public`
+tests/cases/private_parts/main.hkl:2:54: error: `T` has private fields, so only its own file can make one with `new`: give it a constructor or remove `private` from its fields
    |
  2 | int main() { T t = T::open(); T u = T::make(); T v = new T(1); U w = new U(2); int n = t.x + w.y; return (ref t).hidden() + (ref t).shown(); }
    |                                                      ^^^^^^^^
 
-tests/cases/private_parts/main.hkl:2:88: error: the field `x` of `T` is private to its file: declare it `public` to use it here
+tests/cases/private_parts/main.hkl:2:88: error: the field `x` of `T` is private to its file: remove `private` to use it here
    |
  2 | int main() { T t = T::open(); T u = T::make(); T v = new T(1); U w = new U(2); int n = t.x + w.y; return (ref t).hidden() + (ref t).shown(); }
    |                                                                                        ^^^
 
-tests/cases/private_parts/main.hkl:2:106: error: the method `hidden` of `T` is private to its file: declare it `public` to use it here
+tests/cases/private_parts/main.hkl:2:106: error: the method `hidden` of `T` is private to its file: remove `private` to use it here
    |
  2 | int main() { T t = T::open(); T u = T::make(); T v = new T(1); U w = new U(2); int n = t.x + w.y; return (ref t).hidden() + (ref t).shown(); }
    |                                                                                                          ^^^^^^^^^^^^^^^^

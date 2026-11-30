@@ -65,7 +65,7 @@ public type Generated {
 }
 
 // A value while it is being generated.
-type Val {
+private type Val {
     // With `mem`: a pointer to where the value is. Otherwise the value itself.
     String op;
     Ty ty;
@@ -84,44 +84,44 @@ type Val {
 
 extend Val with Deepcopy auto;
 
-Val val(ref str op, move Ty ty, copy bool mem, copy bool lvalue) {
+private Val val(ref str op, move Ty ty, copy bool mem, copy bool lvalue) {
     return new Val(new String(ref op), move ty, copy mem, copy lvalue, false, new String(""), new List<String>(), false);
 }
 
-Val nothing() {
+private Val nothing() {
     return val("", void_ty(), false, false);
 }
 
-Val never() {
+private Val never() {
     return val("", Ty::Never, false, false);
 }
 
 // A value that is not in memory.
-Val immediate(ref str op, move Ty ty) {
+private Val immediate(ref str op, move Ty ty) {
     return val(ref op, move ty, false, false);
 }
 
 // A value in a place that has a name. `at` is the pointer to it.
-Val place(ref str at, move Ty ty) {
+private Val place(ref str at, move Ty ty) {
     return val(ref at, move ty, true, true);
 }
 
 // Where the value of a block, `if` or `switch by` goes, if it is wanted.
-type Dest {
+private type Dest {
     bool wanted;
     String at;
     Ty ty;
 }
 
-Dest no_dest() {
+private Dest no_dest() {
     return new Dest(false, new String(""), Ty::Unknown);
 }
 
-Dest dest_at(ref str at, ref Ty ty) {
+private Dest dest_at(ref str at, ref Ty ty) {
     return new Dest(true, new String(ref at), deep ty);
 }
 
-type GenLocal {
+private type GenLocal {
     // Empty for a temporary.
     String name;
     // The pointer to the value: a stack slot, or the allocation of a `heap` variable.
@@ -138,12 +138,12 @@ type GenLocal {
 
 extend GenLocal with Deepcopy auto;
 
-GenLocal gen_local(ref str name, ref str c, move Ty ty, ref str alive) {
+private GenLocal gen_local(ref str name, ref str c, move Ty ty, ref str alive) {
     return new GenLocal(new String(ref name), new String(ref c), move ty, new String(ref alive), false, new String(""));
 }
 
 // A loop around the current point.
-type GenLoop {
+private type GenLoop {
     // The number of scopes that were open outside it.
     int depth;
     // Where `continue` and `break` go.
@@ -153,7 +153,7 @@ type GenLoop {
 
 // Where a function is declared: the declaration of the module it is in, and which of
 // the functions of that declaration it is.
-type FnRef {
+private type FnRef {
     int item;
     int index;
     bool is_extern;
@@ -162,7 +162,7 @@ type FnRef {
 extend FnRef with Deepcopy auto;
 
 // A function declared in an `extend` block.
-type GenMethod {
+private type GenMethod {
     int item;
     int index;
     String name;
@@ -175,7 +175,7 @@ type GenMethod {
 extend GenMethod with Deepcopy auto;
 
 // A function or method together with the types its generic parameters stand for.
-type Instance {
+private type Instance {
     int item;
     int index;
     String c;
@@ -189,12 +189,12 @@ type Instance {
 
 extend Instance with Deepcopy auto;
 
-Instance instance_of(copy FnRef at, ref str c, move Ty self_ty, move TyMap map) {
+private Instance instance_of(copy FnRef at, ref str c, move Ty self_ty, move TyMap map) {
     return new Instance(copy at.item, copy at.index, new String(ref c), move self_ty, move map, new List<String>(), new List<String>());
 }
 
 // The function that is being written, set aside while another one is written.
-type FnState {
+private type FnState {
     String out;
     String allocas;
     bool terminated;
@@ -214,28 +214,28 @@ type FnState {
 }
 
 // A value given to a call: its LLVM type and the value.
-type Arg {
+private type Arg {
     String ll;
     String op;
 }
 
 extend Arg with Deepcopy auto;
 
-Arg arg(ref str ll, ref str op) {
+private Arg arg(ref str ll, ref str op) {
     return new Arg(new String(ref ll), new String(ref op));
 }
 
-List<Arg> no_args() {
+private List<Arg> no_args() {
     return new List<Arg>();
 }
 
-List<Arg> one_arg(ref str ll, ref str op) {
+private List<Arg> one_arg(ref str ll, ref str op) {
     mut List<Arg> out = new List<Arg>();
     (borrow out).push(arg(ref ll, ref op));
     return out;
 }
 
-List<Arg> two_args(ref str ll, ref str first, ref str second_ll, ref str second) {
+private List<Arg> two_args(ref str ll, ref str first, ref str second_ll, ref str second) {
     mut List<Arg> out = new List<Arg>();
     (borrow out).push(arg(ref ll, ref first));
     (borrow out).push(arg(ref second_ll, ref second));
@@ -243,7 +243,7 @@ List<Arg> two_args(ref str ll, ref str first, ref str second_ll, ref str second)
 }
 
 // A field of a `type` instance.
-type Part {
+private type Part {
     String name;
     Ty ty;
 }
@@ -251,7 +251,7 @@ type Part {
 extend Part with Deepcopy auto;
 
 // A variant of an `enum` instance, with what it carries.
-type VariantOf {
+private type VariantOf {
     String name;
     List<Ty> payload;
 }
@@ -259,18 +259,18 @@ type VariantOf {
 extend VariantOf with Deepcopy auto;
 
 // The parameter types of a function (with `self` first, if it has one) and its result type.
-type GenSig {
+private type GenSig {
     List<Ty> params;
     Ty ret;
 }
 
 // The room a value takes and how it is aligned, in bytes.
-type Layout {
+private type Layout {
     int size;
     int align;
 }
 
-type Gen {
+private type Gen {
     // For each name: the declaration of the module that declares it.
     Map<String, int> structs;
     Map<String, int> enums;
@@ -373,22 +373,22 @@ type Gen {
 }
 
 // What kind of number a type is.
-type Num {
+private type Num {
     bool is_num;
     bool is_float;
     int bits;
     bool signed;
 }
 
-Num num_int(copy int bits, copy bool signed) {
+private Num num_int(copy int bits, copy bool signed) {
     return new Num(true, false, copy bits, copy signed);
 }
 
-Num num_float(copy int bits) {
+private Num num_float(copy int bits) {
     return new Num(true, true, copy bits, true);
 }
 
-Num num(ref Ty ty) {
+private Num num(ref Ty ty) {
     switch by ty {
         Ty::IntLit => { return num_int(64, true); }
         Ty::FloatLit => { return num_float(64); }
@@ -411,17 +411,17 @@ Num num(ref Ty ty) {
     return new Num(false, false, 0, false);
 }
 
-bool is_num(ref Ty ty) {
+private bool is_num(ref Ty ty) {
     return num(ref ty).is_num;
 }
 
 // A number that is a whole number without a sign.
-bool is_unsigned(ref Ty ty) {
+private bool is_unsigned(ref Ty ty) {
     Num n = num(ref ty);
     return n.is_num && !n.is_float && !n.signed;
 }
 
-bool is_float_num(ref Ty ty) {
+private bool is_float_num(ref Ty ty) {
     Num n = num(ref ty);
     return n.is_num && n.is_float;
 }
@@ -430,26 +430,26 @@ bool is_float_num(ref Ty ty) {
 // would need helpers from a C compiler's library that a program is not linked with.
 // So a `float16` is only stored and moved as a `half`; it is converted by functions of
 // the runtime, and computed with as a `float32`.
-bool is_half(ref Ty ty) {
+private bool is_half(ref Ty ty) {
     Num n = num(ref ty);
     return n.is_num && n.is_float && n.bits == 16;
 }
 
 // A `half` as a `float`, which holds it exactly.
-String half_to_float(borrow Gen g, ref str op) {
+private String half_to_float(borrow Gen g, ref str op) {
     String bits = def(borrow g, ref format "bitcast half {op} to i16");
     String wide = call(borrow g, "i32", "@hkl_f_hkl_half_to_float", ref one_arg("i16", ref bits));
     return def(borrow g, ref format "bitcast i32 {wide} to float");
 }
 
 // A `double` rounded to the nearest `half`.
-String double_to_half(borrow Gen g, ref str op) {
+private String double_to_half(borrow Gen g, ref str op) {
     String bits = def(borrow g, ref format "bitcast double {op} to i64");
     String narrow = call(borrow g, "i16", "@hkl_f_hkl_double_to_half", ref one_arg("i64", ref bits));
     return def(borrow g, ref format "bitcast i16 {narrow} to half");
 }
 
-String num_ll(ref Num n) {
+private String num_ll(ref Num n) {
     if !n.is_float {
         int bits = copy n.bits;
         return format "i{bits}";
@@ -464,7 +464,7 @@ String num_ll(ref Num n) {
 }
 
 // A floating-point number as LLVM writes it: the bits of the `double`.
-String float_const(copy float value) {
+private String float_const(copy float value) {
     ptr<uint8> room = hkl_mem_alloc(8);
     unsafe {
         (room as ptr<float>)[0] = copy value;
@@ -485,24 +485,24 @@ String float_const(copy float value) {
 
 // ----- small helpers -----
 
-Ty ty_ref(ref Ty inner) {
+private Ty ty_ref(ref Ty inner) {
     return Ty::Ref(heap deep inner);
 }
 
-Ty ty_borrow(ref Ty inner) {
+private Ty ty_borrow(ref Ty inner) {
     return Ty::Borrow(heap deep inner);
 }
 
-Ty ty_ptr(ref Ty inner) {
+private Ty ty_ptr(ref Ty inner) {
     return Ty::Ptr(heap deep inner);
 }
 
-Ty prim_ty(copy Prim prim) {
+private Ty prim_ty(copy Prim prim) {
     return Ty::Primitive(copy prim);
 }
 
 // Whether a type is a `ref` or a `borrow`, without looking through anything.
-bool is_pointer_mode(ref Ty ty) {
+private bool is_pointer_mode(ref Ty ty) {
     return switch by ty {
         Ty::Ref inner => true,
         Ty::Borrow inner => true,
@@ -510,14 +510,14 @@ bool is_pointer_mode(ref Ty ty) {
     };
 }
 
-bool is_function(ref Ty ty) {
+private bool is_function(ref Ty ty) {
     return switch by ty {
         Ty::Function (params, result) => true,
         default => false,
     };
 }
 
-bool is_named_ty(ref Ty ty) {
+private bool is_named_ty(ref Ty ty) {
     return switch by ty {
         Ty::Named (name, args) => true,
         default => false,
@@ -525,12 +525,12 @@ bool is_named_ty(ref Ty ty) {
 }
 
 // Whether a type is a routine as a value: `routine function<...>`.
-bool is_routine_value(ref Ty ty) {
+private bool is_routine_value(ref Ty ty) {
     return is_routine_function(ref ty);
 }
 
 // Where a name is in a table, or -1.
-int gen_index(ref Map<String, int> table, ref str name) {
+private int gen_index(ref Map<String, int> table, ref str name) {
     String key = new String(ref name);
     if !(ref table).contains(ref key) {
         return -1;
@@ -539,7 +539,7 @@ int gen_index(ref Map<String, int> table, ref str name) {
     return index;
 }
 
-String join_texts(ref List<String> parts, ref str between) {
+private String join_texts(ref List<String> parts, ref str between) {
     mut String out = new String("");
     for (int i in 0..(ref parts).len()) {
         if i > 0 {
@@ -551,7 +551,7 @@ String join_texts(ref List<String> parts, ref str between) {
 }
 
 // Records a name as written or queued. False if it was recorded before.
-bool mark_emitted(borrow Gen g, ref str name) {
+private bool mark_emitted(borrow Gen g, ref str name) {
     String key = new String(ref name);
     if (ref g.emitted).contains(ref key) {
         return false;
@@ -560,13 +560,13 @@ bool mark_emitted(borrow Gen g, ref str name) {
     return true;
 }
 
-bool has_impl(ref Gen g, ref str type_name, ref str interface_name) {
+private bool has_impl(ref Gen g, ref str type_name, ref str interface_name) {
     String key = format "{type_name} {interface_name}";
     return (ref g.impls).contains(ref key);
 }
 
 // The slot of the flag of the temporary in the slot `at`, or an empty text.
-String owned_flag(ref Gen g, ref str at) {
+private String owned_flag(ref Gen g, ref str at) {
     String key = new String(ref at);
     if !(ref g.owned).contains(ref key) {
         return new String("");
@@ -574,13 +574,13 @@ String owned_flag(ref Gen g, ref str at) {
     return new String((ref g.owned).at(ref key));
 }
 
-bool is_owned(ref Gen g, ref str at) {
+private bool is_owned(ref Gen g, ref str at) {
     String key = new String(ref at);
     return (ref g.owned).contains(ref key);
 }
 
 // The function at a place in the module: itself, or one of the functions in its block.
-ref FnDecl gen_fn_at(ref Module module, copy int item, copy int index) {
+private ref FnDecl gen_fn_at(ref Module module, copy int item, copy int index) {
     switch by module.items[item].kind {
         ItemKind::Fn decl => { return decl; }
         ItemKind::Extern block => { return block.fns[index]; }
@@ -592,7 +592,7 @@ ref FnDecl gen_fn_at(ref Module module, copy int item, copy int index) {
     return gen_fn_at(ref module, copy item, copy index);
 }
 
-ref InterfaceDecl gen_interface_at(ref Module module, copy int item) {
+private ref InterfaceDecl gen_interface_at(ref Module module, copy int item) {
     switch by module.items[item].kind {
         ItemKind::Interface decl => { return decl; }
         default => {}
@@ -601,19 +601,19 @@ ref InterfaceDecl gen_interface_at(ref Module module, copy int item) {
     return gen_interface_at(ref module, copy item);
 }
 
-void unsupported(borrow Gen g, ref str what, copy Span span) {
+private void unsupported(borrow Gen g, ref str what, copy Span span) {
     (borrow g.diags).push(problem(ref format "not supported by the code generator yet: {what}", copy span));
 }
 
 // A name that nothing else in the output has.
-String fresh(borrow Gen g, ref str prefix) {
+private String fresh(borrow Gen g, ref str prefix) {
     g.counter += 1;
     int n = copy g.counter;
     return format "{prefix}_{n}";
 }
 
 // How a pointer is written.
-String p(ref Gen g) {
+private String p(ref Gen g) {
     if g.options.opaque_pointers {
         return new String("ptr");
     }
@@ -621,26 +621,26 @@ String p(ref Gen g) {
 }
 
 // Where the top-level function `name` is declared. Asked only for a name that is one.
-FnRef fn_ref(ref Gen g, ref str name) {
+private FnRef fn_ref(ref Gen g, ref str name) {
     String key = new String(ref name);
     FnRef found = copy (ref g.fns).at(ref key);
     return found;
 }
 
-bool has_fn(ref Gen g, ref str name) {
+private bool has_fn(ref Gen g, ref str name) {
     String key = new String(ref name);
     return (ref g.fns).contains(ref key);
 }
 
 // ----- types -----
 
-int round_up(copy int size, copy int align) {
+private int round_up(copy int size, copy int align) {
     return (size + align - 1) / align * align;
 }
 
 // The room a value of this type takes, and how it is aligned, in bytes. Follows
 // the rules LLVM and C use on 64-bit machines.
-Layout layout(ref Gen g, ref Module module, ref Ty ty) {
+private Layout layout(ref Gen g, ref Module module, ref Ty ty) {
     Num n = num(ref ty);
     if n.is_num {
         int bytes = (n.bits + 7) / 8;
@@ -705,7 +705,7 @@ Layout layout(ref Gen g, ref Module module, ref Ty ty) {
     return new Layout(8, 8);
 }
 
-List<Ty> part_types(ref List<Part> fields) {
+private List<Ty> part_types(ref List<Part> fields) {
     mut List<Ty> out = new List<Ty>();
     for (int i in 0..(ref fields).len()) {
         (borrow out).push(deep fields[i].ty);
@@ -713,7 +713,7 @@ List<Ty> part_types(ref List<Part> fields) {
     return out;
 }
 
-Layout struct_layout(ref Gen g, ref Module module, ref List<Ty> parts) {
+private Layout struct_layout(ref Gen g, ref Module module, ref List<Ty> parts) {
     mut int size = 0;
     mut int align = 1;
     for (int i in 0..(ref parts).len()) {
@@ -727,7 +727,7 @@ Layout struct_layout(ref Gen g, ref Module module, ref List<Ty> parts) {
 }
 
 // How many 8-byte words the largest variant of an enum needs for what it carries.
-int enum_words(ref Gen g, ref Module module, ref Ty ty) {
+private int enum_words(ref Gen g, ref Module module, ref Ty ty) {
     mut int most = 0;
     switch by variants_of(ref g, ref module, ref ty) {
         some variants => {
@@ -745,7 +745,7 @@ int enum_words(ref Gen g, ref Module module, ref Ty ty) {
 
 // The LLVM type for an hkl type. Writes the definition of a `type` or `enum` on
 // first use.
-String ll(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
+private String ll(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
     Num n = num(ref ty);
     if n.is_num {
         return num_ll(ref n);
@@ -823,7 +823,7 @@ String ll(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
 }
 
 // Whether a type is an interface: something that stands for any type implementing it.
-bool is_interface(ref Gen g, ref Ty ty) {
+private bool is_interface(ref Gen g, ref Ty ty) {
     switch by ty {
         Ty::Named (name, args) => {
             return gen_index(ref g.interfaces, ref name) >= 0 && gen_index(ref g.structs, ref name) < 0 && gen_index(ref g.enums, ref name) < 0;
@@ -834,7 +834,7 @@ bool is_interface(ref Gen g, ref Ty ty) {
 }
 
 // The name of the interface, if `inner` is one; otherwise an empty text.
-String interface_name(ref Gen g, ref Ty inner) {
+private String interface_name(ref Gen g, ref Ty inner) {
     if is_interface(ref g, ref inner) {
         switch by inner {
             Ty::Named (name, args) => { return new String(ref name); }
@@ -846,7 +846,7 @@ String interface_name(ref Gen g, ref Ty inner) {
 
 // For `heap<Shape>`, `ref Shape` and `borrow Shape`, where `Shape` is an
 // interface: the interface. Otherwise an empty text.
-String object_of(ref Gen g, ref Ty ty) {
+private String object_of(ref Gen g, ref Ty ty) {
     switch by ty {
         Ty::Heap inner => { return interface_name(ref g, ref inner); }
         Ty::Ref inner => { return interface_name(ref g, ref inner); }
@@ -857,7 +857,7 @@ String object_of(ref Gen g, ref Ty ty) {
 }
 
 // The struct type that holds these parts one after the other.
-String struct_ll(borrow Gen g, ref Module module, ref List<Ty> parts, copy Span span) {
+private String struct_ll(borrow Gen g, ref Module module, ref List<Ty> parts, copy Span span) {
     mut List<String> texts = new List<String>();
     for (int i in 0..(ref parts).len()) {
         (borrow texts).push(ll(borrow g, ref module, ref parts[i], copy span));
@@ -867,7 +867,7 @@ String struct_ll(borrow Gen g, ref Module module, ref List<Ty> parts, copy Span 
 }
 
 // Writes the definition of a `type` or `enum` instance.
-void define_named(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
+private void define_named(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
     String mangled = mangle(ref ty);
     String name = format "%hkl_{mangled}";
     if !mark_emitted(borrow g, ref name) {
@@ -906,7 +906,7 @@ void define_named(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
 }
 
 // The type of a function, for a call through a pointer.
-String fn_ll(ref str ret_ll, ref List<String> params) {
+private String fn_ll(ref str ret_ll, ref List<String> params) {
     String list = join_texts(ref params, ", ");
     return format "{ret_ll} ({list})";
 }
@@ -915,7 +915,7 @@ String fn_ll(ref str ret_ll, ref List<String> params) {
 
 // Turns a number of type `from` into one of type `to`. Anything that is not a
 // number, or already has the right form, is handed back as it is.
-String convert(borrow Gen g, ref str op, ref Ty from, ref Ty to) {
+private String convert(borrow Gen g, ref str op, ref Ty from, ref Ty to) {
     Num a = num(ref from);
     Num b = num(ref to);
     if !a.is_num || !b.is_num {
@@ -961,13 +961,13 @@ String convert(borrow Gen g, ref str op, ref Ty from, ref Ty to) {
     return def(borrow g, ref format "{how} {from_ll} {op} to {to_ll}");
 }
 
-bool is_literal_ty(ref Ty ty) {
+private bool is_literal_ty(ref Ty ty) {
     return is_int_lit(ref ty) || is_float_lit(ref ty);
 }
 
 // The type two numbers are brought to before they are compared. `float16` values are
 // compared as `float32` ones, which hold them exactly.
-Ty common(ref Ty left, ref Ty right) {
+private Ty common(ref Ty left, ref Ty right) {
     Ty found = common_num(ref left, ref right);
     if is_half(ref found) {
         return prim_ty(Prim::Float32);
@@ -975,7 +975,7 @@ Ty common(ref Ty left, ref Ty right) {
     return found;
 }
 
-Ty common_num(ref Ty left, ref Ty right) {
+private Ty common_num(ref Ty left, ref Ty right) {
     Num a = num(ref left);
     Num b = num(ref right);
     if !a.is_num || !b.is_num {
@@ -1002,7 +1002,7 @@ Ty common_num(ref Ty left, ref Ty right) {
 // ----- instructions and blocks -----
 
 // Writes one instruction into the current block.
-void ins(borrow Gen g, ref str text) {
+private void ins(borrow Gen g, ref str text) {
     if g.terminated {
         // Code after a `return` or `break`. It is never run, but it needs a block.
         String label = fresh(borrow g, "dead");
@@ -1020,7 +1020,7 @@ void ins(borrow Gen g, ref str text) {
 }
 
 // Writes an instruction that gives a value, and returns the name of that value.
-String def(borrow Gen g, ref str rhs) {
+private String def(borrow Gen g, ref str rhs) {
     String id = fresh(borrow g, "t");
     String name = format "%{id}";
     ins(borrow g, ref format "{name} = {rhs}");
@@ -1028,7 +1028,7 @@ String def(borrow Gen g, ref str rhs) {
 }
 
 // Starts the block `label`. The block before it runs on into it.
-void start(borrow Gen g, ref str label) {
+private void start(borrow Gen g, ref str label) {
     if !g.terminated {
         ins(borrow g, ref format "br label %{label}");
     }
@@ -1036,18 +1036,18 @@ void start(borrow Gen g, ref str label) {
     g.terminated = false;
 }
 
-void br(borrow Gen g, ref str label) {
+private void br(borrow Gen g, ref str label) {
     ins(borrow g, ref format "br label %{label}");
     g.terminated = true;
 }
 
-void cond_br(borrow Gen g, ref str cond, ref str yes, ref str no) {
+private void cond_br(borrow Gen g, ref str cond, ref str yes, ref str no) {
     ins(borrow g, ref format "br i1 {cond}, label %{yes}, label %{no}");
     g.terminated = true;
 }
 
 // Leaves the function. `value` is the type and value, or `void`.
-void ret_ins(borrow Gen g, ref str value) {
+private void ret_ins(borrow Gen g, ref str value) {
     ins(borrow g, ref format "ret {value}");
     g.terminated = true;
 }
@@ -1056,14 +1056,14 @@ void ret_ins(borrow Gen g, ref str value) {
 
 // With typed pointers, a pointer has to be given the type of what it points at
 // before it is used.
-String as_pointer_to(borrow Gen g, ref str at, ref str ll_type) {
+private String as_pointer_to(borrow Gen g, ref str at, ref str ll_type) {
     if g.options.opaque_pointers {
         return new String(ref at);
     }
     return def(borrow g, ref format "bitcast i8* {at} to {ll_type}*");
 }
 
-String pointer_to(ref Gen g, ref str ll_type) {
+private String pointer_to(ref Gen g, ref str ll_type) {
     if g.options.opaque_pointers {
         return new String("ptr");
     }
@@ -1071,7 +1071,7 @@ String pointer_to(ref Gen g, ref str ll_type) {
 }
 
 // The other way round: a pointer with a type, as the plain pointer all values use.
-String untyped(borrow Gen g, ref str at, ref str ll_type) {
+private String untyped(borrow Gen g, ref str at, ref str ll_type) {
     if g.options.opaque_pointers {
         return new String(ref at);
     }
@@ -1080,7 +1080,7 @@ String untyped(borrow Gen g, ref str at, ref str ll_type) {
 
 // A new stack slot for a value of type `ll_type`. Slots are made once, when the
 // function starts, however often the code that uses them runs.
-String alloca(borrow Gen g, ref str ll_type) {
+private String alloca(borrow Gen g, ref str ll_type) {
     String id = fresh(borrow g, "slot");
     String slot = format "%{id}";
     (borrow g.allocas).push_str(ref format "  {slot} = alloca {ll_type}\n");
@@ -1095,7 +1095,7 @@ String alloca(borrow Gen g, ref str ll_type) {
 
 // A new flag that says whether something still owns its value. It starts out
 // false, also on paths that never reach the code that sets it.
-String flag_slot(borrow Gen g) {
+private String flag_slot(borrow Gen g) {
     String id = fresh(borrow g, "live");
     String slot = format "%{id}";
     String pointer = pointer_to(ref g, "i1");
@@ -1109,13 +1109,13 @@ String flag_slot(borrow Gen g) {
     return plain;
 }
 
-String load(borrow Gen g, ref str ll_type, ref str at) {
+private String load(borrow Gen g, ref str ll_type, ref str at) {
     String from = as_pointer_to(borrow g, ref at, ref ll_type);
     String pointer = pointer_to(ref g, ref ll_type);
     return def(borrow g, ref format "load {ll_type}, {pointer} {from}");
 }
 
-void store(borrow Gen g, ref str ll_type, ref str value, ref str at) {
+private void store(borrow Gen g, ref str ll_type, ref str value, ref str at) {
     String to = as_pointer_to(borrow g, ref at, ref ll_type);
     String pointer = pointer_to(ref g, ref ll_type);
     ins(borrow g, ref format "store {ll_type} {value}, {pointer} {to}");
@@ -1123,7 +1123,7 @@ void store(borrow Gen g, ref str ll_type, ref str value, ref str at) {
 
 // A pointer to part `index` of the struct of type `ll_type` at `at`. `part` is the
 // type of that part.
-String field(borrow Gen g, ref str ll_type, ref str at, copy int index, ref str part) {
+private String field(borrow Gen g, ref str ll_type, ref str at, copy int index, ref str part) {
     String from = as_pointer_to(borrow g, ref at, ref ll_type);
     String pointer = pointer_to(ref g, ref ll_type);
     String found = def(borrow g, ref format "getelementptr {ll_type}, {pointer} {from}, i32 0, i32 {index}");
@@ -1132,7 +1132,7 @@ String field(borrow Gen g, ref str ll_type, ref str at, copy int index, ref str 
 
 // A pointer to element `index` (an `i64`, as text) of the elements of type `ll_type`
 // that start at `at`.
-String element(borrow Gen g, ref str ll_type, ref str at, ref str index) {
+private String element(borrow Gen g, ref str ll_type, ref str at, ref str index) {
     String from = as_pointer_to(borrow g, ref at, ref ll_type);
     String pointer = pointer_to(ref g, ref ll_type);
     String found = def(borrow g, ref format "getelementptr {ll_type}, {pointer} {from}, i64 {index}");
@@ -1140,14 +1140,14 @@ String element(borrow Gen g, ref str ll_type, ref str at, ref str index) {
 }
 
 // How many bytes a value of type `ll_type` takes, as an `i64` constant.
-String size_text(ref Gen g, ref str ll_type) {
+private String size_text(ref Gen g, ref str ll_type) {
     String pointer = pointer_to(ref g, ref ll_type);
     return format "ptrtoint ({pointer} getelementptr ({ll_type}, {pointer} null, i32 1) to i64)";
 }
 
 // ----- calls -----
 
-String args_text(ref List<Arg> args) {
+private String args_text(ref List<Arg> args) {
     mut String out = new String("");
     for (int i in 0..(ref args).len()) {
         if i > 0 {
@@ -1161,7 +1161,7 @@ String args_text(ref List<Arg> args) {
 }
 
 // Calls a function by name. Returns the result, or an empty text for `void`.
-String call(borrow Gen g, ref str ret_ll, ref str callee, ref List<Arg> args) {
+private String call(borrow Gen g, ref str ret_ll, ref str callee, ref List<Arg> args) {
     // What is called is part of the program.
     if (ref callee).len() > 7 && callee[0..7] == "@hkl_f_" {
         reach(borrow g, ref callee[7..(ref callee).len()]);
@@ -1176,7 +1176,7 @@ String call(borrow Gen g, ref str ret_ll, ref str callee, ref List<Arg> args) {
 }
 
 // Calls the function a pointer leads to.
-String call_pointer(borrow Gen g, ref str ret_ll, ref str pointer, ref List<Arg> args) {
+private String call_pointer(borrow Gen g, ref str ret_ll, ref str pointer, ref List<Arg> args) {
     if g.options.opaque_pointers {
         return call(borrow g, ref ret_ll, ref pointer, ref args);
     }
@@ -1190,7 +1190,7 @@ String call_pointer(borrow Gen g, ref str ret_ll, ref str pointer, ref List<Arg>
 }
 
 // A function as a pointer value. `ret_ll` and `params` are its type.
-String fn_pointer(ref Gen g, ref str name, ref str ret_ll, ref List<String> params) {
+private String fn_pointer(ref Gen g, ref str name, ref str ret_ll, ref List<String> params) {
     if g.options.opaque_pointers {
         return format "@{name}";
     }
@@ -1199,14 +1199,14 @@ String fn_pointer(ref Gen g, ref str name, ref str ret_ll, ref List<String> para
 }
 
 // A module-level variable of type `ll_type`, as a pointer value.
-String global_pointer(ref Gen g, ref str name, ref str ll_type) {
+private String global_pointer(ref Gen g, ref str name, ref str ll_type) {
     if g.options.opaque_pointers {
         return format "@{name}";
     }
     return format "bitcast ({ll_type}* @{name} to i8*)";
 }
 
-void push_hex_upper(borrow String out, copy int digit) {
+private void push_hex_upper(borrow String out, copy int digit) {
     if digit < 10 {
         (borrow out).push_byte(('0' + digit) as uint8);
     } else {
@@ -1215,7 +1215,7 @@ void push_hex_upper(borrow String out, copy int digit) {
 }
 
 // A text written in the program, as a `str` constant.
-String str_const(borrow Gen g, ref str text) {
+private String str_const(borrow Gen g, ref str text) {
     int length = (ref text).len();
     int room = length + 1;
     String key = new String(ref text);
@@ -1247,14 +1247,14 @@ String str_const(borrow Gen g, ref str text) {
 
 // ----- functions -----
 
-List<List<GenLocal>> one_scope() {
+private List<List<GenLocal>> one_scope() {
     mut List<List<GenLocal>> scopes = new List<List<GenLocal>>();
     (borrow scopes).push(new List<GenLocal>());
     return scopes;
 }
 
 // Sets the function that is being written aside and starts a new one.
-FnState enter_fn(borrow Gen g, move Ty ret) {
+private FnState enter_fn(borrow Gen g, move Ty ret) {
     FnState saved = new FnState(
         replace(borrow g.out, new String("")),
         replace(borrow g.allocas, new String("")),
@@ -1280,7 +1280,7 @@ FnState enter_fn(borrow Gen g, move Ty ret) {
 
 // Ends the function being written and goes back to the one set aside. Returns the
 // finished function. `head` is everything of its first line up to the `{`.
-String leave_fn(borrow Gen g, move FnState given, ref str head, ref str ret_ll) {
+private String leave_fn(borrow Gen g, move FnState given, ref str head, ref str ret_ll) {
     mut FnState saved = move given;
     // A function that hands something back always ends in a `return`; this is for
     // the ones that do not, and for code after the last `return`.
@@ -1318,24 +1318,24 @@ String leave_fn(borrow Gen g, move FnState given, ref str head, ref str ret_ll) 
 
 // ----- for a debugger -----
 
-String node(borrow Gen g, ref str text) {
+private String node(borrow Gen g, ref str text) {
     (borrow g.meta).push(new String(ref text));
     int index = (ref g.meta).len() - 1;
     return format "!{index}";
 }
 
-bool debugging(ref Gen g) {
+private bool debugging(ref Gen g) {
     return (ref g.options.debug).len() > 0;
 }
 
 // The file and the line of a position.
-type Position {
+private type Position {
     bool known;
     int file;
     int line;
 }
 
-Position position(ref Gen g, copy Span span) {
+private Position position(ref Gen g, copy Span span) {
     mut int at = (ref g.options.debug).len() - 1;
     while at >= 0 {
         if g.options.debug[at].start <= span.start {
@@ -1354,7 +1354,7 @@ Position position(ref Gen g, copy Span span) {
 }
 
 // Node 0 is the program as a whole; it is made before any other.
-void dbg_unit(borrow Gen g) {
+private void dbg_unit(borrow Gen g) {
     if (ref g.meta).len() > 0 {
         return;
     }
@@ -1368,7 +1368,7 @@ void dbg_unit(borrow Gen g) {
     node(borrow g, "!DISubroutineType(types: !{null})");
 }
 
-String dbg_file(borrow Gen g, copy int file_start) {
+private String dbg_file(borrow Gen g, copy int file_start) {
     if (ref g.dbg_files).contains(ref file_start) {
         return new String((ref g.dbg_files).at(ref file_start));
     }
@@ -1398,7 +1398,7 @@ String dbg_file(borrow Gen g, copy int file_start) {
 }
 
 // Tells the debugger that a function named `name`, declared at `span`, starts.
-void dbg_function(borrow Gen g, ref str name, copy Span span) {
+private void dbg_function(borrow Gen g, ref str name, copy Span span) {
     if !debugging(ref g) {
         return;
     }
@@ -1415,7 +1415,7 @@ void dbg_function(borrow Gen g, ref str name, copy Span span) {
     dbg_at(borrow g, copy line);
 }
 
-void dbg_at(borrow Gen g, copy int line) {
+private void dbg_at(borrow Gen g, copy int line) {
     if (ref g.dbg_scope).len() == 0 {
         return;
     }
@@ -1428,7 +1428,7 @@ void dbg_at(borrow Gen g, copy int line) {
 }
 
 // Says which hkl line the code that follows comes from.
-void mark_line(borrow Gen g, copy Span span) {
+private void mark_line(borrow Gen g, copy Span span) {
     if (ref g.dbg_scope).len() == 0 {
         return;
     }
@@ -1439,7 +1439,7 @@ void mark_line(borrow Gen g, copy Span span) {
 }
 
 // The metadata at the end of the output.
-String metadata(borrow Gen g) {
+private String metadata(borrow Gen g) {
     if (ref g.meta).len() == 0 {
         return new String("");
     }
@@ -1457,7 +1457,7 @@ String metadata(borrow Gen g) {
 
 // ----- what every program starts with -----
 
-void preamble_ops(borrow String out, ref str name, copy int bits, copy bool signed, copy bool release) {
+private void preamble_ops(borrow String out, ref str name, copy int bits, copy bool signed, copy bool release) {
     String t = format "i{bits}";
     str sign = if signed { "s"; } else { "u"; };
     mut List<str> plain_ops = new List<str>();
@@ -1495,7 +1495,7 @@ void preamble_ops(borrow String out, ref str name, copy int bits, copy bool sign
     }
 }
 
-void preamble_declares(borrow String out, copy int bits, copy bool signed) {
+private void preamble_declares(borrow String out, copy int bits, copy bool signed) {
     String t = format "i{bits}";
     str sign = if signed { "s"; } else { "u"; };
     (borrow out).push_str(ref format "declare {{ {t}, i1 }} @llvm.{sign}add.with.overflow.{t}({t}, {t})\n");
@@ -1505,7 +1505,7 @@ void preamble_declares(borrow String out, copy int bits, copy bool signed) {
 
 // Arithmetic on whole numbers. It stops the program when a result does not fit its type or a
 // division is by zero; a release build leaves the checks out.
-String preamble(ref Gen g) {
+private String preamble(ref Gen g) {
     mut String out = new String("");
     bool release = copy g.options.release;
     preamble_ops(borrow out, "int8", 8, true, copy release);
@@ -1531,7 +1531,7 @@ String preamble(ref Gen g) {
 
 // ----- lowering types, instances, ownership -----
 
-bool is_control(ref Expr expr) {
+private bool is_control(ref Expr expr) {
     return switch by expr.kind {
         ExprKind::Nested block => true,
         ExprKind::Unsafe block => true,
@@ -1543,11 +1543,11 @@ bool is_control(ref Expr expr) {
 }
 
 // Whether a type has no value: `void`, or the type of code that never arrives.
-bool no_value(ref Ty ty) {
+private bool no_value(ref Ty ty) {
     return is_never(strip(ref ty)) || is_void(strip(ref ty));
 }
 
-List<Ty> settle_each(ref List<Ty> items) {
+private List<Ty> settle_each(ref List<Ty> items) {
     mut List<Ty> out = new List<Ty>();
     for (int i in 0..(ref items).len()) {
         (borrow out).push(settle(ref items[i], false));
@@ -1556,7 +1556,7 @@ List<Ty> settle_each(ref List<Ty> items) {
 }
 
 // Gives literals inside a type their default types: `Pair<whole number, bool>` is `Pair<int, bool>`.
-Ty settle(ref Ty ty, copy bool top) {
+private Ty settle(ref Ty ty, copy bool top) {
     switch by ty {
         Ty::IntLit => {
             if !top {
@@ -1583,7 +1583,7 @@ Ty settle(ref Ty ty, copy bool top) {
     return deep ty;
 }
 
-bool all_concrete(ref List<Ty> items) {
+private bool all_concrete(ref List<Ty> items) {
     for (int i in 0..(ref items).len()) {
         if !is_concrete(ref items[i]) {
             return false;
@@ -1593,7 +1593,7 @@ bool all_concrete(ref List<Ty> items) {
 }
 
 // Whether nothing in the type is left open.
-bool is_concrete(ref Ty ty) {
+private bool is_concrete(ref Ty ty) {
     switch by ty {
         Ty::Unknown => { return false; }
         Ty::Param name => { return false; }
@@ -1619,7 +1619,7 @@ bool is_concrete(ref Ty ty) {
 }
 
 // The type of an expression in the instance being generated.
-Ty ty_of(ref Gen g, ref Expr expr) {
+private Ty ty_of(ref Gen g, ref Expr expr) {
     if !(ref g.info.types).contains(ref expr.span) {
         return Ty::Unknown;
     }
@@ -1627,7 +1627,7 @@ Ty ty_of(ref Gen g, ref Expr expr) {
     return settle(ref found, true);
 }
 
-List<Ty> lower_each(ref List<Type> items, ref Ty self_ty, ref TyMap map) {
+private List<Ty> lower_each(ref List<Type> items, ref Ty self_ty, ref TyMap map) {
     mut List<Ty> out = new List<Ty>();
     for (int i in 0..(ref items).len()) {
         (borrow out).push(lower(ref items[i], ref self_ty, ref map));
@@ -1637,7 +1637,7 @@ List<Ty> lower_each(ref List<Type> items, ref Ty self_ty, ref TyMap map) {
 
 // Lowers a written type. `map` gives the types of the generic parameters in scope;
 // `self_ty` is what `Self` stands for, or `Ty::Unknown`.
-Ty lower(ref Type ty, ref Ty self_ty, ref TyMap map) {
+private Ty lower(ref Type ty, ref Ty self_ty, ref TyMap map) {
     switch by ty.kind {
         TypeKind::Primitive prim => {
             if prim == Prim::Int {
@@ -1709,12 +1709,12 @@ Ty lower(ref Type ty, ref Ty self_ty, ref TyMap map) {
 }
 
 // Lowers a type written inside the instance being generated.
-Ty lower_here(ref Gen g, ref Type ty) {
+private Ty lower_here(ref Gen g, ref Type ty) {
     return lower(ref ty, ref g.self_ty, ref g.subst);
 }
 
 // The enum type behind a variant type or a `dynamic`.
-Ty whole(ref Ty ty) {
+private Ty whole(ref Ty ty) {
     switch by ty {
         Ty::Variant (name, variant) => { return named(ref name); }
         Ty::Dynamic options => { return named(ref key_of(ref ty)); }
@@ -1724,7 +1724,7 @@ Ty whole(ref Ty ty) {
 }
 
 // Maps the generic parameters of a declaration to the arguments it is used with.
-TyMap type_map(ref List<GenericParam> generics, ref List<Ty> args) {
+private TyMap type_map(ref List<GenericParam> generics, ref List<Ty> args) {
     List<String> names = type_param_names(ref generics);
     mut TyMap map = no_types();
     bool fits = (ref names).len() == (ref args).len();
@@ -1739,7 +1739,7 @@ TyMap type_map(ref List<GenericParam> generics, ref List<Ty> args) {
 }
 
 // The fields of a `type` with these generic arguments, or `none` if `ty` is not one.
-List<Part>? fields_of(ref Gen g, ref Module module, ref Ty ty) {
+private List<Part>? fields_of(ref Gen g, ref Module module, ref Ty ty) {
     switch by ty {
         Ty::Named (name, args) => {
             int item = gen_index(ref g.structs, ref name);
@@ -1760,7 +1760,7 @@ List<Part>? fields_of(ref Gen g, ref Module module, ref Ty ty) {
 }
 
 // The variants of an `enum` with these generic arguments, each with what it carries.
-List<VariantOf>? variants_of(ref Gen g, ref Module module, ref Ty given) {
+private List<VariantOf>? variants_of(ref Gen g, ref Module module, ref Ty given) {
     Ty ty = whole(ref given);
     switch by ty {
         Ty::Named (name, args) => {
@@ -1782,7 +1782,7 @@ List<VariantOf>? variants_of(ref Gen g, ref Module module, ref Ty given) {
 }
 
 // The variants of an enum instance, or an empty list if `ty` is not one.
-List<VariantOf> variants_or_none(ref Gen g, ref Module module, ref Ty ty) {
+private List<VariantOf> variants_or_none(ref Gen g, ref Module module, ref Ty ty) {
     switch by variants_of(ref g, ref module, ref ty) {
         some variants => { return variants; }
         none => {}
@@ -1791,7 +1791,7 @@ List<VariantOf> variants_or_none(ref Gen g, ref Module module, ref Ty ty) {
 }
 
 // Where the field `name` is among the fields, or -1.
-int part_index(ref List<Part> fields, ref str name) {
+private int part_index(ref List<Part> fields, ref str name) {
     for (int i in 0..(ref fields).len()) {
         if (ref fields[i].name).equals(ref name) {
             return i;
@@ -1801,7 +1801,7 @@ int part_index(ref List<Part> fields, ref str name) {
 }
 
 // Where the variant `name` is among the variants, or -1. That is its tag.
-int variant_index(ref List<VariantOf> variants, ref str name) {
+private int variant_index(ref List<VariantOf> variants, ref str name) {
     for (int i in 0..(ref variants).len()) {
         if (ref variants[i].name).equals(ref name) {
             return i;
@@ -1812,13 +1812,13 @@ int variant_index(ref List<VariantOf> variants, ref str name) {
 
 // Whether a function can be generated as it stands: it has no generic parameters and
 // no `dynamic` parameters.
-bool is_plain_fn(ref FnDecl decl) {
+private bool is_plain_fn(ref FnDecl decl) {
     return (ref type_param_names(ref decl.generics)).len() == 0 && !has_dynamic(ref decl);
 }
 
 // ----- collecting declarations -----
 
-void add_method(borrow Gen g, ref str key, move GenMethod method) {
+private void add_method(borrow Gen g, ref str key, move GenMethod method) {
     mut int at = gen_index(ref g.method_at, ref key);
     if at < 0 {
         at = (ref g.method_lists).len();
@@ -1828,7 +1828,7 @@ void add_method(borrow Gen g, ref str key, move GenMethod method) {
     (borrow g.method_lists[at]).push(move method);
 }
 
-void collect(borrow Gen g, ref Module module) {
+private void collect(borrow Gen g, ref Module module) {
     TyMap nothing_bound = no_types();
     Ty no_self = Ty::Unknown;
     for (int i in 0..(ref module.items).len()) {
@@ -1896,7 +1896,7 @@ void collect(borrow Gen g, ref Module module) {
 // ----- instances -----
 
 // The types that the generic parameters of a call stand for, in this instance.
-TyMap call_map(ref Gen g, copy Span span) {
+private TyMap call_map(ref Gen g, copy Span span) {
     mut TyMap out = no_types();
     if !(ref g.info.call_maps).contains(ref span) {
         return out;
@@ -1910,7 +1910,7 @@ TyMap call_map(ref Gen g, copy Span span) {
 }
 
 // Queues an instance for generation, unless it already is.
-void request(borrow Gen g, move Instance instance) {
+private void request(borrow Gen g, move Instance instance) {
     if mark_emitted(borrow g, ref instance.c) {
         (borrow g.instances).insert(new String(ref instance.c), new FnRef(copy instance.item, copy instance.index, false));
         (borrow g.pending).push(move instance);
@@ -1919,7 +1919,7 @@ void request(borrow Gen g, move Instance instance) {
 
 // Makes sure the function `name` of the program is generated, if there is one
 // that can be generated as it stands.
-void reach(borrow Gen g, ref str name) {
+private void reach(borrow Gen g, ref str name) {
     String key = new String(ref name);
     if !(ref g.fns).contains(ref key) {
         return;
@@ -1932,7 +1932,7 @@ void reach(borrow Gen g, ref str name) {
 }
 
 // The part of a C name that tells instances of the same function apart.
-String suffix(borrow Gen g, ref List<String> names, ref TyMap map, copy Span span) {
+private String suffix(borrow Gen g, ref List<String> names, ref TyMap map, copy Span span) {
     mut String out = new String("");
     for (int i in 0..(ref names).len()) {
         ref String name = ref names[i];
@@ -1950,7 +1950,7 @@ String suffix(borrow Gen g, ref List<String> names, ref TyMap map, copy Span spa
 
 // Finds the method `name` of a concrete type and queues its code. `given` holds
 // generic arguments that are already known from the call.
-Instance? find_method(borrow Gen g, ref Module module, ref Ty receiver, ref str name, ref TyMap given, copy Span span) {
+private Instance? find_method(borrow Gen g, ref Module module, ref Ty receiver, ref str name, ref TyMap given, copy Span span) {
     // A `heap<T>` has the methods of the `T` it holds.
     mut Ty recv = whole(strip(ref receiver));
     switch by strip(ref receiver) {
@@ -2032,7 +2032,7 @@ Instance? find_method(borrow Gen g, ref Module module, ref Ty receiver, ref str 
 }
 
 // A name fragment that identifies a type inside generated C names.
-String mangle(ref Ty ty) {
+private String mangle(ref Ty ty) {
     switch by ty {
         Ty::Primitive prim => {
             if prim == Prim::Int {
@@ -2111,7 +2111,7 @@ String mangle(ref Ty ty) {
     return new String("unknown");
 }
 
-bool any_needs_drop(ref Gen g, ref Module module, ref List<Ty> items, borrow List<String> seen) {
+private bool any_needs_drop(ref Gen g, ref Module module, ref List<Ty> items, borrow List<String> seen) {
     for (int i in 0..(ref items).len()) {
         if needs_drop(ref g, ref module, ref items[i], borrow seen) {
             return true;
@@ -2121,7 +2121,7 @@ bool any_needs_drop(ref Gen g, ref Module module, ref List<Ty> items, borrow Lis
 }
 
 // Whether a value of this type has something to release when it dies.
-bool needs_drop(ref Gen g, ref Module module, ref Ty ty, borrow List<String> seen) {
+private bool needs_drop(ref Gen g, ref Module module, ref Ty ty, borrow List<String> seen) {
     switch by ty {
         Ty::Named (name, args) => {
             if has_impl(ref g, ref name, "Drop") {
@@ -2170,14 +2170,14 @@ bool needs_drop(ref Gen g, ref Module module, ref Ty ty, borrow List<String> see
     return false;
 }
 
-bool droppable(ref Gen g, ref Module module, ref Ty ty) {
+private bool droppable(ref Gen g, ref Module module, ref Ty ty) {
     mut List<String> seen = new List<String>();
     return needs_drop(ref g, ref module, ref ty, borrow seen);
 }
 
 // Whether a function has a `dynamic` parameter. Such a function is compiled once per
 // combination of variants it is called with, never in a general form.
-bool has_dynamic(ref FnDecl decl) {
+private bool has_dynamic(ref FnDecl decl) {
     for (int i in 0..(ref decl.params).len()) {
         switch by decl.params[i].kind {
             ParamKind::Named (ty, name) => {
@@ -2196,7 +2196,7 @@ bool has_dynamic(ref FnDecl decl) {
 }
 
 // The parameter types of a function (with `self` first, if it has one) and its result type.
-GenSig signature(ref FnDecl decl, ref Ty self_ty, ref TyMap map) {
+private GenSig signature(ref FnDecl decl, ref Ty self_ty, ref TyMap map) {
     mut List<Ty> params = new List<Ty>();
     for (int i in 0..(ref decl.params).len()) {
         mut Ty ty = deep self_ty;
@@ -2210,12 +2210,12 @@ GenSig signature(ref FnDecl decl, ref Ty self_ty, ref TyMap map) {
 }
 
 // The signature of an instance.
-GenSig signature_of(ref Module module, ref Instance instance) {
+private GenSig signature_of(ref Module module, ref Instance instance) {
     return signature(gen_fn_at(ref module, copy instance.item, copy instance.index), ref instance.self_ty, ref instance.map);
 }
 
 // The name of a parameter; `self` for the receiver.
-String param_name(ref Param param) {
+private String param_name(ref Param param) {
     switch by param.kind {
         ParamKind::Named (ty, name) => { return new String(ref name); }
         ParamKind::SelfParam => {}
@@ -2224,7 +2224,7 @@ String param_name(ref Param param) {
 }
 
 // The local with a name, as seen from here: the innermost one.
-GenLocal? find_local(ref Gen g, ref str name) {
+private GenLocal? find_local(ref Gen g, ref str name) {
     mut int scope = (ref g.scopes).len() - 1;
     while scope >= 0 {
         mut int at = (ref g.scopes[scope]).len() - 1;
@@ -2239,7 +2239,7 @@ GenLocal? find_local(ref Gen g, ref str name) {
     return none;
 }
 
-bool has_local(ref Gen g, ref str name) {
+private bool has_local(ref Gen g, ref str name) {
     return switch by find_local(ref g, ref name) {
         some found => true,
         none => false,
@@ -2248,7 +2248,7 @@ bool has_local(ref Gen g, ref str name) {
 
 // The flag of the local with a name, or an empty text: if there is no such local,
 // or it owns nothing.
-String local_live(ref Gen g, ref str name) {
+private String local_live(ref Gen g, ref str name) {
     switch by find_local(ref g, ref name) {
         some found => { return new String(ref found.alive); }
         none => {}
@@ -2256,13 +2256,13 @@ String local_live(ref Gen g, ref str name) {
     return new String("");
 }
 
-void declare_local(borrow Gen g, move GenLocal local) {
+private void declare_local(borrow Gen g, move GenLocal local) {
     int last = (ref g.scopes).len() - 1;
     (borrow g.scopes[last]).push(move local);
 }
 
 // How many locals the innermost scope has.
-int scope_mark(ref Gen g) {
+private int scope_mark(ref Gen g) {
     int last = (ref g.scopes).len() - 1;
     if last < 0 {
         return 0;
@@ -2271,7 +2271,7 @@ int scope_mark(ref Gen g) {
 }
 
 // A variant a `dynamic<...>` parameter can hold, with its tag.
-type Allowed {
+private type Allowed {
     int tag;
     String name;
 }
@@ -2279,7 +2279,7 @@ type Allowed {
 extend Allowed with Deepcopy auto;
 
 // The variants a `dynamic<...>` parameter can hold, each with its tag.
-List<Allowed> allowed_variants(ref Gen g, ref Module module, ref Ty ty) {
+private List<Allowed> allowed_variants(ref Gen g, ref Module module, ref Ty ty) {
     mut List<Allowed> out = new List<Allowed>();
     switch by strip(ref ty) {
         Ty::Dynamic options => {
@@ -2314,7 +2314,7 @@ List<Allowed> allowed_variants(ref Gen g, ref Module module, ref Ty ty) {
 
 // The variant an expression is known to hold while compiling, or an empty text: a
 // variable that was narrowed, or an enum value written out as `Shape::Circle(...)`.
-String known_variant(ref Gen g, ref Module module, ref Expr expr) {
+private String known_variant(ref Gen g, ref Module module, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Passed (passing, inner) => { return known_variant(ref g, ref module, ref inner); }
         ExprKind::Path segments => {
@@ -2342,7 +2342,7 @@ String known_variant(ref Gen g, ref Module module, ref Expr expr) {
     return new String("");
 }
 
-String written_variant(ref Gen g, ref Module module, ref List<PathSegment> segments) {
+private String written_variant(ref Gen g, ref Module module, ref List<PathSegment> segments) {
     if (ref segments).len() < 2 {
         return new String("");
     }
@@ -2361,7 +2361,7 @@ String written_variant(ref Gen g, ref Module module, ref List<PathSegment> segme
 
 // Whether a place is reached through a raw pointer. The compiler does not track what
 // is behind one: nothing is released when it is overwritten or moved out.
-bool gen_through_ptr(ref Gen g, ref Expr expr) {
+private bool gen_through_ptr(ref Gen g, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Unary (op, inner) => { return op == UnOp::Deref; }
         ExprKind::Index (receiver, index) => {
@@ -2380,7 +2380,7 @@ bool gen_through_ptr(ref Gen g, ref Expr expr) {
 }
 
 // Resolves `Self` to the name of the type being extended.
-String type_name(ref Gen g, ref str name) {
+private String type_name(ref Gen g, ref str name) {
     String self_key = key_of(ref g.self_ty);
     if name == "Self" && (ref self_key).len() > 0 {
         return self_key;
@@ -2389,13 +2389,13 @@ String type_name(ref Gen g, ref str name) {
 }
 
 // An enum type with its generic arguments, and its variants.
-type EnumInstance {
+private type EnumInstance {
     Ty ty;
     List<VariantOf> variants;
 }
 
 // The enum type of an expression that makes an enum value, with its generic arguments.
-EnumInstance? enum_instance(ref Gen g, ref Module module, ref Expr expr, ref str written) {
+private EnumInstance? enum_instance(ref Gen g, ref Module module, ref Expr expr, ref str written) {
     String name = type_name(ref g, ref written);
     if gen_index(ref g.enums, ref name) < 0 {
         return none;
@@ -2415,7 +2415,7 @@ EnumInstance? enum_instance(ref Gen g, ref Module module, ref Expr expr, ref str
 // ----- small pieces of control flow -----
 
 // A pointer to a part of a value, and the type of that part.
-type PartAt {
+private type PartAt {
     String at;
     Ty ty;
 }
@@ -2423,7 +2423,7 @@ type PartAt {
 // The result and parameter types of a C function as they are written in a
 // declaration or a call, and whether the result is written through a pointer that
 // is passed first.
-type ExternTypes {
+private type ExternTypes {
     String ret_ll;
     List<String> list;
     bool through;
@@ -2431,7 +2431,7 @@ type ExternTypes {
 
 // Starts code that runs only if `cond` holds, and returns the label where it ends:
 // after that code, `start(borrow g, ref end)` goes on.
-String when_begin(borrow Gen g, ref str cond) {
+private String when_begin(borrow Gen g, ref str cond) {
     String yes = fresh(borrow g, "then");
     String end = fresh(borrow g, "end");
     cond_br(borrow g, ref cond, ref yes, ref end);
@@ -2440,7 +2440,7 @@ String when_begin(borrow Gen g, ref str cond) {
 }
 
 // A loop that counts up from 0.
-type Counting {
+private type Counting {
     String slot;
     String head;
     String end;
@@ -2450,7 +2450,7 @@ type Counting {
 
 // Starts a loop that runs for every number from 0 up to `len`. What follows is the
 // body, which finds the number in `i`; `count_end` closes the loop.
-Counting count_begin(borrow Gen g, ref str len) {
+private Counting count_begin(borrow Gen g, ref str len) {
     String slot = alloca(borrow g, "i64");
     store(borrow g, "i64", "0", ref slot);
     String head = fresh(borrow g, "loop");
@@ -2464,7 +2464,7 @@ Counting count_begin(borrow Gen g, ref str len) {
     return new Counting(move slot, move head, move end, move i);
 }
 
-void count_end(borrow Gen g, ref Counting loop) {
+private void count_end(borrow Gen g, ref Counting loop) {
     ref String i = ref loop.i;
     String next = def(borrow g, ref format "add i64 {i}, 1");
     store(borrow g, "i64", ref next, ref loop.slot);
@@ -2480,7 +2480,7 @@ void count_end(borrow Gen g, ref Counting loop) {
 
 // The parts a value of this type is made of, in the order they are stored.
 // `none` for a type that is not a struct underneath.
-List<Ty>? parts_of(ref Gen g, ref Module module, ref Ty ty) {
+private List<Ty>? parts_of(ref Gen g, ref Module module, ref Ty ty) {
     switch by ty {
         Ty::Named (name, args) => {
             switch by fields_of(ref g, ref module, ref ty) {
@@ -2534,7 +2534,7 @@ List<Ty>? parts_of(ref Gen g, ref Module module, ref Ty ty) {
 }
 
 // Where the error of a `T!` is stored: after the value, if there is one.
-int error_index(ref Ty value) {
+private int error_index(ref Ty value) {
     if no_value(ref value) {
         return 1;
     }
@@ -2543,7 +2543,7 @@ int error_index(ref Ty value) {
 
 // A pointer to part `index` of the value of type `ty` at `at`, and the type of
 // that part.
-PartAt part_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy int index, copy Span span) {
+private PartAt part_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy int index, copy Span span) {
     mut List<Ty> parts = new List<Ty>();
     switch by parts_of(ref g, ref module, ref ty) {
         some found => { parts = move found; }
@@ -2561,19 +2561,19 @@ PartAt part_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy int
 }
 
 // A pointer to the tag of the enum value at `at`.
-String tag_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy Span span) {
+private String tag_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy Span span) {
     String whole_ll = ll(borrow g, ref module, ref ty, copy span);
     return field(borrow g, ref whole_ll, ref at, 0, "i32");
 }
 
 // The tag of the enum value at `at`.
-String tag_of(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy Span span) {
+private String tag_of(borrow Gen g, ref Module module, ref Ty ty, ref str at, copy Span span) {
     String tag = tag_ptr(borrow g, ref module, ref ty, ref at, copy span);
     return load(borrow g, "i32", ref tag);
 }
 
 // A pointer to part `index` of what a variant carries, in the enum value at `at`.
-String payload_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, ref List<Ty> payload, copy int index, copy Span span) {
+private String payload_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, ref List<Ty> payload, copy int index, copy Span span) {
     String whole_ll = ll(borrow g, ref module, ref ty, copy span);
     int words = enum_words(ref g, ref module, ref whole(ref ty));
     String room = field(borrow g, ref whole_ll, ref at, 1, ref format "[{words} x i64]");
@@ -2584,7 +2584,7 @@ String payload_ptr(borrow Gen g, ref Module module, ref Ty ty, ref str at, ref L
 
 // ----- releasing -----
 
-bool glue_any_droppable(ref Gen g, ref Module module, ref List<Ty> items) {
+private bool glue_any_droppable(ref Gen g, ref Module module, ref List<Ty> items) {
     for (int i in 0..(ref items).len()) {
         if droppable(ref g, ref module, ref items[i]) {
             return true;
@@ -2594,7 +2594,7 @@ bool glue_any_droppable(ref Gen g, ref Module module, ref List<Ty> items) {
 }
 
 // Releases the part of type `part_ty` at `at`, if it has something to release.
-void glue_release(borrow Gen g, ref Module module, ref Ty part_ty, ref str at, ref str pointer, copy Span span) {
+private void glue_release(borrow Gen g, ref Module module, ref Ty part_ty, ref str at, ref str pointer, copy Span span) {
     if droppable(ref g, ref module, ref part_ty) {
         String f = drop_fn(borrow g, ref module, ref part_ty, copy span);
         call(borrow g, "void", ref format "@{f}", ref one_arg(ref pointer, ref at));
@@ -2603,7 +2603,7 @@ void glue_release(borrow Gen g, ref Module module, ref Ty part_ty, ref str at, r
 
 // The function that releases a value of this type, written on first use. It takes
 // a pointer to the value.
-String drop_fn(borrow Gen g, ref Module module, ref Ty given, copy Span span) {
+private String drop_fn(borrow Gen g, ref Module module, ref Ty given, copy Span span) {
     Ty ty = whole(ref given);
     String mangled = mangle(ref ty);
     String name = format "hkl_drop_{mangled}";
@@ -2735,7 +2735,7 @@ String drop_fn(borrow Gen g, ref Module module, ref Ty given, copy Span span) {
 
 // Copies the part of type `part_ty` at `from` deeply into `to`, if it holds
 // something that a plain copy does not copy.
-void glue_copy_part(borrow Gen g, ref Module module, ref Ty part_ty, ref str from, ref str to, ref str pointer, copy Span span) {
+private void glue_copy_part(borrow Gen g, ref Module module, ref Ty part_ty, ref str from, ref str to, ref str pointer, copy Span span) {
     if is_named_ty(ref part_ty) || droppable(ref g, ref module, ref part_ty) {
         String f = deep_fn(borrow g, ref module, ref part_ty, copy span);
         String part_ll = ll(borrow g, ref module, ref part_ty, copy span);
@@ -2744,7 +2744,7 @@ void glue_copy_part(borrow Gen g, ref Module module, ref Ty part_ty, ref str fro
     }
 }
 
-bool glue_any_deep(ref Gen g, ref Module module, ref List<Ty> items) {
+private bool glue_any_deep(ref Gen g, ref Module module, ref List<Ty> items) {
     for (int i in 0..(ref items).len()) {
         if is_named_ty(ref items[i]) || droppable(ref g, ref module, ref items[i]) {
             return true;
@@ -2756,7 +2756,7 @@ bool glue_any_deep(ref Gen g, ref Module module, ref List<Ty> items) {
 // The function that deep-copies a value: a `type` or `enum` instance, or something
 // that holds one, like a `heap<T>` or a `T?`. It takes a pointer to the value and
 // returns the copy.
-String deep_fn(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
+private String deep_fn(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
     // Only a `type` or `enum` has a `deepcopy` of its own; a `heap<T>` is copied here.
     if is_named_ty(ref ty) {
         switch by find_method(borrow g, ref module, ref ty, "deepcopy", ref no_types(), copy span) {
@@ -2886,7 +2886,7 @@ String deep_fn(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
 // ----- comparing -----
 
 // Whether the values of type `ty` at `a` and `b` are equal, as an `i1`.
-String eq_at(borrow Gen g, ref Module module, ref str a, ref str b, ref Ty ty, copy Span span) {
+private String eq_at(borrow Gen g, ref Module module, ref str a, ref str b, ref Ty ty, copy Span span) {
     String pt = p(ref g);
     List<Arg> pair = two_args(ref pt, ref a, ref pt, ref b);
     if is_prim(ref ty, Prim::Str) {
@@ -2936,14 +2936,14 @@ String eq_at(borrow Gen g, ref Module module, ref str a, ref str b, ref Ty ty, c
 }
 
 // Goes on only if `same_flag` holds; otherwise the values differ.
-void glue_need(borrow Gen g, ref str same_flag, ref str differ) {
+private void glue_need(borrow Gen g, ref str same_flag, ref str differ) {
     String next = fresh(borrow g, "same");
     cond_br(borrow g, ref same_flag, ref next, ref differ);
     start(borrow g, ref next);
 }
 
 // Compares part `index` of both values.
-void glue_eq_part(borrow Gen g, ref Module module, ref Ty ty, copy int index, ref str differ, copy Span span) {
+private void glue_eq_part(borrow Gen g, ref Module module, ref Ty ty, copy int index, ref str differ, copy Span span) {
     PartAt x = part_ptr(borrow g, ref module, ref ty, "%a", copy index, copy span);
     PartAt y = part_ptr(borrow g, ref module, ref ty, "%b", copy index, copy span);
     String same_flag = eq_at(borrow g, ref module, ref x.at, ref y.at, ref x.ty, copy span);
@@ -2953,7 +2953,7 @@ void glue_eq_part(borrow Gen g, ref Module module, ref Ty ty, copy int index, re
 // The function that compares two values of a `type`, `enum`, tuple, array, `T?` or
 // `T!`. It takes pointers to both. A type that implements `Equal` decides for
 // itself; otherwise every part is compared.
-String glue_eq_fn(borrow Gen g, ref Module module, ref Ty given, copy Span span) {
+private String glue_eq_fn(borrow Gen g, ref Module module, ref Ty given, copy Span span) {
     Ty ty = whole(ref given);
     String mangled = mangle(ref ty);
     String name = format "hkl_eq_{mangled}";
@@ -3083,7 +3083,7 @@ String glue_eq_fn(borrow Gen g, ref Module module, ref Ty given, copy Span span)
 // `interface`: first what releases a `heap` value of that type, then the type's
 // method for every method of the interface, in the order the interface declares
 // them. Returns a pointer to it.
-String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str interface_name, copy Span span) {
+private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str interface_name, copy Span span) {
     String pt = p(ref g);
     String mangled = mangle(ref ty);
     String name = format "hkl_table_{mangled}_{interface_name}";
@@ -3144,7 +3144,7 @@ String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str interfac
 
 // Whether a value of this type goes to and from C as it is: a number or a pointer.
 // Everything else is handed over through a pointer.
-bool is_scalar(ref Ty ty) {
+private bool is_scalar(ref Ty ty) {
     if is_num(ref ty) {
         return true;
     }
@@ -3158,7 +3158,7 @@ bool is_scalar(ref Ty ty) {
 }
 
 // How C wants a small whole number widened.
-String glue_widening(ref Ty ty) {
+private String glue_widening(ref Ty ty) {
     Num n = num(ref ty);
     if n.is_num && !n.is_float && n.bits < 32 {
         if n.signed {
@@ -3172,7 +3172,7 @@ String glue_widening(ref Ty ty) {
 // The result and parameter types of a C function as they are written in a
 // declaration or a call, and whether the result is written through a pointer that
 // is passed first.
-ExternTypes extern_types(borrow Gen g, ref Module module, ref List<Ty> params, ref Ty ret, copy Span span) {
+private ExternTypes extern_types(borrow Gen g, ref Module module, ref List<Ty> params, ref Ty ret, copy Span span) {
     String pt = p(ref g);
     mut List<String> list = new List<String>();
     for (int i in 0..(ref params).len()) {
@@ -3206,7 +3206,7 @@ ExternTypes extern_types(borrow Gen g, ref Module module, ref List<Ty> params, r
 }
 
 // Declares a C function.
-void glue_declare_extern(borrow Gen g, ref Module module, ref FnDecl f, ref str c_name) {
+private void glue_declare_extern(borrow Gen g, ref Module module, ref FnDecl f, ref str c_name) {
     Ty no_self = Ty::Unknown;
     GenSig sig = signature(ref f, ref no_self, ref no_types());
     mut ExternTypes types = extern_types(borrow g, ref module, ref sig.params, ref sig.ret, copy f.span);
@@ -3221,7 +3221,7 @@ void glue_declare_extern(borrow Gen g, ref Module module, ref FnDecl f, ref str 
 // ----- declarations -----
 
 // Whether a type is `str[]`.
-bool glue_is_str_slice(ref Ty ty) {
+private bool glue_is_str_slice(ref Ty ty) {
     switch by strip(ref ty) {
         Ty::Slice inner => { return is_prim(ref inner, Prim::Str); }
         default => {}
@@ -3229,21 +3229,21 @@ bool glue_is_str_slice(ref Ty ty) {
     return false;
 }
 
-bool glue_is_prim(ref Ty ty) {
+private bool glue_is_prim(ref Ty ty) {
     return switch by ty {
         Ty::Primitive prim => true,
         default => false,
     };
 }
 
-void glue_run_pending(borrow Gen g, ref Module module) {
+private void glue_run_pending(borrow Gen g, ref Module module) {
     while (ref g.pending).len() > 0 {
         Instance instance = (borrow g.pending).remove(0);
         glue_function(borrow g, ref module, ref instance);
     }
 }
 
-void gen_module(borrow Gen g, ref Module module) {
+private void gen_module(borrow Gen g, ref Module module) {
     TyMap nothing_bound = no_types();
     Ty no_self = Ty::Unknown;
     // Everything without generic parameters is generated; the rest follows from its uses.
@@ -3401,7 +3401,7 @@ void gen_module(borrow Gen g, ref Module module) {
 // Writes the function `start_name` that gives the module-level variables their values,
 // and the function `end_name` that releases them. With `tasks` only the `mut` ones,
 // which every task has for itself.
-void glue_globals_start(borrow Gen g, ref Module module, copy bool tasks, ref str start_name, ref str end_name) {
+private void glue_globals_start(borrow Gen g, ref Module module, copy bool tasks, ref str start_name, ref str end_name) {
     TyMap nothing_bound = no_types();
     Ty no_self = Ty::Unknown;
     g.self_ty = Ty::Unknown;
@@ -3444,7 +3444,7 @@ void glue_globals_start(borrow Gen g, ref Module module, copy bool tasks, ref st
 }
 
 // Writes one function or method, for the types it is used with.
-void glue_function(borrow Gen g, ref Module module, ref Instance instance) {
+private void glue_function(borrow Gen g, ref Module module, ref Instance instance) {
     ref FnDecl f = gen_fn_at(ref module, copy instance.item, copy instance.index);
     switch by f.body {
         some body => {
@@ -3515,7 +3515,7 @@ void glue_function(borrow Gen g, ref Module module, ref Instance instance) {
 
 // Makes a parameter a variable of the function being written. Returns how it is
 // written in the function's first line.
-String parameter(borrow Gen g, ref Module module, ref str name, move Ty ty, ref str ll_type, ref str variant, copy Span span) {
+private String parameter(borrow Gen g, ref Module module, ref str name, move Ty ty, ref str ll_type, ref str variant, copy Span span) {
     String id = fresh(borrow g, "arg");
     String arg_name = format "%{id}";
     String slot = alloca(borrow g, ref ll_type);
@@ -3531,7 +3531,7 @@ String parameter(borrow Gen g, ref Module module, ref str name, move Ty ty, ref 
 }
 
 // A new flag that says whether something still owns its value.
-String flag(borrow Gen g, copy bool value) {
+private String flag(borrow Gen g, copy bool value) {
     String slot = flag_slot(borrow g);
     if value {
         store(borrow g, "i1", "true", ref slot);
@@ -3544,7 +3544,7 @@ String flag(borrow Gen g, copy bool value) {
 // into the form the place it goes to wants.
 
 // A name a pattern gives: its type, and where the value it names is found.
-type StmtName {
+private type StmtName {
     String name;
     Ty ty;
     String source;
@@ -3553,7 +3553,7 @@ type StmtName {
 // ----- small helpers -----
 
 // How the names of a `switch by` hold what they name.
-Naming stmt_naming(ref Gen g, copy Span span) {
+private Naming stmt_naming(ref Gen g, copy Span span) {
     if !(ref g.info.switches).contains(ref span) {
         return Naming::View;
     }
@@ -3562,7 +3562,7 @@ Naming stmt_naming(ref Gen g, copy Span span) {
 }
 
 // The last segment of a path, or an empty text.
-String stmt_last_segment(ref List<String> segments) {
+private String stmt_last_segment(ref List<String> segments) {
     int count = (ref segments).len();
     if count == 0 {
         return new String("");
@@ -3571,7 +3571,7 @@ String stmt_last_segment(ref List<String> segments) {
 }
 
 // Whether an arm takes everything else: `default` or a plain name.
-bool stmt_takes_rest(ref Arm arm) {
+private bool stmt_takes_rest(ref Arm arm) {
     return switch by arm.pattern.kind {
         PatternKind::Default => true,
         PatternKind::Binding name => true,
@@ -3579,28 +3579,28 @@ bool stmt_takes_rest(ref Arm arm) {
     };
 }
 
-bool stmt_is_failable(ref Ty ty) {
+private bool stmt_is_failable(ref Ty ty) {
     return switch by ty {
         Ty::Failable inner => true,
         default => false,
     };
 }
 
-bool stmt_is_errorable(ref Ty ty) {
+private bool stmt_is_errorable(ref Ty ty) {
     return switch by ty {
         Ty::Errorable (value, wrong) => true,
         default => false,
     };
 }
 
-bool stmt_is_slice(ref Ty ty) {
+private bool stmt_is_slice(ref Ty ty) {
     return switch by ty {
         Ty::Slice inner => true,
         default => false,
     };
 }
 
-bool stmt_is_array(ref Ty ty) {
+private bool stmt_is_array(ref Ty ty) {
     return switch by ty {
         Ty::Array (inner, length) => true,
         default => false,
@@ -3608,7 +3608,7 @@ bool stmt_is_array(ref Ty ty) {
 }
 
 // Whether a type is `String`, with any generic arguments.
-bool stmt_is_string(ref Ty ty) {
+private bool stmt_is_string(ref Ty ty) {
     return switch by ty {
         Ty::Named (name, args) => (ref name).equals("String"),
         default => false,
@@ -3616,7 +3616,7 @@ bool stmt_is_string(ref Ty ty) {
 }
 
 // The type behind references, and behind a `heap` under them.
-Ty stmt_concrete(ref Ty ty) {
+private Ty stmt_concrete(ref Ty ty) {
     switch by strip(ref ty) {
         Ty::Heap inner => { return stripped(ref inner); }
         default => {}
@@ -3627,7 +3627,7 @@ Ty stmt_concrete(ref Ty ty) {
 // ----- values -----
 
 // The value itself: read from memory if that is where it is.
-String operand(borrow Gen g, ref Module module, ref Val value, copy Span span) {
+private String operand(borrow Gen g, ref Module module, ref Val value, copy Span span) {
     if !value.mem {
         return new String(ref value.op);
     }
@@ -3636,7 +3636,7 @@ String operand(borrow Gen g, ref Module module, ref Val value, copy Span span) {
 }
 
 // A pointer to the value: where it is, or a new slot that holds it.
-String address(borrow Gen g, ref Module module, ref Val value, copy Span span) {
+private String address(borrow Gen g, ref Module module, ref Val value, copy Span span) {
     if value.mem {
         return new String(ref value.op);
     }
@@ -3644,7 +3644,7 @@ String address(borrow Gen g, ref Module module, ref Val value, copy Span span) {
 }
 
 // Stores a value in a new slot and returns the pointer to it.
-String temp(borrow Gen g, ref Module module, ref str op, ref Ty ty, copy Span span) {
+private String temp(borrow Gen g, ref Module module, ref str op, ref Ty ty, copy Span span) {
     String ll_type = ll(borrow g, ref module, ref ty, copy span);
     String slot = alloca(borrow g, ref ll_type);
     store(borrow g, ref ll_type, ref op, ref slot);
@@ -3652,7 +3652,7 @@ String temp(borrow Gen g, ref Module module, ref str op, ref Ty ty, copy Span sp
 }
 
 // Part `index` of a struct value, with the type it has.
-Val part(borrow Gen g, ref Module module, ref Val value, copy int index, copy Span span) {
+private Val part(borrow Gen g, ref Module module, ref Val value, copy int index, copy Span span) {
     if value.mem {
         PartAt found = part_ptr(borrow g, ref module, ref value.ty, ref value.op, copy index, copy span);
         return val(ref found.at, deep found.ty, true, copy value.lvalue);
@@ -3682,7 +3682,7 @@ Val part(borrow Gen g, ref Module module, ref Val value, copy int index, copy Sp
 // ----- scopes -----
 
 // Releases one local: runs its destructor if it still owns its value.
-void stmt_drop_local(borrow Gen g, ref Module module, ref GenLocal local, copy Span span) {
+private void stmt_drop_local(borrow Gen g, ref Module module, ref GenLocal local, copy Span span) {
     if (ref local.alive).len() > 0 {
         String f = drop_fn(borrow g, ref module, ref local.ty, copy span);
         String pointer = p(ref g);
@@ -3702,7 +3702,7 @@ void stmt_drop_local(borrow Gen g, ref Module module, ref GenLocal local, copy S
 
 // Releases the locals of every scope from the innermost down to `depth`,
 // without closing the scopes. Used before `return`, `break` and `continue`.
-void drops_down_to(borrow Gen g, ref Module module, copy int depth) {
+private void drops_down_to(borrow Gen g, ref Module module, copy int depth) {
     // No task runs on when what it works with is gone: the tasks of the function,
     // and the ones of every group that dies here, are waited for first.
     if depth == 0 {
@@ -3726,11 +3726,11 @@ void drops_down_to(borrow Gen g, ref Module module, copy int depth) {
     }
 }
 
-void open_scope(borrow Gen g) {
+private void open_scope(borrow Gen g) {
     (borrow g.scopes).push(new List<GenLocal>());
 }
 
-void close_scope(borrow Gen g, ref Module module) {
+private void close_scope(borrow Gen g, ref Module module) {
     int depth = (ref g.scopes).len() - 1;
     drops_down_to(borrow g, ref module, copy depth);
     (borrow g.scopes).pop();
@@ -3745,7 +3745,7 @@ void close_scope(borrow Gen g, ref Module module) {
 
 // Makes the value in the slot `at` a temporary that is released at the end of
 // the statement.
-void own(borrow Gen g, ref Module module, ref str at, ref Ty ty) {
+private void own(borrow Gen g, ref Module module, ref str at, ref Ty ty) {
     if !droppable(ref g, ref module, ref ty) {
         return;
     }
@@ -3757,7 +3757,7 @@ void own(borrow Gen g, ref Module module, ref str at, ref Ty ty) {
 // Records that the temporary in `at` was taken over by value, so that the end of
 // the statement no longer releases it. For the arguments of a call this takes
 // effect at the call itself.
-void consume(borrow Gen g, ref str at) {
+private void consume(borrow Gen g, ref str at) {
     if !is_owned(ref g, ref at) {
         return;
     }
@@ -3770,7 +3770,7 @@ void consume(borrow Gen g, ref str at) {
 }
 
 // Hands the arguments of the call that is about to be written over to the callee.
-void flush_consumes(borrow Gen g) {
+private void flush_consumes(borrow Gen g) {
     List<String> flags = replace(borrow g.call_consumes, new List<String>());
     for (int i in 0..(ref flags).len()) {
         store(borrow g, "i1", "false", ref flags[i]);
@@ -3778,7 +3778,7 @@ void flush_consumes(borrow Gen g) {
 }
 
 // Releases the temporaries made since the scope had `mark` entries.
-void end_statement(borrow Gen g, ref Module module, copy int entries) {
+private void end_statement(borrow Gen g, ref Module module, copy int entries) {
     int last = (ref g.scopes).len() - 1;
     if last < 0 {
         return;
@@ -3810,7 +3810,7 @@ void end_statement(borrow Gen g, ref Module module, copy int entries) {
 // `make_person().name`, used by value: moves a part that owns something out of a
 // temporary. The part becomes a temporary of its own and everything else in the old
 // one is released right away. A value that is not such a part is returned unchanged.
-Val stmt_take_part(borrow Gen g, ref Module module, move Val value, copy Span span) {
+private Val stmt_take_part(borrow Gen g, ref Module module, move Val value, copy Span span) {
     if !value.rooted || !is_owned(ref g, ref value.base) {
         return value;
     }
@@ -3907,7 +3907,7 @@ Val stmt_take_part(borrow Gen g, ref Module module, move Val value, copy Span sp
 }
 
 // Generates an expression whose value nobody takes.
-void stmt_discard(borrow Gen g, ref Module module, ref Expr expr) {
+private void stmt_discard(borrow Gen g, ref Module module, ref Expr expr) {
     Val value = gen_expr(borrow g, ref module, ref expr, false);
     // A value that was made and not passed on is released with its statement.
     if (ref value.op).len() > 0 && !value.lvalue && !no_value(ref value.ty) && droppable(ref g, ref module, ref value.ty) {
@@ -3918,7 +3918,7 @@ void stmt_discard(borrow Gen g, ref Module module, ref Expr expr) {
 
 // The value inside a checked `T?` or `T!` that is stored at `checked`. If the
 // checked value was a temporary, what is inside it is one too.
-Val payload(borrow Gen g, ref Module module, ref Val checked, ref Ty ty, copy bool is_fresh, copy Span span) {
+private Val payload(borrow Gen g, ref Module module, ref Val checked, ref Ty ty, copy bool is_fresh, copy Span span) {
     if no_value(ref ty) {
         return nothing();
     }
@@ -3932,7 +3932,7 @@ Val payload(borrow Gen g, ref Module module, ref Val checked, ref Ty ty, copy bo
 // ----- statements -----
 
 // Generates statements. The value of the last one goes to `dest`, if there is one.
-void stmts(borrow Gen g, ref Module module, ref List<Stmt> list, ref Dest dest) {
+private void stmts(borrow Gen g, ref Module module, ref List<Stmt> list, ref Dest dest) {
     for (int i in 0..(ref list).len()) {
         int entries = scope_mark(ref g);
         switch by list[i] {
@@ -3958,7 +3958,7 @@ void stmts(borrow Gen g, ref Module module, ref List<Stmt> list, ref Dest dest) 
     }
 }
 
-void stmt_let(borrow Gen g, ref Module module, ref VarDecl decl) {
+private void stmt_let(borrow Gen g, ref Module module, ref VarDecl decl) {
     Ty ty = lower_here(ref g, ref decl.ty);
     String ll_type = ll(borrow g, ref module, ref ty, copy decl.ty.span);
     bool on_heap = decl.storage == Storage::Heap;
@@ -4024,7 +4024,7 @@ void stmt_let(borrow Gen g, ref Module module, ref VarDecl decl) {
 }
 
 // Generates `expr` and stores its value in `dest`, if there is one.
-void into(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
+private void into(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
     if !dest.wanted {
         stmt_discard(borrow g, ref module, ref expr);
         return;
@@ -4055,7 +4055,7 @@ void into(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
 }
 
 // Blocks, `if` and `switch by`: their value, if any, goes to `dest`.
-void control(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
+private void control(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
     switch by expr.kind {
         ExprKind::Nested block => {
             open_scope(borrow g);
@@ -4134,7 +4134,7 @@ void control(borrow Gen g, ref Module module, ref Expr expr, ref Dest dest) {
 
 // For a condition that is `on_windows()` or `on_macos()`, or `!` in front of one:
 // whether it holds, as 1 or 0. -1 for any other condition.
-int stmt_platform_test(ref Gen g, ref Expr cond) {
+private int stmt_platform_test(ref Gen g, ref Expr cond) {
     switch by cond.kind {
         ExprKind::Unary (op, inner) => {
             if op == UnOp::Not {
@@ -4169,7 +4169,7 @@ int stmt_platform_test(ref Gen g, ref Expr cond) {
     return -1;
 }
 
-void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref List<Arm> arms, ref Dest dest) {
+private void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref List<Arm> arms, ref Dest dest) {
     Val subject_val = gen_expr(borrow g, ref module, ref subject, true);
     Ty subject_ty = stripped(ref subject_val.ty);
     // The value is looked at through a pointer, so matching copies nothing.
@@ -4261,13 +4261,13 @@ void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref List<Arm
 }
 
 // Whether the last segment of a path is `name`.
-bool stmt_last_is(ref List<String> segments, ref String name) {
+private bool stmt_last_is(ref List<String> segments, ref String name) {
     int count = (ref segments).len();
     return count > 0 && segments[count - 1] == name;
 }
 
 // Releases the value of type `ty` at `at`, if it owns anything.
-void stmt_release_at(borrow Gen g, ref Module module, ref str at, ref Ty ty, copy Span span) {
+private void stmt_release_at(borrow Gen g, ref Module module, ref str at, ref Ty ty, copy Span span) {
     if droppable(ref g, ref module, ref ty) {
         String f = drop_fn(borrow g, ref module, ref ty, copy span);
         String pointer = p(ref g);
@@ -4277,7 +4277,7 @@ void stmt_release_at(borrow Gen g, ref Module module, ref str at, ref Ty ty, cop
 
 // After a pattern matched a value that was handed over: releases every part of
 // the value that the pattern gives no name. The named parts belong to their names.
-void stmt_release_rest(borrow Gen g, ref Module module, ref Pattern pattern, ref str at, ref Ty ty) {
+private void stmt_release_rest(borrow Gen g, ref Module module, ref Pattern pattern, ref str at, ref Ty ty) {
     Span span = copy pattern.span;
     switch by pattern.kind {
         PatternKind::Binding name => {
@@ -4350,7 +4350,7 @@ void stmt_release_rest(borrow Gen g, ref Module module, ref Pattern pattern, ref
 }
 
 // Goes on only if `holds`.
-void stmt_need(borrow Gen g, ref str holds, ref str miss) {
+private void stmt_need(borrow Gen g, ref str holds, ref str miss) {
     String next = fresh(borrow g, "match");
     cond_br(borrow g, ref holds, ref next, ref miss);
     start(borrow g, ref next);
@@ -4359,7 +4359,7 @@ void stmt_need(borrow Gen g, ref str holds, ref str miss) {
 // Tests a pattern against the value of type `ty` at `at`. Where a test fails,
 // control goes to `miss`. What the pattern names goes to `names`, each with its
 // type and where it is found.
-void stmt_pattern(borrow Gen g, ref Module module, ref Pattern pattern, ref str at, ref Ty ty, ref str miss, borrow List<StmtName> names) {
+private void stmt_pattern(borrow Gen g, ref Module module, ref Pattern pattern, ref str at, ref Ty ty, ref str miss, borrow List<StmtName> names) {
     switch by pattern.kind {
         PatternKind::Default => {}
         PatternKind::Binding name => {
@@ -4464,7 +4464,7 @@ void stmt_pattern(borrow Gen g, ref Module module, ref Pattern pattern, ref str 
 // ----- conversions -----
 
 // The value behind a reference.
-Val deref(borrow Gen g, ref Module module, move Val value) {
+private Val deref(borrow Gen g, ref Module module, move Val value) {
     mut bool through = false;
     mut Ty inner_ty = Ty::Unknown;
     switch by value.ty {
@@ -4490,7 +4490,7 @@ Val deref(borrow Gen g, ref Module module, move Val value) {
 }
 
 // Generates an expression and follows references to the value itself.
-Val value_of(borrow Gen g, ref Module module, ref Expr expr) {
+private Val value_of(borrow Gen g, ref Module module, ref Expr expr) {
     Val value = gen_expr(borrow g, ref module, ref expr, true);
     return deref(borrow g, ref module, move value);
 }
@@ -4498,7 +4498,7 @@ Val value_of(borrow Gen g, ref Module module, ref Expr expr) {
 // A routine as a value, or a reference to one, as a value of the routine type `to`,
 // which has other live values. Every routine value has the same parts, so only
 // the type changes.
-Val routine_retyped(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
+private Val routine_retyped(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
     mut Val changed = move value;
     bool is_ref_ty = is_ref(ref changed.ty);
     bool is_borrow_ty = is_borrow(ref changed.ty);
@@ -4522,7 +4522,7 @@ Val routine_retyped(borrow Gen g, ref Module module, move Val value, ref Ty to, 
 
 // Turns `value` into a value of type `to` and returns it: follows or takes
 // references, wraps plain values into `T?` and `T!`, and widens numbers.
-String coerce(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
+private String coerce(borrow Gen g, ref Module module, move Val value, ref Ty to, copy Span span) {
     // A routine used as a plain function: the function inside it.
     if is_function(strip(ref to)) && is_routine_value(strip(ref value.ty)) {
         Val held = deref(borrow g, ref module, move value);
@@ -4626,7 +4626,7 @@ String coerce(borrow Gen g, ref Module module, move Val value, ref Ty to, copy S
 }
 
 // `coerce` to a `ref` or `borrow` of `inner`.
-String stmt_coerce_ref(borrow Gen g, ref Module module, move Val value, ref Ty inner, copy Span span) {
+private String stmt_coerce_ref(borrow Gen g, ref Module module, move Val value, ref Ty inner, copy Span span) {
     // A reference to a `String` used as a reference to its text: the view
     // gets a slot of its own.
     Ty text = str_ty();
@@ -4676,7 +4676,7 @@ String stmt_coerce_ref(borrow Gen g, ref Module module, move Val value, ref Ty i
 }
 
 // Applies a passing mode to a value.
-Val apply_mode(borrow Gen g, ref Module module, copy Mode passing, move Val value, ref Expr at, copy Span span) {
+private Val apply_mode(borrow Gen g, ref Module module, copy Mode passing, move Val value, ref Expr at, copy Span span) {
     if passing == Mode::Ref || passing == Mode::Borrow {
         Ty target = stripped(ref value.ty);
         Ty ty = if passing == Mode::Ref { ty_ref(ref target); } else { ty_borrow(ref target); };
@@ -4712,7 +4712,7 @@ Val apply_mode(borrow Gen g, ref Module module, copy Mode passing, move Val valu
 }
 
 // Records that a value was moved out of `at`, so its old owner no longer releases it.
-void stmt_moved(borrow Gen g, ref Module module, ref Expr at, ref Ty ty, copy Span span) {
+private void stmt_moved(borrow Gen g, ref Module module, ref Expr at, ref Ty ty, copy Span span) {
     if !droppable(ref g, ref module, strip(ref ty)) || is_pointer_mode(ref ty) || gen_through_ptr(ref g, ref at) {
         return;
     }
@@ -4734,7 +4734,7 @@ void stmt_moved(borrow Gen g, ref Module module, ref Expr at, ref Ty ty, copy Sp
 
 // A part of a value that has a name: a field, or an element of a tuple. Keeps
 // track of what it is a part of, for `take_part`.
-Val named_part(borrow Gen g, ref Module module, ref Val whole_value, copy int index, ref str step, copy bool arrow, copy Span span) {
+private Val named_part(borrow Gen g, ref Module module, ref Val whole_value, copy int index, ref str step, copy bool arrow, copy Span span) {
     mut Val found = part(borrow g, ref module, ref whole_value, copy index, copy span);
     if whole_value.mem {
         if whole_value.rooted {
@@ -4758,7 +4758,7 @@ Val named_part(borrow Gen g, ref Module module, ref Val whole_value, copy int in
 
 // For every `dynamic` parameter of a call: its name, the tag of the argument, the
 // variants it may hold, and the variant if it is known (an empty text if not).
-type Expr1Dyn {
+private type Expr1Dyn {
     String name;
     String tag;
     List<Allowed> allowed;
@@ -4767,7 +4767,7 @@ type Expr1Dyn {
 
 // How many elements there are, and how the one at an index is found: from the start of
 // the elements, or through the `at` method `c` with the pointer to the collection.
-type Expr1Source {
+private type Expr1Source {
     bool is_at;
     String start;
     String c;
@@ -4775,13 +4775,13 @@ type Expr1Source {
     List<Ty> expected;
 }
 
-Mode expr1_block_mode(ref Gen g, copy Span span) {
+private Mode expr1_block_mode(ref Gen g, copy Span span) {
     Mode found = copy (ref g.block_modes).at(ref span);
     return found;
 }
 
 // The types after the first one: `expected[1..]`.
-List<Ty> expr1_after_first(ref List<Ty> items) {
+private List<Ty> expr1_after_first(ref List<Ty> items) {
     mut List<Ty> out = new List<Ty>();
     for (int i in 1..(ref items).len()) {
         (borrow out).push(deep items[i]);
@@ -4789,26 +4789,26 @@ List<Ty> expr1_after_first(ref List<Ty> items) {
     return out;
 }
 
-void expr1_append(borrow List<String> out, ref List<String> more) {
+private void expr1_append(borrow List<String> out, ref List<String> more) {
     for (int i in 0..(ref more).len()) {
         (borrow out).push(new String(ref more[i]));
     }
 }
 
-void expr1_push_loop(borrow Gen g, ref str next, ref str end) {
+private void expr1_push_loop(borrow Gen g, ref str next, ref str end) {
     int depth = (ref g.scopes).len();
     (borrow g.loops).push(new GenLoop(copy depth, new String(ref next), new String(ref end)));
 }
 
-void expr1_pop_loop(borrow Gen g) {
+private void expr1_pop_loop(borrow Gen g) {
     (borrow g.loops).remove((ref g.loops).len() - 1);
 }
 
-Arg expr1_i64s(ref str op) {
+private Arg expr1_i64s(ref str op) {
     return arg("i64", ref op);
 }
 
-bool expr1_is_array(ref Ty ty) {
+private bool expr1_is_array(ref Ty ty) {
     return switch by ty {
         Ty::Array (inner, length) => true,
         default => false,
@@ -4816,7 +4816,7 @@ bool expr1_is_array(ref Ty ty) {
 }
 
 // Generates an expression. With `want` false the value is not needed.
-Val gen_expr(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
+private Val gen_expr(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
     // A `live<T>` that is read like a `T`.
     if (ref g.info.live_reads).contains(ref expr.span) {
         return live_read(borrow g, ref module, ref expr);
@@ -4836,7 +4836,7 @@ Val gen_expr(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
     return expr1_expr_inner(borrow g, ref module, ref expr, copy want);
 }
 
-Val expr1_literal(borrow Gen g, ref Expr expr) {
+private Val expr1_literal(borrow Gen g, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Int v => {
             uint64 n = copy v;
@@ -4863,7 +4863,7 @@ Val expr1_literal(borrow Gen g, ref Expr expr) {
 }
 
 // The arguments of a call, each with its type, as a call wants them.
-List<Arg> typed(borrow Gen g, ref Module module, ref List<Ty> params, ref List<String> ops, copy Span span) {
+private List<Arg> typed(borrow Gen g, ref Module module, ref List<Ty> params, ref List<String> ops, copy Span span) {
     mut List<Arg> out = new List<Arg>();
     mut int count = (ref params).len();
     if (ref ops).len() < count {
@@ -4877,7 +4877,7 @@ List<Arg> typed(borrow Gen g, ref Module module, ref List<Ty> params, ref List<S
 }
 
 // A struct value built from its parts, in order.
-String build(borrow Gen g, ref str ll_type, ref List<Arg> parts) {
+private String build(borrow Gen g, ref str ll_type, ref List<Arg> parts) {
     mut String value = new String("zeroinitializer");
     for (int index in 0..(ref parts).len()) {
         ref String part_ll = ref parts[index].ll;
@@ -4889,7 +4889,7 @@ String build(borrow Gen g, ref str ll_type, ref List<Arg> parts) {
 }
 
 // `break` and `continue`.
-Val expr1_leave_loop(borrow Gen g, ref Module module, copy bool is_break) {
+private Val expr1_leave_loop(borrow Gen g, ref Module module, copy bool is_break) {
     int count = (ref g.loops).len();
     if count == 0 {
         return never();
@@ -4902,7 +4902,7 @@ Val expr1_leave_loop(borrow Gen g, ref Module module, copy bool is_break) {
 }
 
 // A block, `unsafe` block, `mode` block, `if` or `switch by` used as an expression.
-Val expr1_control_value(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
+private Val expr1_control_value(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
     Span span = copy expr.span;
     Ty ty = ty_of(ref g, ref expr);
     if !want || no_value(ref ty) {
@@ -4916,7 +4916,7 @@ Val expr1_control_value(borrow Gen g, ref Module module, ref Expr expr, copy boo
     return place(ref slot, move ty);
 }
 
-Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
+private Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool want) {
     Span span = copy expr.span;
     switch by expr.kind {
         ExprKind::Int v => { return expr1_literal(borrow g, ref expr); }
@@ -5139,7 +5139,7 @@ Val expr1_expr_inner(borrow Gen g, ref Module module, ref Expr expr, copy bool w
 }
 
 // `recv.name(args)`.
-Val expr1_method_call(borrow Gen g, ref Module module, ref Expr recv, ref str name, ref List<Expr> args, copy bool want, copy Span span) {
+private Val expr1_method_call(borrow Gen g, ref Module module, ref Expr recv, ref str name, ref List<Expr> args, copy bool want, copy Span span) {
     Val recv_val = gen_expr(borrow g, ref module, ref recv, true);
     if name == "len" {
         // Arrays and slices know their length.
@@ -5227,7 +5227,7 @@ Val expr1_method_call(borrow Gen g, ref Module module, ref Expr recv, ref str na
 }
 
 // `recv.name`.
-Val expr1_field(borrow Gen g, ref Module module, ref Expr recv, ref str name, copy Span span) {
+private Val expr1_field(borrow Gen g, ref Module module, ref Expr recv, ref str name, copy Span span) {
     Val first = gen_expr(borrow g, ref module, ref recv, true);
     // One level of pointer is followed here; deeper ones first.
     bool deeper = switch by first.ty {
@@ -5283,7 +5283,7 @@ Val expr1_field(borrow Gen g, ref Module module, ref Expr recv, ref str name, co
 }
 
 // `op value`.
-Val expr1_unary(borrow Gen g, ref Module module, copy UnOp op, ref Expr inner, ref Expr expr) {
+private Val expr1_unary(borrow Gen g, ref Module module, copy UnOp op, ref Expr inner, ref Expr expr) {
     Span span = copy expr.span;
     Val value = value_of(borrow g, ref module, ref inner);
     Ty ty = ty_of(ref g, ref expr);
@@ -5341,7 +5341,7 @@ Val expr1_unary(borrow Gen g, ref Module module, copy UnOp op, ref Expr inner, r
 }
 
 // `for (T name in lo..hi) { ... }`.
-Val expr1_for_range(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr lo, ref Expr hi, copy Span span) {
+private Val expr1_for_range(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr lo, ref Expr hi, copy Span span) {
     Ty var_ty = lower_here(ref g, ref loop.ty);
     String ll_type = ll(borrow g, ref module, ref var_ty, copy loop.ty.span);
     Val lo_val = value_of(borrow g, ref module, ref lo);
@@ -5383,7 +5383,7 @@ Val expr1_for_range(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr 
 // for every part. `env` holds, for every variable of the function that can be seen
 // here, where it is: inside the body each is a variable at that place, which it does
 // not own. The function around the loop still releases them.
-Val expr1_for_parallel(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr lo, ref Expr hi, copy Span span) {
+private Val expr1_for_parallel(borrow Gen g, ref Module module, ref ForLoop loop, ref Expr lo, ref Expr hi, copy Span span) {
     Ty var_ty = lower_here(ref g, ref loop.ty);
     Ty number_ty = int_ty();
     Val lo_val = value_of(borrow g, ref module, ref lo);
@@ -5476,7 +5476,7 @@ Val expr1_for_parallel(borrow Gen g, ref Module module, ref ForLoop loop, ref Ex
     return nothing();
 }
 
-bool expr1_is_pointer(ref Ty ty) {
+private bool expr1_is_pointer(ref Ty ty) {
     return switch by ty {
         Ty::Ptr inner => true,
         Ty::Ref inner => true,
@@ -5487,7 +5487,7 @@ bool expr1_is_pointer(ref Ty ty) {
 }
 
 // `value as Type`.
-String expr1_cast(borrow Gen g, ref Module module, ref str op, ref Ty from, ref Ty to, copy Span span) {
+private String expr1_cast(borrow Gen g, ref Module module, ref str op, ref Ty from, ref Ty to, copy Span span) {
     String pointer = p(ref g);
     bool from_num = is_num(ref from);
     bool to_num = is_num(ref to);
@@ -5515,7 +5515,7 @@ String expr1_cast(borrow Gen g, ref Module module, ref str op, ref Ty from, ref 
 // Calls a function that has `dynamic` parameters. There is one compiled copy of the
 // function per combination of variants. Where the variant of an argument is known
 // the copy is called directly; otherwise the call branches on the tag once.
-Val dynamic_call(borrow Gen g, ref Module module, copy FnRef at, ref str c, ref TyMap map, ref List<Expr> args, ref List<Ty> expected, move List<String> ops, move Ty ret, copy bool want, copy Span span) {
+private Val dynamic_call(borrow Gen g, ref Module module, copy FnRef at, ref str c, ref TyMap map, ref List<Expr> args, ref List<Ty> expected, move List<String> ops, move Ty ret, copy bool want, copy Span span) {
     ref FnDecl decl = gen_fn_at(ref module, copy at.item, copy at.index);
     // For every `dynamic` parameter: its name, the tag of the argument, the variants
     // it may hold, and the variant if it is known.
@@ -5563,7 +5563,7 @@ Val dynamic_call(borrow Gen g, ref Module module, copy FnRef at, ref str c, ref 
 }
 
 // The instance with one more `dynamic` parameter known to hold `variant`.
-Instance expr1_with(ref Instance chosen, ref str name, ref str variant) {
+private Instance expr1_with(ref Instance chosen, ref str name, ref str variant) {
     mut Instance next = deep chosen;
     (borrow next.narrow_params).push(new String(ref name));
     (borrow next.narrow_variants).push(new String(ref variant));
@@ -5571,7 +5571,7 @@ Instance expr1_with(ref Instance chosen, ref str name, ref str variant) {
 }
 
 // Writes the branches for the `dynamic` parameters from `level` on, then the call.
-void expr1_dispatch(borrow Gen g, ref List<Expr1Dyn> params, copy int level, ref Instance chosen, ref List<Arg> args, ref str ret_ll, ref str result) {
+private void expr1_dispatch(borrow Gen g, ref List<Expr1Dyn> params, copy int level, ref Instance chosen, ref List<Arg> args, ref str ret_ll, ref str result) {
     if level >= (ref params).len() {
         mut Instance instance = deep chosen;
         for (int i in 0..(ref chosen.narrow_variants).len()) {
@@ -5609,7 +5609,7 @@ void expr1_dispatch(borrow Gen g, ref List<Expr1Dyn> params, copy int level, ref
 }
 
 // Makes a `heap<T>`: a new allocation that holds `value`.
-Val expr1_heap_value(borrow Gen g, ref Module module, ref Expr inner, ref Expr expr) {
+private Val expr1_heap_value(borrow Gen g, ref Module module, ref Expr inner, ref Expr expr) {
     Span span = copy expr.span;
     Ty ty = ty_of(ref g, ref expr);
     if !is_heap(ref ty) {
@@ -5645,7 +5645,7 @@ Val expr1_heap_value(borrow Gen g, ref Module module, ref Expr inner, ref Expr e
 }
 
 // The checked arithmetic helper for an operator on a whole-number type, if there is one.
-String checked_op(copy BinOp op, ref Ty ty) {
+private String checked_op(copy BinOp op, ref Ty ty) {
     mut str name = "";
     if op == BinOp::Add {
         name = "add";
@@ -5674,7 +5674,7 @@ String checked_op(copy BinOp op, ref Ty ty) {
 }
 
 // `left op right` for two numbers of type `ty`.
-String arithmetic(borrow Gen g, ref Module module, copy BinOp op, ref Ty ty, ref str left, ref str right, copy Span span) {
+private String arithmetic(borrow Gen g, ref Module module, copy BinOp op, ref Ty ty, ref str left, ref str right, copy Span span) {
     // Computed as `float32` and rounded once more: the same result as computing with
     // `float16` itself.
     if is_half(ref ty) {
@@ -5721,7 +5721,7 @@ String arithmetic(borrow Gen g, ref Module module, copy BinOp op, ref Ty ty, ref
 }
 
 // A list hands out a view of its elements, and the range is taken from that.
-Val expr1_as_slice(borrow Gen g, ref Module module, move Val recv_val, copy Span span) {
+private Val expr1_as_slice(borrow Gen g, ref Module module, move Val recv_val, copy Span span) {
     if !is_named_ty(strip(ref recv_val.ty)) {
         return recv_val;
     }
@@ -5741,7 +5741,7 @@ Val expr1_as_slice(borrow Gen g, ref Module module, move Val recv_val, copy Span
 }
 
 // `value[lo..hi]`: a view of a part of an array, a slice or a text.
-Val expr1_slice_of(borrow Gen g, ref Module module, move Val recv_given, ref Expr lo, ref Expr hi, ref Expr expr) {
+private Val expr1_slice_of(borrow Gen g, ref Module module, move Val recv_given, ref Expr lo, ref Expr hi, ref Expr expr) {
     Span span = copy expr.span;
     Ty whole_number = int_ty();
     Val lo_val = value_of(borrow g, ref module, ref lo);
@@ -5806,7 +5806,7 @@ Val expr1_slice_of(borrow Gen g, ref Module module, move Val recv_given, ref Exp
 
 // The value behind any references, in a place: a value that was just made gets a
 // slot, and is released with the statement.
-Val in_place(borrow Gen g, ref Module module, move Val value, copy Span span) {
+private Val in_place(borrow Gen g, ref Module module, move Val value, copy Span span) {
     Val v = deref(borrow g, ref module, move value);
     if v.lvalue && v.mem {
         return v;
@@ -5816,7 +5816,7 @@ Val in_place(borrow Gen g, ref Module module, move Val value, copy Span span) {
     return place(ref slot, deep v.ty);
 }
 
-Val expr1_array_literal(borrow Gen g, ref Module module, ref List<Expr> items, ref Expr expr) {
+private Val expr1_array_literal(borrow Gen g, ref Module module, ref List<Expr> items, ref Expr expr) {
     Ty ty = ty_of(ref g, ref expr);
     if !expr1_is_array(ref ty) {
         unsupported(borrow g, "this array", copy expr.span);
@@ -5839,14 +5839,14 @@ Val expr1_array_literal(borrow Gen g, ref Module module, ref List<Expr> items, r
 }
 
 // The index as a whole number.
-String expr1_number(borrow Gen g, ref Module module, ref Val index_val, copy Span span) {
+private String expr1_number(borrow Gen g, ref Module module, ref Val index_val, copy Span span) {
     Val value = deref(borrow g, ref module, deep index_val);
     String op = operand(borrow g, ref module, ref value, copy span);
     return convert(borrow g, ref op, ref value.ty, int_ty());
 }
 
 // `value[index]` on a text or a slice.
-Val expr1_index_view(borrow Gen g, ref Module module, move Val recv_val, ref Val index_val, ref Ty ty, copy Span span) {
+private Val expr1_index_view(borrow Gen g, ref Module module, move Val recv_val, ref Val index_val, ref Ty ty, copy Span span) {
     Val r = in_place(borrow g, ref module, move recv_val, copy span);
     String i = expr1_number(borrow g, ref module, ref index_val, copy span);
     Val start_val = part(borrow g, ref module, ref r, 0, copy span);
@@ -5870,7 +5870,7 @@ Val expr1_index_view(borrow Gen g, ref Module module, move Val recv_val, ref Val
 
 // `value[index]`. Arrays and slices are checked against their length; a type with an
 // `at` method is indexed through it; a `ptr` is not checked.
-Val expr1_index(borrow Gen g, ref Module module, ref Expr recv, ref Expr index, ref Expr expr) {
+private Val expr1_index(borrow Gen g, ref Module module, ref Expr recv, ref Expr index, ref Expr expr) {
     Span span = copy expr.span;
     Val recv_val = gen_expr(borrow g, ref module, ref recv, true);
     switch by index.kind {
@@ -5943,7 +5943,7 @@ Val expr1_index(borrow Gen g, ref Module module, ref Expr recv, ref Expr index, 
 // `for` over an array, a slice, or a type with `len` and `at` methods.
 // `for` over something with a `next` method: the loop takes values until `next`
 // gives `none`. Each value belongs to the round of the loop it came in.
-Val expr1_for_next(borrow Gen g, ref Module module, ref Type ty, ref str var, ref Expr iter, ref Block body) {
+private Val expr1_for_next(borrow Gen g, ref Module module, ref Type ty, ref str var, ref Expr iter, ref Block body) {
     Span span = copy iter.span;
     Ty var_ty = lower_here(ref g, ref ty);
     Val source = gen_expr(borrow g, ref module, ref iter, true);
@@ -6006,7 +6006,7 @@ Val expr1_for_next(borrow Gen g, ref Module module, ref Type ty, ref str var, re
     return nothing();
 }
 
-Val expr1_for_each(borrow Gen g, ref Module module, ref Type ty, ref str var, ref Expr iter, ref Block body) {
+private Val expr1_for_each(borrow Gen g, ref Module module, ref Type ty, ref str var, ref Expr iter, ref Block body) {
     if (ref g.info.iterations).contains(ref iter.span) {
         return expr1_for_next(borrow g, ref module, ref ty, ref var, ref iter, ref body);
     }
@@ -6109,14 +6109,14 @@ Val expr1_for_each(borrow Gen g, ref Module module, ref Type ty, ref str var, re
 // ===== part: expr2 (src/codegen/expr.rs, from `path_value` to the end) =====
 
 // The type of a global variable, copied out of the table.
-Ty expr2_global_ty(ref Gen g, ref str name) {
+private Ty expr2_global_ty(ref Gen g, ref str name) {
     String key = new String(ref name);
     Ty found = deep (ref g.globals).at(ref key);
     return found;
 }
 
 // The parameter types of a function type; empty for anything else.
-List<Ty> expr2_fn_params(ref Ty ty) {
+private List<Ty> expr2_fn_params(ref Ty ty) {
     switch by ty {
         Ty::Function (params, result) => { return deep params; }
         default => {}
@@ -6125,7 +6125,7 @@ List<Ty> expr2_fn_params(ref Ty ty) {
 }
 
 // The result type of a function type; `Ty::Unknown` for anything else.
-Ty expr2_fn_ret(ref Ty ty) {
+private Ty expr2_fn_ret(ref Ty ty) {
     switch by ty {
         Ty::Function (params, result) => { return same(ref result); }
         default => {}
@@ -6134,7 +6134,7 @@ Ty expr2_fn_ret(ref Ty ty) {
 }
 
 // For a `heap<function<...>>`: the function type. Otherwise `Ty::Unknown`.
-Ty expr2_boxed_fn(ref Ty ty) {
+private Ty expr2_boxed_fn(ref Ty ty) {
     switch by ty {
         Ty::Heap inner => {
             if is_function(ref inner) {
@@ -6148,7 +6148,7 @@ Ty expr2_boxed_fn(ref Ty ty) {
 
 // The name a capture of a closure gives: `self`, or the variable of a one-segment
 // path. An empty text if the expression is no capture.
-String expr2_capture_name(ref Expr capture) {
+private String expr2_capture_name(ref Expr capture) {
     switch by capture.kind {
         ExprKind::Passed (passing, inner) => {
             switch by inner.kind {
@@ -6167,7 +6167,7 @@ String expr2_capture_name(ref Expr capture) {
 }
 
 // The mode a capture of a closure is written with.
-Mode expr2_capture_mode(ref Expr capture) {
+private Mode expr2_capture_mode(ref Expr capture) {
     switch by capture.kind {
         ExprKind::Passed (passing, inner) => { return copy passing; }
         default => {}
@@ -6177,14 +6177,14 @@ Mode expr2_capture_mode(ref Expr capture) {
 
 // What a closure captured: its name, its type, its LLVM type, and whether the closure
 // owns it.
-type Expr2Captured {
+private type Expr2Captured {
     String name;
     Ty ty;
     String ll;
     bool owned;
 }
 
-Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, ref Expr expr) {
+private Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, ref Expr expr) {
     ref String first = ref segments[0].name;
     Span span = copy expr.span;
     if (ref segments).len() == 1 {
@@ -6294,7 +6294,7 @@ Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> segments, 
     return nothing();
 }
 
-List<String> gen_args(borrow Gen g, ref Module module, ref List<Expr> args, ref List<Ty> expected) {
+private List<String> gen_args(borrow Gen g, ref Module module, ref List<Expr> args, ref List<Ty> expected) {
     mut List<String> ops = new List<String>();
     // A temporary passed by value belongs to the callee from the call on, not from
     // the moment the argument is computed: a later argument may still leave early.
@@ -6324,7 +6324,7 @@ List<String> gen_args(borrow Gen g, ref Module module, ref List<Expr> args, ref 
 }
 
 // Calls a function value.
-Val call_value(borrow Gen g, ref Module module, move Val callee, ref List<Expr> args, copy bool want, copy Span span) {
+private Val call_value(borrow Gen g, ref Module module, move Val callee, ref List<Expr> args, copy bool want, copy Span span) {
     mut Val target = deref(borrow g, ref module, move callee);
     // A routine as a value: the function, and the size of the stack it asks for.
     // An `invoke` that names live values uses the code that takes them.
@@ -6376,7 +6376,7 @@ Val call_value(borrow Gen g, ref Module module, move Val callee, ref List<Expr> 
 // and gives the pair of both. What it captures is kept in a slot of the function
 // around it, or, for a closure made with `heap`, in an allocation the closure
 // owns; `boxed` is that `heap` expression.
-Val closure_value(borrow Gen g, ref Module module, ref Closure closure, ref Expr expr, copy bool is_boxed, ref Expr boxed) {
+private Val closure_value(borrow Gen g, ref Module module, ref Closure closure, ref Expr expr, copy bool is_boxed, ref Expr boxed) {
     Span span = copy expr.span;
     Ty fn_ty = ty_of(ref g, ref expr);
     if !is_function(ref fn_ty) {
@@ -6521,7 +6521,7 @@ Val closure_value(borrow Gen g, ref Module module, ref Closure closure, ref Expr
 
 // Writes a call and returns its result. `callee` is the name of a function, or
 // with `indirect` a pointer to one. `params` are the types of all arguments.
-Val emit_call(borrow Gen g, ref Module module, ref str callee, copy bool indirect, ref List<Ty> params, move Ty ret, move List<String> ops, copy bool want, copy Span span) {
+private Val emit_call(borrow Gen g, ref Module module, ref str callee, copy bool indirect, ref List<Ty> params, move Ty ret, move List<String> ops, copy bool want, copy Span span) {
     flush_consumes(borrow g);
     // The call an `invoke` starts as a task is not made here: the task makes it.
     if g.capturing && g.capture_span.start == span.start && g.capture_span.end == span.end {
@@ -6549,7 +6549,7 @@ Val emit_call(borrow Gen g, ref Module module, ref str callee, copy bool indirec
 }
 
 // What becomes of the result of a call.
-Val expr2_call_result(borrow Gen g, ref Module module, move String result, move Ty ret, copy bool want, copy Span span) {
+private Val expr2_call_result(borrow Gen g, ref Module module, move String result, move Ty ret, copy bool want, copy Span span) {
     if no_value(ref ret) {
         return nothing();
     }
@@ -6571,7 +6571,7 @@ Val expr2_call_result(borrow Gen g, ref Module module, move String result, move 
 // A function as C wants it: a pointer to its code. That works for a function that
 // is named right here and whose parameters and result are numbers and pointers,
 // because those are passed the same way in hkl and in C.
-String expr2_c_callback(borrow Gen g, ref Module module, ref Expr arg, ref List<Ty> params, ref Ty ret) {
+private String expr2_c_callback(borrow Gen g, ref Module module, ref Expr arg, ref List<Ty> params, ref Ty ret) {
     Span span = copy arg.span;
     mut String name = new String("");
     mut bool named = false;
@@ -6615,7 +6615,7 @@ String expr2_c_callback(borrow Gen g, ref Module module, ref Expr arg, ref List<
 // Calls a C function. Numbers and pointers go as they are; anything else is
 // handed over through a pointer, and comes back through one passed first.
 // `has_more` with `more`: the arguments after the declared parameters.
-Val expr2_extern_call(borrow Gen g, ref Module module, ref str name, ref List<Ty> params, move Ty ret, move List<String> ops, copy bool has_more, move List<Arg> more, copy bool want, copy Span span) {
+private Val expr2_extern_call(borrow Gen g, ref Module module, ref str name, ref List<Ty> params, move Ty ret, move List<String> ops, copy bool has_more, move List<Arg> more, copy bool want, copy Span span) {
     flush_consumes(borrow g);
     ExternTypes types = extern_types(borrow g, ref module, ref params, ref ret, copy span);
     String pointer = p(ref g);
@@ -6663,7 +6663,7 @@ Val expr2_extern_call(borrow Gen g, ref Module module, ref str name, ref List<Ty
     return expr2_call_result(borrow g, ref module, move result, move ret, copy want, copy span);
 }
 
-Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> segments, ref List<Expr> args, ref Expr expr, copy bool want) {
+private Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> segments, ref List<Expr> args, ref Expr expr, copy bool want) {
     Span span = copy expr.span;
     ref String first = ref segments[0].name;
     Ty no_self = Ty::Unknown;
@@ -6916,7 +6916,7 @@ Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> segments, r
 
 // Whether `made` is a named type written without generic arguments and `found` the
 // same type with them.
-bool expr2_fills_args(ref Ty made, ref Ty found) {
+private bool expr2_fills_args(ref Ty made, ref Ty found) {
     switch by made {
         Ty::Named (name, written) => {
             switch by found {
@@ -6929,7 +6929,7 @@ bool expr2_fills_args(ref Ty made, ref Ty found) {
     return false;
 }
 
-Val new_value(borrow Gen g, ref Module module, ref Type ty, ref List<Expr> args, ref Expr expr, copy bool want) {
+private Val new_value(borrow Gen g, ref Module module, ref Type ty, ref List<Expr> args, ref Expr expr, copy bool want) {
     Span span = copy expr.span;
     mut Ty made = lower_here(ref g, ref ty);
     TyMap given = call_map(ref g, copy span);
@@ -6966,7 +6966,7 @@ Val new_value(borrow Gen g, ref Module module, ref Type ty, ref List<Expr> args,
 }
 
 // A number or a character: ordered by the machine.
-bool expr2_plain(ref Ty ty) {
+private bool expr2_plain(ref Ty ty) {
     switch by ty {
         Ty::Primitive prim => { return prim != Prim::Str; }
         Ty::IntLit => { return true; }
@@ -6977,7 +6977,7 @@ bool expr2_plain(ref Ty ty) {
 }
 
 // A value compared as it is.
-bool expr2_scalar(ref Ty ty) {
+private bool expr2_scalar(ref Ty ty) {
     switch by ty {
         Ty::Primitive prim => { return true; }
         Ty::IntLit => { return true; }
@@ -6988,7 +6988,7 @@ bool expr2_scalar(ref Ty ty) {
     return false;
 }
 
-bool expr2_is_ptr(ref Ty ty) {
+private bool expr2_is_ptr(ref Ty ty) {
     switch by ty {
         Ty::Ptr inner => { return true; }
         default => {}
@@ -6998,7 +6998,7 @@ bool expr2_is_ptr(ref Ty ty) {
 
 // One side of a comparison, as a value of the compared type in a slot.
 // A side that is a temporary stays one, and is released after the comparison.
-String expr2_side(borrow Gen g, ref Module module, move Val value, ref Ty compared, copy Span span) {
+private String expr2_side(borrow Gen g, ref Module module, move Val value, ref Ty compared, copy Span span) {
     bool is_fresh = !value.lvalue || is_owned(ref g, ref value.op);
     String op = coerce(borrow g, ref module, move value, ref compared, copy span);
     String slot = temp(borrow g, ref module, ref op, ref compared, copy span);
@@ -7008,7 +7008,7 @@ String expr2_side(borrow Gen g, ref Module module, move Val value, ref Ty compar
     return slot;
 }
 
-Val binary(borrow Gen g, ref Module module, copy BinOp op, ref Expr lhs, ref Expr rhs, ref Expr expr) {
+private Val binary(borrow Gen g, ref Module module, copy BinOp op, ref Expr lhs, ref Expr rhs, ref Expr expr) {
     Span span = copy expr.span;
     Ty ty = ty_of(ref g, ref expr);
     Val left = value_of(borrow g, ref module, ref lhs);
@@ -7161,7 +7161,7 @@ Val binary(borrow Gen g, ref Module module, copy BinOp op, ref Expr lhs, ref Exp
 }
 
 // `left op right` on a type that implements the operator: a call of its method.
-Val expr2_operator(borrow Gen g, ref Module module, copy BinOp op, move Val left, move Val right, copy Span span) {
+private Val expr2_operator(borrow Gen g, ref Module module, copy BinOp op, move Val left, move Val right, copy Span span) {
     mut str name = "rem";
     if op == BinOp::Add {
         name = "add";
@@ -7191,7 +7191,7 @@ Val expr2_operator(borrow Gen g, ref Module module, copy BinOp op, move Val left
     return nothing();
 }
 
-void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref Expr value, copy Span span) {
+private void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref Expr value, copy Span span) {
     // Assigning to a copy changes nothing; the value is still computed for its effects.
     switch by target.kind {
         ExprKind::Passed (passing, inner) => {
@@ -7244,7 +7244,7 @@ void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr target, ref
 }
 
 // Puts a new value into a place. The old value is released first.
-void expr2_replace(borrow Gen g, ref Module module, ref Expr target, ref Val target_val, ref str new_value, copy Span span) {
+private void expr2_replace(borrow Gen g, ref Module module, ref Expr target, ref Val target_val, ref str new_value, copy Span span) {
     String ll_type = ll(borrow g, ref module, ref target_val.ty, copy span);
     if !droppable(ref g, ref module, ref target_val.ty) || gen_through_ptr(ref g, ref target) {
         store(borrow g, ref ll_type, ref new_value, ref target_val.op);
@@ -7279,7 +7279,7 @@ void expr2_replace(borrow Gen g, ref Module module, ref Expr target, ref Val tar
 
 // `stopping`: `return?`, which asks the function's own tasks to stop before they are
 // waited for, as a failing `?` does.
-void return_stmt(borrow Gen g, ref Module module, copy bool stopping, ref heap<Expr>? value, copy Span span) {
+private void return_stmt(borrow Gen g, ref Module module, copy bool stopping, ref heap<Expr>? value, copy Span span) {
     Ty ret = deep g.ret;
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     switch by value {
@@ -7338,7 +7338,7 @@ void return_stmt(borrow Gen g, ref Module module, copy bool stopping, ref heap<E
 }
 
 // Postfix `?`: hands an empty value or an error to the caller.
-Val try_value(borrow Gen g, ref Module module, ref Expr inner, copy Span span) {
+private Val try_value(borrow Gen g, ref Module module, ref Expr inner, copy Span span) {
     Val value = value_of(borrow g, ref module, ref inner);
     // The value moves into the check. A variable or temporary it came from no longer
     // releases it; what is taken out of it becomes a temporary instead.
@@ -7405,7 +7405,7 @@ Val try_value(borrow Gen g, ref Module module, ref Expr inner, copy Span span) {
 }
 
 // Turns an error into the error type the function returns, through `From`.
-String expr2_convert_error(borrow Gen g, ref Module module, move String op, ref Ty from, ref Ty to, copy Span span) {
+private String expr2_convert_error(borrow Gen g, ref Module module, move String op, ref Ty from, ref Ty to, copy Span span) {
     if from == to {
         return op;
     }
@@ -7438,7 +7438,7 @@ String expr2_convert_error(borrow Gen g, ref Module module, move String op, ref 
 // ----- what a debugger is told about variables -----
 
 // Tells the debugger about a variable that lives in `slot`.
-void dbg_variable(borrow Gen g, ref Module module, ref str name, ref str slot, ref Ty ty, copy Span span) {
+private void dbg_variable(borrow Gen g, ref Module module, ref str name, ref str slot, ref Ty ty, copy Span span) {
     if (ref g.dbg_scope).len() == 0 {
         return;
     }
@@ -7459,7 +7459,7 @@ void dbg_variable(borrow Gen g, ref Module module, ref str name, ref str slot, r
 }
 
 // The node that describes a type to the debugger.
-String dbg_type(borrow Gen g, ref Module module, ref Ty ty) {
+private String dbg_type(borrow Gen g, ref Module module, ref Ty ty) {
     String key = type_text(ref ty);
     if (ref g.dbg_types).contains(ref key) {
         return new String((ref g.dbg_types).at(ref key));
@@ -7545,7 +7545,7 @@ String dbg_type(borrow Gen g, ref Module module, ref Ty ty) {
     return made;
 }
 
-String dbg_pointer(borrow Gen g, ref Module module, ref str key, ref Ty inner) {
+private String dbg_pointer(borrow Gen g, ref Module module, ref str key, ref Ty inner) {
     mut String base = new String("null");
     if !no_value(ref inner) {
         base = dbg_type(borrow g, ref module, ref inner);
@@ -7554,7 +7554,7 @@ String dbg_pointer(borrow Gen g, ref Module module, ref str key, ref Ty inner) {
 }
 
 // The parts of a value the debugger shows, each with its name.
-List<Part> dbg_members(ref Gen g, ref Module module, ref Ty ty) {
+private List<Part> dbg_members(ref Gen g, ref Module module, ref Ty ty) {
     mut List<Part> out = new List<Part>();
     switch by ty {
         Ty::Named (name, args) => {
@@ -7674,7 +7674,7 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
 // a thread of its own.
 
 // A call that was not written out, because an `invoke` starts it as a task.
-type Captured {
+private type Captured {
     // The name of the function in the output, with the `@` in front. For a routine
     // that is kept as a value: the pointer to its code.
     String callee;
@@ -7685,12 +7685,12 @@ type Captured {
     List<String> ops;
 }
 
-Ty task_group_ty() {
+private Ty task_group_ty() {
     return named("Group");
 }
 
 // What becomes of the result of the task the `invoke` at `span` starts.
-InvokeKind task_kind(ref Gen g, copy Span span) {
+private InvokeKind task_kind(ref Gen g, copy Span span) {
     if !(ref g.info.invokes).contains(ref span) {
         return InvokeKind::Discard;
     }
@@ -7700,7 +7700,7 @@ InvokeKind task_kind(ref Gen g, copy Span span) {
 
 // Whether a block has an `invoke` without a group: one whose task belongs to the
 // function the block is in. What a closure in it does is the closure's business.
-bool task_starts_own_tasks(ref Block block) {
+private bool task_starts_own_tasks(ref Block block) {
     for (int i in 0..(ref block.stmts).len()) {
         switch by block.stmts[i] {
             Stmt::Let decl => {
@@ -7723,7 +7723,7 @@ bool task_starts_own_tasks(ref Block block) {
     return false;
 }
 
-bool task_any_own(ref List<Expr> items) {
+private bool task_any_own(ref List<Expr> items) {
     for (int i in 0..(ref items).len()) {
         if task_own_task_in(ref items[i]) {
             return true;
@@ -7733,7 +7733,7 @@ bool task_any_own(ref List<Expr> items) {
 }
 
 // The group of an `invoke`, if it has one, starts tasks of the function.
-bool task_group_own(ref heap<Expr>? tasks) {
+private bool task_group_own(ref heap<Expr>? tasks) {
     switch by tasks {
         some found => { return task_own_task_in(ref found); }
         none => {}
@@ -7741,7 +7741,7 @@ bool task_group_own(ref heap<Expr>? tasks) {
     return false;
 }
 
-bool task_own_task_in(ref Expr expr) {
+private bool task_own_task_in(ref Expr expr) {
     switch by expr.kind {
         // `wait invoke ...` waits right there: nothing is left for the function.
         ExprKind::Wait inner => {
@@ -7839,7 +7839,7 @@ bool task_own_task_in(ref Expr expr) {
 
 // At the start of a function: if its body starts tasks without naming a group,
 // they go into a group of the function. It is made when the first one starts.
-void own_tasks(borrow Gen g, ref Module module, ref Block body) {
+private void own_tasks(borrow Gen g, ref Module module, ref Block body) {
     if !task_starts_own_tasks(ref body) {
         return;
     }
@@ -7852,7 +7852,7 @@ void own_tasks(borrow Gen g, ref Module module, ref Block body) {
 }
 
 // Before a function is left: its own tasks are waited for.
-void end_own_tasks(borrow Gen g, ref Module module) {
+private void end_own_tasks(borrow Gen g, ref Module module) {
     if (ref g.fn_group_slot).len() == 0 {
         return;
     }
@@ -7870,7 +7870,7 @@ void end_own_tasks(borrow Gen g, ref Module module) {
 
 // Where a function is left early, by a failing `?` or by `return?`: its own tasks are
 // asked to stop.
-void cancel_own_tasks(borrow Gen g, ref Module module) {
+private void cancel_own_tasks(borrow Gen g, ref Module module) {
     if (ref g.fn_group_slot).len() == 0 {
         return;
     }
@@ -7893,7 +7893,7 @@ void cancel_own_tasks(borrow Gen g, ref Module module) {
 
 // Before the variables of a scope are released: a group among them waits for
 // its tasks, which may still write to the others.
-void join_group(borrow Gen g, ref Module module, ref GenLocal local) {
+private void join_group(borrow Gen g, ref Module module, ref GenLocal local) {
     if !is_named(ref local.ty, "Group") {
         return;
     }
@@ -7916,7 +7916,7 @@ void join_group(borrow Gen g, ref Module module, ref GenLocal local) {
 }
 
 // A pointer to the group of the function's own tasks, which is made if it is not there yet.
-String task_own_group(borrow Gen g, ref Module module, copy Span span) {
+private String task_own_group(borrow Gen g, ref Module module, copy Span span) {
     if (ref g.fn_group_slot).len() == 0 {
         unsupported(borrow g, "a task without a group here", copy span);
         return new String("null");
@@ -7948,7 +7948,7 @@ String task_own_group(borrow Gen g, ref Module module, copy Span span) {
 
 // Before a task is told to write its result to a place: what the place holds
 // now is released, and the place counts as filled from here on.
-void release_for_task(borrow Gen g, ref Module module, ref Expr target, ref Val target_val, copy Span span) {
+private void release_for_task(borrow Gen g, ref Module module, ref Expr target, ref Val target_val, copy Span span) {
     if !droppable(ref g, ref module, ref target_val.ty) || gen_through_ptr(ref g, ref target) {
         return;
     }
@@ -7978,7 +7978,7 @@ void release_for_task(borrow Gen g, ref Module module, ref Expr target, ref Val 
 }
 
 // The name of a function in the output without the `@` in front.
-String task_callee_key(ref str callee) {
+private String task_callee_key(ref str callee) {
     mut int from = 0;
     while from < (ref callee).len() && (ref callee).byte(copy from) == '@' {
         from += 1;
@@ -7987,20 +7987,20 @@ String task_callee_key(ref str callee) {
 }
 
 // Whether there is a declaration behind the function with this name in the output.
-bool task_has_instance(ref Gen g, ref str callee) {
+private bool task_has_instance(ref Gen g, ref str callee) {
     String key = task_callee_key(ref callee);
     return (ref g.instances).contains(ref key);
 }
 
 // The declaration behind the function with this name in the output; there must be one.
-ref FnDecl task_instance_decl(ref Gen g, ref Module module, ref str callee) {
+private ref FnDecl task_instance_decl(ref Gen g, ref Module module, ref str callee) {
     String key = task_callee_key(ref callee);
     FnRef at = copy (ref g.instances).at(ref key);
     return gen_fn_at(ref module, copy at.item, copy at.index);
 }
 
 // The size of the stack the routine behind `callee` asks for, in kilobytes, or 0.
-int task_stack_size(ref Gen g, ref Module module, ref str callee) {
+private int task_stack_size(ref Gen g, ref Module module, ref str callee) {
     if !task_has_instance(ref g, ref callee) {
         return 0;
     }
@@ -8009,7 +8009,7 @@ int task_stack_size(ref Gen g, ref Module module, ref str callee) {
 }
 
 // The size of the stack a routine declares, in kilobytes, or 0.
-int decl_stack_size(ref FnDecl decl) {
+private int decl_stack_size(ref FnDecl decl) {
     switch by decl.as_routine {
         some found_routine => {
             switch by found_routine.stack_size {
@@ -8029,7 +8029,7 @@ int decl_stack_size(ref FnDecl decl) {
 
 // `invoke work(1) in tasks`. With `has_dest`, `dest_at` is the place the result goes
 // to and `dest_ty` its type, where the `invoke` is assigned to one.
-Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
+private Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
     switch by expr.kind {
         ExprKind::Invoke (call_expr, tasks, lives) => {
             Span span = copy expr.span;
@@ -8058,7 +8058,7 @@ Val task_invoke(borrow Gen g, ref Module module, ref Expr expr, copy bool has_de
 }
 
 // The rest of `task_invoke`, once the call is captured.
-Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<Expr>? tasks, ref List<Expr> lives, copy Span span, copy InvokeKind kind, ref str pointer, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
+private Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<Expr>? tasks, ref List<Expr> lives, copy Span span, copy InvokeKind kind, ref str pointer, copy bool has_dest, ref str dest_at, ref Ty dest_ty, copy bool want) {
     Ty ret = deep captured.ret;
     String ret_ll = ll(borrow g, ref module, ref ret, copy span);
     int stack_kb = task_stack_size(ref g, ref module, ref captured.callee);
@@ -8359,13 +8359,13 @@ Val task_start(borrow Gen g, ref Module module, ref Captured captured, ref heap<
 
 // For the slot of a live value of the routine being generated: the slot that holds
 // where the caller keeps it, and its type.
-type LivePublisher {
+private type LivePublisher {
     String shown;
     Ty ty;
 }
 
 // How many live values the function with this name in the output has.
-int live_count(ref Gen g, ref Module module, ref str callee) {
+private int live_count(ref Gen g, ref Module module, ref str callee) {
     if !task_has_instance(ref g, ref callee) {
         return 0;
     }
@@ -8382,7 +8382,7 @@ int live_count(ref Gen g, ref Module module, ref str callee) {
 // pointer to one pointer for each live value, to where the caller keeps it. `c` is
 // the routine in the output, `types` the types of the arguments of the function
 // value (what it captured first).
-String routine_shown_code(borrow Gen g, ref str first, ref str c, ref List<String> types, ref str ret_ll, copy int live_values) {
+private String routine_shown_code(borrow Gen g, ref str first, ref str c, ref List<String> types, ref str ret_ll, copy int live_values) {
     String pointer = p(ref g);
     String name = format "hkl_shown_{first}";
     mut List<String> all = deep types;
@@ -8420,7 +8420,7 @@ String routine_shown_code(borrow Gen g, ref str first, ref str c, ref List<Strin
 // For a routine as a value with live values: the code that gives each live value
 // its starting value where an `invoke` names it. It gets the same pointer as the
 // code above.
-String routine_starts_code(borrow Gen g, ref Module module, ref FnDecl decl, ref str first, copy Span span) {
+private String routine_starts_code(borrow Gen g, ref Module module, ref FnDecl decl, ref str first, copy Span span) {
     String pointer = p(ref g);
     String name = format "hkl_starts_{first}";
     mut List<String> params = new List<String>();
@@ -8461,14 +8461,14 @@ String routine_starts_code(borrow Gen g, ref Module module, ref FnDecl decl, ref
 }
 
 // The live value whose slot is `slot`; there must be one.
-LivePublisher task_publisher(ref Gen g, ref String slot) {
+private LivePublisher task_publisher(ref Gen g, ref String slot) {
     ref LivePublisher found = (ref g.publishers).at(ref slot);
     return new LivePublisher(new String(ref found.shown), deep found.ty);
 }
 
 // After a variable was assigned to: if it is a live value of the routine and the
 // caller keeps it somewhere, the new value goes there.
-void publish(borrow Gen g, ref Module module, ref str slot, copy Span span) {
+private void publish(borrow Gen g, ref Module module, ref str slot, copy Span span) {
     String key = new String(ref slot);
     if !(ref g.publishers).contains(ref key) {
         return;
@@ -8495,7 +8495,7 @@ void publish(borrow Gen g, ref Module module, ref str slot, copy Span span) {
 }
 
 // A place of type `live<T>` that is read like a `T`: a copy of the value as it is now.
-Val live_read(borrow Gen g, ref Module module, ref Expr expr) {
+private Val live_read(borrow Gen g, ref Module module, ref Expr expr) {
     Span span = copy expr.span;
     Val kept = expr1_expr_inner(borrow g, ref module, ref expr, true);
     Ty live_ty = stripped(ref kept.ty);
@@ -8520,7 +8520,7 @@ Val live_read(borrow Gen g, ref Module module, ref Expr expr) {
 // ----- wait -----
 
 // `wait tasks`, `wait handle`, `wait invoke work(1)`.
-Val task_wait(borrow Gen g, ref Module module, ref Expr inner, ref Expr expr, copy bool want) {
+private Val task_wait(borrow Gen g, ref Module module, ref Expr inner, ref Expr expr, copy bool want) {
     Span span = copy expr.span;
     bool is_invoke = switch by inner.kind {
         ExprKind::Invoke (call_expr, tasks, lives) => true,

@@ -1,0 +1,6 @@
+import shapes::area;
+
+int main() {
+    Rect r = new Rect(2, 3);
+    return r.w + r.h;
+}

@@ -1,26 +1,26 @@
 check: 1
 --- messages
-tests/cases/qualified_errors/main.hkl:1:50: error: the imported module has no public `nothing`
+tests/cases/qualified_errors/main.hkl:1:50: error: the imported module has no `nothing`
    |
  1 | import a; import geometry::shapes::{area, Rect}; import b::{nothing, hidden, shown};
    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-tests/cases/qualified_errors/main.hkl:1:50: error: the imported module has no public `hidden`
+tests/cases/qualified_errors/main.hkl:1:50: error: `hidden` is private to its file: remove `private` to use it here
    |
  1 | import a; import geometry::shapes::{area, Rect}; import b::{nothing, hidden, shown};
    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-tests/cases/qualified_errors/main.hkl:2:14: error: the module `a` has no public `hidden`
+tests/cases/qualified_errors/main.hkl:2:14: error: `a::hidden` is private to its file: remove `private` to use it here
    |
  2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
    |              ^^^^^^^^^
 
-tests/cases/qualified_errors/main.hkl:2:27: error: the module `a` has no public `nothing`
+tests/cases/qualified_errors/main.hkl:2:27: error: the module `a` has no `nothing`
    |
  2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
    |                           ^^^^^^^^^^
 
-tests/cases/qualified_errors/main.hkl:2:41: error: the module `a` has no public `Secret`
+tests/cases/qualified_errors/main.hkl:2:41: error: `a::Secret` is private to its file: remove `private` to use it here
    |
  2 | int main() { a::hidden(); a::nothing(); a::Secret s; shapes::perimeter(1); geometry::shapes::area(1); Rect r; shapes::Circle c; other::thing(); return shown(); }
    |                                         ^^^^^^^^^

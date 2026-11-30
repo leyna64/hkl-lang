@@ -1,0 +1,6 @@
+import shapes::area;
+
+int main() {
+    Square s = new Square(2);
+    return 0;
+}

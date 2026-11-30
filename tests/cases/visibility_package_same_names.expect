@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_package_same_names/main.hkl:5:48: error: `helper` is in both `left` and `right`: write `left::helper` or `right::helper`
+   |
+ 5 |     return left() + right() + left::helper() + helper();
+   |                                                ^^^^^^
+

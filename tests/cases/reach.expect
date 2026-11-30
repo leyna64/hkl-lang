@@ -10,7 +10,7 @@ tests/cases/reach/main.hkl:3:24: error: `h` is not among the names this file imp
  3 | int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }
    |                        ^
 
-tests/cases/reach/main.hkl:3:29: error: `hidden` is private to its file: declare it `public` to use it here
+tests/cases/reach/main.hkl:3:29: error: `hidden` is private to its file: remove `private` to use it here
    |
  3 | int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }
    |                             ^^^^^^
@@ -20,7 +20,7 @@ tests/cases/reach/main.hkl:3:44: error: `U` is not among the names this file imp
  3 | int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }
    |                                            ^
 
-tests/cases/reach/main.hkl:3:49: error: `Hidden` is private to its file: declare it `public` to use it here
+tests/cases/reach/main.hkl:3:49: error: `Hidden` is private to its file: remove `private` to use it here
    |
  3 | int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }
    |                                                 ^^^^^^
@@ -40,7 +40,7 @@ tests/cases/reach/main.hkl:3:105: error: `limit` is not among the names this fil
  3 | int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }
    |                                                                                                         ^^^^^
 
-tests/cases/reach/main.hkl:3:113: error: `secret` is private to its file: declare it `public` to use it here
+tests/cases/reach/main.hkl:3:113: error: `secret` is private to its file: remove `private` to use it here
    |
  3 | int main() { f(); g(); h(); hidden(); T t; U u; Hidden hd; deep_one(); bee::b1(); b1(); Far far; return limit + secret; }
    |                                                                                                                 ^^^^^^

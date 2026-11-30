@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_public.hkl:1:9: error: a declaration is either `private` or `public`, not both
+   |
+ 1 | private public int both() { return 1; }
+   |         ^^^^^^
+

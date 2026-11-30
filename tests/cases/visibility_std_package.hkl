@@ -1,0 +1,6 @@
+// `hkl_exit` is shared by the files of the standard library, which is another package:
+// a program cannot use it.
+int main() {
+    hkl_exit(1);
+    return 0;
+}

@@ -1,0 +1,6 @@
+import other;
+
+int main() {
+    Hidden h;
+    return 0;
+}

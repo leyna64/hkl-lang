@@ -1,0 +1,8 @@
+import std::io;
+import std::string;
+import geo;
+
+int main() {
+    println(ref format "{plain::one()} {plain::both()} {open::two()} {geo::open::three()} {from_inside()}");
+    return 0;
+}

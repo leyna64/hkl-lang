@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_public_twice.hkl:1:8: error: `public` is written twice
+   |
+ 1 | public public int twice() { return 1; }
+   |        ^^^^^^
+

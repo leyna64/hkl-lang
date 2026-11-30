@@ -29,7 +29,7 @@ import token;
 import tree;
 
 // Writes one line per token: where it is, what kind it is, and its text or value.
-void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out) {
+private void dump(ref List<Token> tokens, ref str src, ref str indent, borrow String out) {
     for (int i in 0..(ref tokens).len()) {
         ref Token token = ref tokens[i];
         (borrow out).push_str(ref indent);

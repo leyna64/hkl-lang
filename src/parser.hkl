@@ -17,7 +17,7 @@ public type Parsed {
     public List<Diag> diags;
 }
 
-type Parser {
+private type Parser {
     List<Token> toks;
     int pos;
     // True while parsing the condition of `if`, `while` or `switch by`. There a `{`
@@ -77,13 +77,13 @@ public void parse_in(ref str src, copy int base, ref str dir, copy bool has_dir,
     }
 }
 
-void!Diag item_into(borrow Parser p, borrow List<Item> items) {
+private void!Diag item_into(borrow Parser p, borrow List<Item> items) {
     Item item = parse_item(borrow p)?;
     (borrow items).push(move item);
     return;
 }
 
-void!Diag stmt_into(borrow Parser p, borrow List<Stmt> stmts) {
+private void!Diag stmt_into(borrow Parser p, borrow List<Stmt> stmts) {
     Stmt stmt = parse_stmt(borrow p)?;
     (borrow stmts).push(move stmt);
     return;
@@ -92,7 +92,7 @@ void!Diag stmt_into(borrow Parser p, borrow List<Stmt> stmts) {
 // ----- token helpers -----
 
 // The place in the tokens `ahead` further on; the last token stands for all after it.
-int index_ahead(ref Parser p, copy int ahead) {
+private int index_ahead(ref Parser p, copy int ahead) {
     int last = (ref p.toks).len() - 1;
     int index = p.pos + ahead;
     if index > last {
@@ -101,40 +101,40 @@ int index_ahead(ref Parser p, copy int ahead) {
     return index;
 }
 
-bool tok_is_sign(ref Tok tok, copy Punct sign) {
+private bool tok_is_sign(ref Tok tok, copy Punct sign) {
     return switch by tok {
         Tok::Sign found => found == sign,
         default => false,
     };
 }
 
-bool tok_is_kw(ref Tok tok, copy Kw kw) {
+private bool tok_is_kw(ref Tok tok, copy Kw kw) {
     return switch by tok {
         Tok::Keyword found => found == kw,
         default => false,
     };
 }
 
-bool at_ahead(ref Parser p, copy int ahead, copy Punct sign) {
+private bool at_ahead(ref Parser p, copy int ahead, copy Punct sign) {
     return tok_is_sign(ref p.toks[index_ahead(ref p, copy ahead)].tok, copy sign);
 }
 
-bool at(ref Parser p, copy Punct sign) {
+private bool at(ref Parser p, copy Punct sign) {
     return at_ahead(ref p, 0, copy sign);
 }
 
-bool kw_ahead(ref Parser p, copy int ahead, copy Kw kw) {
+private bool kw_ahead(ref Parser p, copy int ahead, copy Kw kw) {
     return tok_is_kw(ref p.toks[index_ahead(ref p, copy ahead)].tok, copy kw);
 }
 
-bool at_kw(ref Parser p, copy Kw kw) {
+private bool at_kw(ref Parser p, copy Kw kw) {
     return kw_ahead(ref p, 0, copy kw);
 }
 
 // Whether `routine` here starts the type of a routine as a value:
 // `routine function<...>`, `routine<float> function<...>`. A routine that is declared
 // has a name and a starting value for each live value, or `none`, between `<` and `>`.
-bool routine_type_ahead(ref Parser p) {
+private bool routine_type_ahead(ref Parser p) {
     if !at_kw(ref p, Kw::Routine) {
         return false;
     }
@@ -180,7 +180,7 @@ bool routine_type_ahead(ref Parser p) {
     return false;
 }
 
-bool at_eof(ref Parser p) {
+private bool at_eof(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::Eof => true,
         default => false,
@@ -188,7 +188,7 @@ bool at_eof(ref Parser p) {
 }
 
 // A lowercase name `ahead` tokens further on.
-bool is_ident(ref Parser p, copy int ahead) {
+private bool is_ident(ref Parser p, copy int ahead) {
     return switch by p.toks[index_ahead(ref p, copy ahead)].tok {
         Tok::Ident => true,
         default => false,
@@ -196,28 +196,28 @@ bool is_ident(ref Parser p, copy int ahead) {
 }
 
 // An uppercase name `ahead` tokens further on.
-bool is_type_ident(ref Parser p, copy int ahead) {
+private bool is_type_ident(ref Parser p, copy int ahead) {
     return switch by p.toks[index_ahead(ref p, copy ahead)].tok {
         Tok::TypeIdent => true,
         default => false,
     };
 }
 
-bool at_prim(ref Parser p) {
+private bool at_prim(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::Primitive => true,
         default => false,
     };
 }
 
-bool at_int(ref Parser p) {
+private bool at_int(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::Int => true,
         default => false,
     };
 }
 
-bool at_str(ref Parser p) {
+private bool at_str(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::Str => true,
         default => false,
@@ -225,7 +225,7 @@ bool at_str(ref Parser p) {
 }
 
 // A literal `ahead` tokens further on.
-bool is_literal(ref Parser p, copy int ahead) {
+private bool is_literal(ref Parser p, copy int ahead) {
     return switch by p.toks[index_ahead(ref p, copy ahead)].tok {
         Tok::Int => true,
         Tok::Float => true,
@@ -236,7 +236,7 @@ bool is_literal(ref Parser p, copy int ahead) {
 }
 
 // The number at the cursor, or 0.
-uint64 int_here(ref Parser p) {
+private uint64 int_here(ref Parser p) {
     switch by p.toks[p.pos].tok {
         Tok::Int value => { return copy value; }
         default => {}
@@ -245,7 +245,7 @@ uint64 int_here(ref Parser p) {
 }
 
 // The name `ahead` tokens further on, or an empty text if there is none.
-String name_ahead(ref Parser p, copy int ahead) {
+private String name_ahead(ref Parser p, copy int ahead) {
     switch by p.toks[index_ahead(ref p, copy ahead)].tok {
         Tok::Ident name => { return new String(ref name); }
         Tok::TypeIdent name => { return new String(ref name); }
@@ -255,14 +255,14 @@ String name_ahead(ref Parser p, copy int ahead) {
 }
 
 // The name at the cursor, which is then passed.
-String take_name(borrow Parser p) {
+private String take_name(borrow Parser p) {
     String name = name_ahead(ref p, 0);
     bump(borrow p);
     return name;
 }
 
 // The text at the cursor, which is then passed.
-String take_str(borrow Parser p) {
+private String take_str(borrow Parser p) {
     mut String text = new String("");
     switch by p.toks[p.pos].tok {
         Tok::Str value => { (borrow text).push_str(ref value); }
@@ -272,12 +272,12 @@ String take_str(borrow Parser p) {
     return text;
 }
 
-Span span(ref Parser p) {
+private Span span(ref Parser p) {
     return copy p.toks[p.pos].span;
 }
 
 // Span of the token consumed last.
-Span prev_span(ref Parser p) {
+private Span prev_span(ref Parser p) {
     if p.pos == 0 {
         return copy p.toks[0].span;
     }
@@ -285,7 +285,7 @@ Span prev_span(ref Parser p) {
 }
 
 // The span from the start of `first` to the end of `last`.
-Span span_to(copy Span first, copy Span last) {
+private Span span_to(copy Span first, copy Span last) {
     if last.end > first.end {
         return new Span(copy first.start, copy last.end);
     }
@@ -293,12 +293,12 @@ Span span_to(copy Span first, copy Span last) {
 }
 
 // The span from `start` to the token consumed last.
-Span since(ref Parser p, copy Span start) {
+private Span since(ref Parser p, copy Span start) {
     return span_to(copy start, prev_span(ref p));
 }
 
 // Passes the token at the cursor and gives its span.
-Span bump(borrow Parser p) {
+private Span bump(borrow Parser p) {
     Span here = span(ref p);
     if p.pos < (ref p.toks).len() - 1 {
         p.pos += 1;
@@ -306,7 +306,7 @@ Span bump(borrow Parser p) {
     return here;
 }
 
-bool eat(borrow Parser p, copy Punct sign) {
+private bool eat(borrow Parser p, copy Punct sign) {
     bool hit = at(ref p, copy sign);
     if hit {
         bump(borrow p);
@@ -314,7 +314,7 @@ bool eat(borrow Parser p, copy Punct sign) {
     return hit;
 }
 
-bool eat_kw(borrow Parser p, copy Kw kw) {
+private bool eat_kw(borrow Parser p, copy Kw kw) {
     bool hit = at_kw(ref p, copy kw);
     if hit {
         bump(borrow p);
@@ -323,7 +323,7 @@ bool eat_kw(borrow Parser p, copy Kw kw) {
 }
 
 // How a token is named in error messages.
-String describe(ref Tok tok) {
+private String describe(ref Tok tok) {
     mut String out = new String("`");
     switch by tok {
         Tok::Ident name => { (borrow out).push_str(ref name); }
@@ -343,17 +343,17 @@ String describe(ref Tok tok) {
 }
 
 // An error at the cursor.
-Diag fail(ref Parser p, ref str message) {
+private Diag fail(ref Parser p, ref str message) {
     return problem(ref message, span(ref p));
 }
 
 // An error at the cursor that says what should have been there.
-Diag expected(ref Parser p, ref str what) {
+private Diag expected(ref Parser p, ref str what) {
     String found = describe(ref p.toks[p.pos].tok);
     return problem(ref format "expected {what}, found {found}", span(ref p));
 }
 
-Span!Diag expect(borrow Parser p, copy Punct sign) {
+private Span!Diag expect(borrow Parser p, copy Punct sign) {
     if at(ref p, copy sign) {
         return bump(borrow p);
     }
@@ -367,7 +367,7 @@ Span!Diag expect(borrow Parser p, copy Punct sign) {
     return expected(ref p, ref format "`{text}`");
 }
 
-Span!Diag expect_kw(borrow Parser p, copy Kw kw) {
+private Span!Diag expect_kw(borrow Parser p, copy Kw kw) {
     if at_kw(ref p, copy kw) {
         return bump(borrow p);
     }
@@ -376,7 +376,7 @@ Span!Diag expect_kw(borrow Parser p, copy Kw kw) {
 }
 
 // A lowercase name.
-String!Diag ident(borrow Parser p, ref str what) {
+private String!Diag ident(borrow Parser p, ref str what) {
     if is_ident(ref p, 0) {
         return take_name(borrow p);
     }
@@ -395,7 +395,7 @@ String!Diag ident(borrow Parser p, ref str what) {
 }
 
 // An uppercase name.
-String!Diag type_ident(borrow Parser p, ref str what) {
+private String!Diag type_ident(borrow Parser p, ref str what) {
     if is_type_ident(ref p, 0) {
         return take_name(borrow p);
     }
@@ -410,7 +410,7 @@ String!Diag type_ident(borrow Parser p, ref str what) {
 
 // Skips the rest of a broken statement: up to and including the next `;`, or a
 // `{ ... }` that ends it, but not past the `}` that closes the block around it.
-void skip_statement(borrow Parser p, copy int before) {
+private void skip_statement(borrow Parser p, copy int before) {
     if p.pos == before && !at(ref p, Punct::RBrace) {
         bump(borrow p);
     }
@@ -443,7 +443,7 @@ void skip_statement(borrow Parser p, copy int before) {
 // Skips the rest of a broken declaration: up to and including the next `;` outside
 // braces, or the `}` that ends its body. Inside a namespace (`nested`), the `}` that
 // closes the namespace is left where it is.
-void skip_declaration(borrow Parser p, copy int before, copy bool nested) {
+private void skip_declaration(borrow Parser p, copy int before, copy bool nested) {
     if p.pos == before && !(nested && at(ref p, Punct::RBrace)) {
         bump(borrow p);
     }
@@ -478,14 +478,44 @@ void skip_declaration(borrow Parser p, copy int before, copy bool nested) {
 
 // ----- items -----
 
-Item!Diag parse_item(borrow Parser p) {
-    Span start = span(ref p);
-    bool is_public = eat_kw(borrow p, Kw::Public);
-    ItemKind kind = parse_item_kind(borrow p, copy start, copy is_public)?;
-    return new Item(copy is_public, move kind, since(ref p, copy start));
+// `private`, `public` or neither in front of a declaration. A second word is reported
+// and left out; the first one counts.
+private Visibility parse_visibility(borrow Parser p) {
+    mut Visibility found = Visibility::Package;
+    mut bool written = false;
+    while at_kw(ref p, Kw::Public) || at_kw(ref p, Kw::Private) {
+        Visibility word = if at_kw(ref p, Kw::Public) { Visibility::Public; } else { Visibility::Private; };
+        if !written {
+            found = copy word;
+            written = true;
+        } else if word == found {
+            str shown = visibility_word(copy word);
+            (borrow p.diags).push(fail(ref p, ref format "`{shown}` is written twice"));
+        } else {
+            (borrow p.diags).push(fail(ref p, "a declaration is either `private` or `public`, not both"));
+        }
+        bump(borrow p);
+    }
+    return found;
 }
 
-ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_public) {
+// Whether `private` or `public` stands here, with `import` after them.
+private bool import_ahead(ref Parser p) {
+    mut int ahead = 0;
+    while kw_ahead(ref p, copy ahead, Kw::Public) || kw_ahead(ref p, copy ahead, Kw::Private) {
+        ahead += 1;
+    }
+    return kw_ahead(ref p, copy ahead, Kw::Import);
+}
+
+private Item!Diag parse_item(borrow Parser p) {
+    Span start = span(ref p);
+    Visibility visibility = parse_visibility(borrow p);
+    ItemKind kind = parse_item_kind(borrow p, copy start, copy visibility)?;
+    return new Item(copy visibility, move kind, since(ref p, copy start));
+}
+
+private ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy Visibility visibility) {
     if at_kw(ref p, Kw::Import) {
         return parse_import(borrow p);
     }
@@ -515,7 +545,7 @@ ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_pub
         Routine spec = parse_routine_spec(borrow p)?;
         RetSpec ret = parse_ret_spec(borrow p)?;
         String name = ident(borrow p, "a name")?;
-        mut FnDecl decl = fn_rest(borrow p, copy start, copy is_public, move ret, move name, false)?;
+        mut FnDecl decl = fn_rest(borrow p, copy start, copy visibility, move ret, move name, false)?;
         decl.as_routine = move spec;
         return ItemKind::Fn(move decl);
     }
@@ -535,7 +565,7 @@ ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_pub
         if at(ref p, Punct::Eq) || at(ref p, Punct::Semi) {
             return problem("a variable declaration cannot start with a passing mode", copy mode_span);
         }
-        return ItemKind::Fn(fn_rest(borrow p, copy start, copy is_public, move ret, move name, false)?);
+        return ItemKind::Fn(fn_rest(borrow p, copy start, copy visibility, move ret, move name, false)?);
     }
     if can_start_type(ref p) {
         Type ty = parse_type(borrow p)?;
@@ -544,12 +574,12 @@ ItemKind!Diag parse_item_kind(borrow Parser p, copy Span start, copy bool is_pub
             return ItemKind::Global(var_decl_rest(borrow p, copy start, false, false, Storage::Auto, move ty, move name)?);
         }
         RetSpec ret = new RetSpec(Mode::Move, none, move ty, false);
-        return ItemKind::Fn(fn_rest(borrow p, copy start, copy is_public, move ret, move name, false)?);
+        return ItemKind::Fn(fn_rest(borrow p, copy start, copy visibility, move ret, move name, false)?);
     }
     return expected(ref p, "a declaration");
 }
 
-ItemKind!Diag parse_import(borrow Parser p) {
+private ItemKind!Diag parse_import(borrow Parser p) {
     expect_kw(borrow p, Kw::Import)?;
     mut List<String> path = new List<String>();
     mut List<String>? names = none;
@@ -594,7 +624,7 @@ ItemKind!Diag parse_import(borrow Parser p) {
 }
 
 // `namespace geo { ... }`: everything a file may hold, except imports.
-ItemKind!Diag parse_namespace(borrow Parser p) {
+private ItemKind!Diag parse_namespace(borrow Parser p) {
     expect_kw(borrow p, Kw::Namespace)?;
     String name = ident(borrow p, "a name for the namespace")?;
     if !at(ref p, Punct::LBrace) {
@@ -607,7 +637,7 @@ ItemKind!Diag parse_namespace(borrow Parser p) {
             return problem("this namespace is never closed", copy open_span);
         }
         int before = copy p.pos;
-        if at_kw(ref p, Kw::Import) || (at_kw(ref p, Kw::Public) && kw_ahead(ref p, 1, Kw::Import)) {
+        if import_ahead(ref p) {
             (borrow p.diags).push(fail(ref p, "an `import` belongs to the whole file: write it outside the namespace"));
             skip_declaration(borrow p, copy before, true);
             continue;
@@ -624,7 +654,7 @@ ItemKind!Diag parse_namespace(borrow Parser p) {
     return ItemKind::Namespace(new NamespaceDecl(move name, move items));
 }
 
-List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
+private List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
     mut List<GenericParam> out = new List<GenericParam>();
     if !eat(borrow p, Punct::Lt) {
         return out;
@@ -660,7 +690,7 @@ List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
     return out;
 }
 
-ItemKind!Diag parse_type_decl(borrow Parser p) {
+private ItemKind!Diag parse_type_decl(borrow Parser p) {
     expect_kw(borrow p, Kw::Type)?;
     String name = type_ident(borrow p, "a type name")?;
     List<GenericParam> generics = parse_generic_params(borrow p)?;
@@ -674,17 +704,17 @@ ItemKind!Diag parse_type_decl(borrow Parser p) {
     mut List<Field> fields = new List<Field>();
     while !at(ref p, Punct::RBrace) {
         Span start = span(ref p);
-        bool is_public = eat_kw(borrow p, Kw::Public);
+        Visibility visibility = parse_visibility(borrow p);
         Type ty = parse_type(borrow p)?;
         String field_name = ident(borrow p, "a field name")?;
         expect(borrow p, Punct::Semi)?;
-        (borrow fields).push(new Field(copy is_public, move ty, move field_name, since(ref p, copy start)));
+        (borrow fields).push(new Field(copy visibility, move ty, move field_name, since(ref p, copy start)));
     }
     expect(borrow p, Punct::RBrace)?;
     return ItemKind::Type(new TypeDecl(move name, move generics, move fields));
 }
 
-ItemKind!Diag parse_enum_decl(borrow Parser p) {
+private ItemKind!Diag parse_enum_decl(borrow Parser p) {
     expect_kw(borrow p, Kw::Enum)?;
     String name = type_ident(borrow p, "an enum name")?;
     List<GenericParam> generics = parse_generic_params(borrow p)?;
@@ -704,7 +734,7 @@ ItemKind!Diag parse_enum_decl(borrow Parser p) {
 }
 
 // `Empty`, `float32 Circle` or `(float32, float32) Ellipse`.
-Variant!Diag parse_variant(borrow Parser p) {
+private Variant!Diag parse_variant(borrow Parser p) {
     Span start = span(ref p);
     // A lone uppercase name is a variant without payload, not a payload type.
     if is_type_ident(ref p, 0) && (at_ahead(ref p, 1, Punct::Comma) || at_ahead(ref p, 1, Punct::RBrace)) {
@@ -728,7 +758,7 @@ Variant!Diag parse_variant(borrow Parser p) {
 }
 
 // One or more interfaces with `+` between them.
-List<Type>!Diag parse_bounds(borrow Parser p) {
+private List<Type>!Diag parse_bounds(borrow Parser p) {
     mut List<Type> out = new List<Type>();
     while true {
         (borrow out).push(parse_path_type(borrow p)?);
@@ -739,7 +769,7 @@ List<Type>!Diag parse_bounds(borrow Parser p) {
     return out;
 }
 
-ItemKind!Diag parse_interface_decl(borrow Parser p) {
+private ItemKind!Diag parse_interface_decl(borrow Parser p) {
     expect_kw(borrow p, Kw::Interface)?;
     String name = type_ident(borrow p, "an interface name")?;
     List<GenericParam> generics = parse_generic_params(borrow p)?;
@@ -762,7 +792,7 @@ ItemKind!Diag parse_interface_decl(borrow Parser p) {
     return ItemKind::Interface(new InterfaceDecl(move name, move generics, move supers, move methods, move autos));
 }
 
-ItemKind!Diag parse_extend_decl(borrow Parser p) {
+private ItemKind!Diag parse_extend_decl(borrow Parser p) {
     expect_kw(borrow p, Kw::Extend)?;
     List<GenericParam> generics = parse_generic_params(borrow p)?;
     Type target = parse_type(borrow p)?;
@@ -784,7 +814,7 @@ ItemKind!Diag parse_extend_decl(borrow Parser p) {
     return ItemKind::Extend(new ExtendDecl(move generics, move target, move implements, false, move methods));
 }
 
-ItemKind!Diag parse_extern_block(borrow Parser p) {
+private ItemKind!Diag parse_extern_block(borrow Parser p) {
     expect_kw(borrow p, Kw::Extern)?;
     if !at_str(ref p) {
         return expected(ref p, "the calling convention, like `\"C\"`");
@@ -808,7 +838,7 @@ ItemKind!Diag parse_extern_block(borrow Parser p) {
     return ItemKind::Extern(new ExternBlock(move abi, move fns));
 }
 
-List<FnDecl>!Diag parse_method_list(borrow Parser p, copy bool allow_no_body) {
+private List<FnDecl>!Diag parse_method_list(borrow Parser p, copy bool allow_no_body) {
     expect(borrow p, Punct::LBrace)?;
     mut List<FnDecl> methods = new List<FnDecl>();
     while !at(ref p, Punct::RBrace) {
@@ -818,9 +848,9 @@ List<FnDecl>!Diag parse_method_list(borrow Parser p, copy bool allow_no_body) {
     return methods;
 }
 
-FnDecl!Diag parse_method(borrow Parser p, copy bool allow_no_body) {
+private FnDecl!Diag parse_method(borrow Parser p, copy bool allow_no_body) {
     Span start = span(ref p);
-    bool is_public = eat_kw(borrow p, Kw::Public);
+    Visibility visibility = parse_visibility(borrow p);
     mut Routine? spec = none;
     if at_kw(ref p, Kw::Routine) {
         spec = parse_routine_spec(borrow p)?;
@@ -831,14 +861,14 @@ FnDecl!Diag parse_method(borrow Parser p, copy bool allow_no_body) {
     if !eat_kw(borrow p, Kw::New) {
         name = ident(borrow p, "a function name")?;
     }
-    mut FnDecl decl = fn_rest(borrow p, copy start, copy is_public, move ret, move name, copy allow_no_body)?;
+    mut FnDecl decl = fn_rest(borrow p, copy start, copy visibility, move ret, move name, copy allow_no_body)?;
     decl.as_routine = move spec;
     return decl;
 }
 
 // `routine`, with what may follow it in `<` `>`: the live values, or `none`, and
 // then the size of the stack in kilobytes.
-Routine!Diag parse_routine_spec(borrow Parser p) {
+private Routine!Diag parse_routine_spec(borrow Parser p) {
     expect_kw(borrow p, Kw::Routine)?;
     mut heap<Expr>? stack_size = none;
     mut List<LiveDecl> lives = new List<LiveDecl>();
@@ -881,7 +911,7 @@ Routine!Diag parse_routine_spec(borrow Parser p) {
 
 // The result of a function: an optional passing mode, then the type.
 // `ref<a> str` hands back a reference; without a mode the result is moved out.
-RetSpec!Diag parse_ret_spec(borrow Parser p) {
+private RetSpec!Diag parse_ret_spec(borrow Parser p) {
     if !at_mode(ref p) {
         Type ty = parse_type(borrow p)?;
         return new RetSpec(Mode::Move, none, move ty, false);
@@ -897,7 +927,7 @@ RetSpec!Diag parse_ret_spec(borrow Parser p) {
 }
 
 // The system the compiler runs on, as it is written after `as "name"`.
-str this_system() {
+private str this_system() {
     if on_windows() {
         return "windows";
     }
@@ -908,7 +938,7 @@ str this_system() {
 }
 
 // Everything after the return type and name of a function.
-FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy bool is_public, move RetSpec ret, move String name, copy bool allow_no_body) {
+private FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy Visibility visibility, move RetSpec ret, move String name, copy bool allow_no_body) {
     List<GenericParam> generics = parse_generic_params(borrow p)?;
     if !at(ref p, Punct::LParen) {
         return expected(ref p, "`(` to start the parameter list");
@@ -967,15 +997,15 @@ FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy bool is_public, move 
     if variadic && has_body {
         return problem("only a C function, declared in `extern`, takes more arguments with `...`", since(ref p, copy start));
     }
-    return new FnDecl(copy is_public, move ret, move name, move generics, move params, move body, move c_name, since(ref p, copy start), copy variadic, none);
+    return new FnDecl(copy visibility, move ret, move name, move generics, move params, move body, move c_name, since(ref p, copy start), copy variadic, none);
 }
 
-bool at_mode(ref Parser p) {
+private bool at_mode(ref Parser p) {
     return at_kw(ref p, Kw::Copy) || at_kw(ref p, Kw::Deep) || at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) || at_kw(ref p, Kw::Move);
 }
 
 // The mode at the cursor. Only asked where there is one.
-Mode mode_here(ref Parser p) {
+private Mode mode_here(ref Parser p) {
     if at_kw(ref p, Kw::Copy) {
         return Mode::Copy;
     }
@@ -991,7 +1021,7 @@ Mode mode_here(ref Parser p) {
     return Mode::Move;
 }
 
-Param!Diag parse_param(borrow Parser p) {
+private Param!Diag parse_param(borrow Parser p) {
     Span start = span(ref p);
     if !at_mode(ref p) {
         return fail(ref p, "every parameter needs a passing mode: `copy`, `deep`, `ref`, `borrow` or `move`");
@@ -1013,7 +1043,7 @@ Param!Diag parse_param(borrow Parser p) {
 // ----- types -----
 
 // The `<a>` in `ref<a> T`.
-String?!Diag parse_lifetime_arg(borrow Parser p) {
+private String?!Diag parse_lifetime_arg(borrow Parser p) {
     mut String? found = none;
     if !eat(borrow p, Punct::Lt) {
         return found;
@@ -1023,7 +1053,7 @@ String?!Diag parse_lifetime_arg(borrow Parser p) {
     return found;
 }
 
-bool can_start_type(ref Parser p) {
+private bool can_start_type(ref Parser p) {
     if at_prim(ref p) || is_type_ident(ref p, 0) || at(ref p, Punct::LParen) {
         return true;
     }
@@ -1046,7 +1076,7 @@ bool can_start_type(ref Parser p) {
 }
 
 // A full type, including the `?`, `!` and `[]` suffixes.
-Type!Diag parse_type(borrow Parser p) {
+private Type!Diag parse_type(borrow Parser p) {
     Span start = span(ref p);
     if at_kw(ref p, Kw::Ref) || at_kw(ref p, Kw::Borrow) {
         bool is_ref = at_kw(ref p, Kw::Ref);
@@ -1103,7 +1133,7 @@ Type!Diag parse_type(borrow Parser p) {
 }
 
 // Types with commas between them, up to the sign that closes the list.
-List<Type>!Diag parse_type_list(borrow Parser p, copy Punct close) {
+private List<Type>!Diag parse_type_list(borrow Parser p, copy Punct close) {
     bool outer = copy p.no_init;
     p.no_init = false;
     mut List<Type> out = new List<Type>();
@@ -1119,7 +1149,7 @@ List<Type>!Diag parse_type_list(borrow Parser p, copy Punct close) {
 }
 
 // A type without suffixes. Used after `new` and `as`, where `?` means "propagate".
-Type!Diag parse_base_type(borrow Parser p) {
+private Type!Diag parse_base_type(borrow Parser p) {
     Span start = span(ref p);
     switch by p.toks[p.pos].tok {
         Tok::Primitive prim => {
@@ -1262,13 +1292,13 @@ Type!Diag parse_base_type(borrow Parser p) {
 }
 
 // A named type: `Shape`, `Shape::Circle`, `std::io::File`, `List<int>`.
-Type!Diag parse_path_type(borrow Parser p) {
+private Type!Diag parse_path_type(borrow Parser p) {
     Span start = span(ref p);
     TypePath path = parse_type_path(borrow p)?;
     return new Type(TypeKind::Path(move path), since(ref p, copy start));
 }
 
-TypePath!Diag parse_type_path(borrow Parser p) {
+private TypePath!Diag parse_type_path(borrow Parser p) {
     mut List<String> segments = new List<String>();
     // Leading module names: `std::io::`.
     while is_ident(ref p, 0) && at_ahead(ref p, 1, Punct::ColonColon) {
@@ -1287,7 +1317,7 @@ TypePath!Diag parse_type_path(borrow Parser p) {
     return new TypePath(move segments, move generics);
 }
 
-List<Type>!Diag parse_generic_args(borrow Parser p) {
+private List<Type>!Diag parse_generic_args(borrow Parser p) {
     expect(borrow p, Punct::Lt)?;
     bool outer = copy p.no_init;
     p.no_init = false;
@@ -1312,7 +1342,7 @@ List<Type>!Diag parse_generic_args(borrow Parser p) {
 
 // ----- statements -----
 
-Block!Diag parse_block(borrow Parser p) {
+private Block!Diag parse_block(borrow Parser p) {
     Span start = span(ref p);
     if !at(ref p, Punct::LBrace) {
         return expected(ref p, "`{`");
@@ -1341,7 +1371,7 @@ Block!Diag parse_block(borrow Parser p) {
 }
 
 // Whether the token at `index` can only start a type.
-bool only_starts_type(ref Parser p, copy int index) {
+private bool only_starts_type(ref Parser p, copy int index) {
     ref Tok tok = ref p.toks[index].tok;
     bool is_prim = switch by tok {
         Tok::Primitive => true,
@@ -1350,7 +1380,7 @@ bool only_starts_type(ref Parser p, copy int index) {
     return is_prim || tok_is_kw(ref tok, Kw::Failable) || tok_is_kw(ref tok, Kw::Errorable) || tok_is_kw(ref tok, Kw::Heap) || tok_is_kw(ref tok, Kw::Ptr) || tok_is_kw(ref tok, Kw::Dynamic) || tok_is_kw(ref tok, Kw::Function) || tok_is_kw(ref tok, Kw::Group) || tok_is_kw(ref tok, Kw::Live) || tok_is_kw(ref tok, Kw::Routine);
 }
 
-Stmt!Diag parse_stmt(borrow Parser p) {
+private Stmt!Diag parse_stmt(borrow Parser p) {
     // `mut`, `stack` and `heap` (unless it is the type `heap<T>`) always start a declaration.
     if at_kw(ref p, Kw::Mut) || at_kw(ref p, Kw::Stack) || (at_kw(ref p, Kw::Heap) && !at_ahead(ref p, 1, Punct::Lt)) {
         return Stmt::Let(parse_var_decl(borrow p)?);
@@ -1399,7 +1429,7 @@ Stmt!Diag parse_stmt(borrow Parser p) {
 }
 
 // `[mut] [stack|heap] Type name [= value];`
-VarDecl!Diag parse_var_decl(borrow Parser p) {
+private VarDecl!Diag parse_var_decl(borrow Parser p) {
     Span start = span(ref p);
     bool mutable = eat_kw(borrow p, Kw::Mut);
     mut Storage storage = Storage::Auto;
@@ -1414,7 +1444,7 @@ VarDecl!Diag parse_var_decl(borrow Parser p) {
     return var_decl_rest(borrow p, copy start, false, copy mutable, copy storage, move ty, move name);
 }
 
-VarDecl!Diag var_decl_rest(borrow Parser p, copy Span start, copy bool constant, copy bool mutable, copy Storage storage, move Type ty, move String name) {
+private VarDecl!Diag var_decl_rest(borrow Parser p, copy Span start, copy bool constant, copy bool mutable, copy Storage storage, move Type ty, move String name) {
     mut Expr? init = none;
     mut bool has_init = false;
     if eat(borrow p, Punct::Eq) {
@@ -1441,7 +1471,7 @@ VarDecl!Diag var_decl_rest(borrow Parser p, copy Span start, copy bool constant,
 }
 
 // Whether the type is `Group`, as `group` is read: the type of a group of tasks.
-bool is_group_type(ref Type ty) {
+private bool is_group_type(ref Type ty) {
     switch by ty.kind {
         TypeKind::Path path => {
             return (ref path.segments).len() == 1 && (ref path.segments[0]).equals("Group") && (ref path.generics).len() == 0;
@@ -1452,7 +1482,7 @@ bool is_group_type(ref Type ty) {
 }
 
 // Whether a type is `live<T>` or an array of those.
-bool holds_lives(ref Type ty) {
+private bool holds_lives(ref Type ty) {
     switch by ty.kind {
         TypeKind::Path path => {
             return (ref path.segments).len() == 1 && (ref path.segments[0]).equals("Live") && (ref path.generics).len() == 1;
@@ -1466,7 +1496,7 @@ bool holds_lives(ref Type ty) {
 
 // ----- expressions -----
 
-Expr!Diag parse_expr(borrow Parser p) {
+private Expr!Diag parse_expr(borrow Parser p) {
     Span start = span(ref p);
     Expr target = parse_range(borrow p)?;
     mut BinOp? op = none;
@@ -1490,7 +1520,7 @@ Expr!Diag parse_expr(borrow Parser p) {
     return new Expr(ExprKind::Assign(copy op, heap move target, heap move value), since(ref p, copy start));
 }
 
-Expr!Diag parse_range(borrow Parser p) {
+private Expr!Diag parse_range(borrow Parser p) {
     Span start = span(ref p);
     Expr lo = parse_binary(borrow p, 1)?;
     if !eat(borrow p, Punct::DotDot) {
@@ -1501,7 +1531,7 @@ Expr!Diag parse_range(borrow Parser p) {
 }
 
 // Whether two `>` with nothing between them, a right shift, are at the cursor.
-bool at_shift_right(ref Parser p) {
+private bool at_shift_right(ref Parser p) {
     if !at(ref p, Punct::Gt) || !at_ahead(ref p, 1, Punct::Gt) {
         return false;
     }
@@ -1509,7 +1539,7 @@ bool at_shift_right(ref Parser p) {
 }
 
 // How strongly the binary operator at the cursor binds, or 0 if there is none.
-int binop_prec(ref Parser p) {
+private int binop_prec(ref Parser p) {
     if at(ref p, Punct::OrOr) {
         return 1;
     }
@@ -1547,7 +1577,7 @@ int binop_prec(ref Parser p) {
 }
 
 // The binary operator at the cursor. Only asked where there is one.
-BinOp binop_here(ref Parser p) {
+private BinOp binop_here(ref Parser p) {
     if at(ref p, Punct::OrOr) {
         return BinOp::Or;
     }
@@ -1602,7 +1632,7 @@ BinOp binop_here(ref Parser p) {
     return BinOp::Rem;
 }
 
-Expr!Diag parse_binary(borrow Parser p, copy int min_prec) {
+private Expr!Diag parse_binary(borrow Parser p, copy int min_prec) {
     Span start = span(ref p);
     mut Expr left = parse_cast(borrow p)?;
     while true {
@@ -1621,7 +1651,7 @@ Expr!Diag parse_binary(borrow Parser p, copy int min_prec) {
     return left;
 }
 
-Expr!Diag parse_cast(borrow Parser p) {
+private Expr!Diag parse_cast(borrow Parser p) {
     Span start = span(ref p);
     mut Expr value = parse_unary(borrow p)?;
     while eat_kw(borrow p, Kw::As) {
@@ -1633,7 +1663,7 @@ Expr!Diag parse_cast(borrow Parser p) {
 
 // Expressions read like `parse_unary` with commas between them, up to the sign that
 // closes the list.
-List<Expr>!Diag parse_unary_list(borrow Parser p, copy Punct close) {
+private List<Expr>!Diag parse_unary_list(borrow Parser p, copy Punct close) {
     bool outer = copy p.no_init;
     p.no_init = false;
     mut List<Expr> out = new List<Expr>();
@@ -1648,7 +1678,7 @@ List<Expr>!Diag parse_unary_list(borrow Parser p, copy Punct close) {
     return out;
 }
 
-Expr!Diag parse_unary(borrow Parser p) {
+private Expr!Diag parse_unary(borrow Parser p) {
     Span start = span(ref p);
     if at(ref p, Punct::Minus) || at(ref p, Punct::Bang) || at(ref p, Punct::Tilde) || at(ref p, Punct::Star) {
         mut UnOp op = UnOp::Deref;
@@ -1727,7 +1757,7 @@ Expr!Diag parse_unary(borrow Parser p) {
 }
 
 // Expressions with commas between them, up to the sign that closes the list.
-List<Expr>!Diag parse_expr_list(borrow Parser p, copy Punct close) {
+private List<Expr>!Diag parse_expr_list(borrow Parser p, copy Punct close) {
     bool outer = copy p.no_init;
     p.no_init = false;
     mut List<Expr> out = new List<Expr>();
@@ -1742,12 +1772,12 @@ List<Expr>!Diag parse_expr_list(borrow Parser p, copy Punct close) {
     return out;
 }
 
-List<Expr>!Diag parse_args(borrow Parser p) {
+private List<Expr>!Diag parse_args(borrow Parser p) {
     expect(borrow p, Punct::LParen)?;
     return parse_expr_list(borrow p, Punct::RParen);
 }
 
-Expr!Diag parse_postfix(borrow Parser p) {
+private Expr!Diag parse_postfix(borrow Parser p) {
     Span start = span(ref p);
     mut Expr value = parse_primary(borrow p)?;
     while true {
@@ -1788,7 +1818,7 @@ Expr!Diag parse_postfix(borrow Parser p) {
 }
 
 // The pieces of the text to format at the cursor.
-List<FormatPiece> format_pieces(ref Parser p) {
+private List<FormatPiece> format_pieces(ref Parser p) {
     switch by p.toks[p.pos].tok {
         Tok::FormatStr pieces => { return deep pieces; }
         default => {}
@@ -1796,14 +1826,14 @@ List<FormatPiece> format_pieces(ref Parser p) {
     return new List<FormatPiece>();
 }
 
-bool at_format_text(ref Parser p) {
+private bool at_format_text(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::FormatStr => true,
         default => false,
     };
 }
 
-bool starts_upper(ref str text) {
+private bool starts_upper(ref str text) {
     if (ref text).len() == 0 {
         return false;
     }
@@ -1812,7 +1842,7 @@ bool starts_upper(ref str text) {
 }
 
 // What is between the braces of a `format` text: an expression.
-Expr!Diag parse_format_value(borrow Parser p, ref List<Token> code) {
+private Expr!Diag parse_format_value(borrow Parser p, ref List<Token> code) {
     mut Parser inner = new Parser(deep code, 0, false, new List<Diag>(), false);
     Expr value = parse_expr(borrow inner)?;
     if !at_eof(ref inner) {
@@ -1824,7 +1854,7 @@ Expr!Diag parse_format_value(borrow Parser p, ref List<Token> code) {
     return value;
 }
 
-Expr!Diag parse_closure(borrow Parser p, copy Span start) {
+private Expr!Diag parse_closure(borrow Parser p, copy Span start) {
     bump(borrow p);
     RetSpec ret = parse_ret_spec(borrow p)?;
     if !at(ref p, Punct::LParen) {
@@ -1887,7 +1917,7 @@ Expr!Diag parse_closure(borrow Parser p, copy Span start) {
     return new Expr(ExprKind::Closure(heap new Closure(move ret, move params, move captures, move body)), since(ref p, copy start));
 }
 
-Expr!Diag parse_primary(borrow Parser p) {
+private Expr!Diag parse_primary(borrow Parser p) {
     Span start = span(ref p);
     if at_kw(ref p, Kw::Format) {
         bump(borrow p);
@@ -2131,7 +2161,7 @@ Expr!Diag parse_primary(borrow Parser p) {
 }
 
 // An expression directly followed by the `{` of a body.
-Expr!Diag parse_header_expr(borrow Parser p) {
+private Expr!Diag parse_header_expr(borrow Parser p) {
     bool outer = copy p.no_init;
     p.no_init = true;
     Expr!Diag result = parse_expr(borrow p);
@@ -2140,7 +2170,7 @@ Expr!Diag parse_header_expr(borrow Parser p) {
 }
 
 // The `{ data = data; size = size; }` of a field initialiser.
-List<FieldInit>!Diag parse_field_inits(borrow Parser p) {
+private List<FieldInit>!Diag parse_field_inits(borrow Parser p) {
     expect(borrow p, Punct::LBrace)?;
     bool outer = copy p.no_init;
     p.no_init = false;
@@ -2159,7 +2189,7 @@ List<FieldInit>!Diag parse_field_inits(borrow Parser p) {
 }
 
 // `x`, `std::io::read`, `Shape::Circle`, `List<int>::filled`, `max::<int>`.
-List<PathSegment>!Diag parse_expr_path(borrow Parser p) {
+private List<PathSegment>!Diag parse_expr_path(borrow Parser p) {
     mut List<PathSegment> segments = new List<PathSegment>();
     while true {
         if !is_ident(ref p, 0) && !is_type_ident(ref p, 0) {
@@ -2185,7 +2215,7 @@ List<PathSegment>!Diag parse_expr_path(borrow Parser p) {
     return segments;
 }
 
-Expr!Diag parse_if(borrow Parser p) {
+private Expr!Diag parse_if(borrow Parser p) {
     Span start = span(ref p);
     expect_kw(borrow p, Kw::If)?;
     Expr cond = parse_header_expr(borrow p)?;
@@ -2203,7 +2233,7 @@ Expr!Diag parse_if(borrow Parser p) {
     return new Expr(ExprKind::If(heap move cond, move then, move otherwise), since(ref p, copy start));
 }
 
-Arm!Diag parse_arm(borrow Parser p) {
+private Arm!Diag parse_arm(borrow Parser p) {
     Span start = span(ref p);
     Pattern pattern = parse_pattern(borrow p)?;
     expect(borrow p, Punct::FatArrow)?;
@@ -2224,11 +2254,11 @@ Arm!Diag parse_arm(borrow Parser p) {
 
 // Whether a pattern starts `ahead` tokens further on. Decides whether
 // `Shape::Circle` or `some` is followed by a pattern for what it carries.
-bool pattern_ahead(ref Parser p, copy int ahead) {
+private bool pattern_ahead(ref Parser p, copy int ahead) {
     return is_ident(ref p, copy ahead) || is_type_ident(ref p, copy ahead) || is_literal(ref p, copy ahead) || at_ahead(ref p, copy ahead, Punct::Minus) || kw_ahead(ref p, copy ahead, Kw::True) || kw_ahead(ref p, copy ahead, Kw::False) || kw_ahead(ref p, copy ahead, Kw::NoneValue);
 }
 
-Pattern!Diag parse_pattern(borrow Parser p) {
+private Pattern!Diag parse_pattern(borrow Parser p) {
     Span start = span(ref p);
     if at_kw(ref p, Kw::Default) {
         bump(borrow p);
@@ -2298,7 +2328,7 @@ Pattern!Diag parse_pattern(borrow Parser p) {
 
 // Whether a path of lowercase names starts here, `a::b::c`, that does not go on to an
 // uppercase name.
-bool qualified_value_ahead(ref Parser p) {
+private bool qualified_value_ahead(ref Parser p) {
     mut int ahead = 0;
     while is_ident(ref p, copy ahead) && at_ahead(ref p, ahead + 1, Punct::ColonColon) {
         ahead += 2;
@@ -2307,7 +2337,7 @@ bool qualified_value_ahead(ref Parser p) {
 }
 
 // A pattern for something a variant or a case carries.
-Pattern!Diag parse_sub_pattern(borrow Parser p) {
+private Pattern!Diag parse_sub_pattern(borrow Parser p) {
     bool outer = copy p.in_parts;
     p.in_parts = true;
     Pattern!Diag result = parse_pattern(borrow p);

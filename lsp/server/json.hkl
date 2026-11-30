@@ -19,7 +19,7 @@ import std::list;
 import std::string;
 import std::text;
 
-extern "C" {
+private extern "C" {
     float json_strtod(copy ptr<uint8> text, copy ptr<ptr<uint8>> end) as "strtod";
     int32 json_snprintf(copy ptr<uint8> buffer, copy uint64 size, copy ptr<uint8> pattern, ...) as "snprintf";
 }
@@ -62,7 +62,7 @@ public type JsonError {
 }
 
 // The value that lookups give for what is not there.
-JsonValue json_null_value = JsonValue::Null;
+private JsonValue json_null_value = JsonValue::Null;
 
 // ----- making values -----
 
@@ -300,7 +300,7 @@ public int json_int(ref JsonValue value) {
     };
 }
 
-int json_float_to_int(copy float x) {
+private int json_float_to_int(copy float x) {
     // Not a number, or too large for an `int`.
     if x != x || x >= 9223372036854775807.0 || x <= -9223372036854775808.0 {
         return 0;
@@ -435,7 +435,7 @@ public void json_write_text(ref str value, borrow String out) {
     (borrow out).push_byte('"');
 }
 
-uint8 json_hex_digit(copy uint8 value) {
+private uint8 json_hex_digit(copy uint8 value) {
     if value < 10 {
         return '0' + value;
     }
@@ -445,7 +445,7 @@ uint8 json_hex_digit(copy uint8 value) {
 // Writes a number with a fraction in the shortest form that reads back as the same
 // number, and always with a `.` or an exponent, so that it reads back as a float.
 // JSON has no infinity and no "not a number": those are written as `null`.
-void json_write_float(copy float value, borrow String out) {
+private void json_write_float(copy float value, borrow String out) {
     if value != value || value - value != 0.0 {
         (borrow out).push_str("null");
         return;
@@ -486,14 +486,14 @@ void json_write_float(copy float value, borrow String out) {
 // ----- reading -----
 
 // Where the reader is in the text, and how deep in arrays and objects.
-type JsonCursor {
+private type JsonCursor {
     int pos;
     int depth;
 }
 
 // Arrays and objects deeper than this are refused, like `serde_json` does, so that
 // a hostile text cannot use up the stack.
-const int json_max_depth = 128;
+private const int json_max_depth = 128;
 
 // The value written in `text`; `none` if `text` is not exactly one JSON value
 // (with spaces around it allowed).
@@ -520,19 +520,19 @@ public JsonValue!JsonError json_try_parse(ref str text) {
     return value;
 }
 
-JsonError json_fail(ref JsonCursor c, ref str message) {
+private JsonError json_fail(ref JsonCursor c, ref str message) {
     return new JsonError(new String(ref message), copy c.pos);
 }
 
 // The byte at the cursor, or 0 at the end of the text.
-uint8 json_peek(ref str src, ref JsonCursor c) {
+private uint8 json_peek(ref str src, ref JsonCursor c) {
     if c.pos < (ref src).len() {
         return copy src[c.pos];
     }
     return 0;
 }
 
-void json_skip_space(ref str src, borrow JsonCursor c) {
+private void json_skip_space(ref str src, borrow JsonCursor c) {
     int length = (ref src).len();
     while c.pos < length {
         uint8 b = copy src[c.pos];
@@ -544,7 +544,7 @@ void json_skip_space(ref str src, borrow JsonCursor c) {
     }
 }
 
-JsonValue!JsonError json_read_value(ref str src, borrow JsonCursor c) {
+private JsonValue!JsonError json_read_value(ref str src, borrow JsonCursor c) {
     json_skip_space(ref src, borrow c);
     uint8 b = json_peek(ref src, ref c);
     if c.pos >= (ref src).len() {
@@ -576,7 +576,7 @@ JsonValue!JsonError json_read_value(ref str src, borrow JsonCursor c) {
 }
 
 // Steps over `word` if the text goes on with it.
-bool json_word(ref str src, borrow JsonCursor c, ref str word) {
+private bool json_word(ref str src, borrow JsonCursor c, ref str word) {
     int end = c.pos + (ref word).len();
     if end <= (ref src).len() && src[c.pos..end] == word {
         c.pos = copy end;
@@ -585,7 +585,7 @@ bool json_word(ref str src, borrow JsonCursor c, ref str word) {
     return false;
 }
 
-JsonValue!JsonError json_read_object(ref str src, borrow JsonCursor c) {
+private JsonValue!JsonError json_read_object(ref str src, borrow JsonCursor c) {
     if c.depth >= json_max_depth {
         return json_fail(ref c, "arrays and objects are nested too deep");
     }
@@ -626,7 +626,7 @@ JsonValue!JsonError json_read_object(ref str src, borrow JsonCursor c) {
     return result;
 }
 
-JsonValue!JsonError json_read_array(ref str src, borrow JsonCursor c) {
+private JsonValue!JsonError json_read_array(ref str src, borrow JsonCursor c) {
     if c.depth >= json_max_depth {
         return json_fail(ref c, "arrays and objects are nested too deep");
     }
@@ -659,7 +659,7 @@ JsonValue!JsonError json_read_array(ref str src, borrow JsonCursor c) {
 
 // A number: `-`, then `0` or digits that do not start with `0`, then perhaps a `.`
 // and digits, then perhaps `e` or `E`, a sign and digits.
-JsonValue!JsonError json_read_number(ref str src, borrow JsonCursor c) {
+private JsonValue!JsonError json_read_number(ref str src, borrow JsonCursor c) {
     int start = copy c.pos;
     if json_peek(ref src, ref c) == '-' {
         c.pos += 1;
@@ -715,7 +715,7 @@ JsonValue!JsonError json_read_number(ref str src, borrow JsonCursor c) {
     return JsonValue::Float(copy value);
 }
 
-void json_skip_digits(ref str src, borrow JsonCursor c) {
+private void json_skip_digits(ref str src, borrow JsonCursor c) {
     while is_digit(json_peek(ref src, ref c)) {
         c.pos += 1;
     }
@@ -723,7 +723,7 @@ void json_skip_digits(ref str src, borrow JsonCursor c) {
 
 // A text in quotes, with its escapes resolved. `\u` escapes of UTF-16 surrogate
 // pairs become one character; a surrogate without its partner becomes U+FFFD.
-String!JsonError json_read_text(ref str src, borrow JsonCursor c) {
+private String!JsonError json_read_text(ref str src, borrow JsonCursor c) {
     c.pos += 1;
     mut String out = new String("");
     int length = (ref src).len();
@@ -801,7 +801,7 @@ String!JsonError json_read_text(ref str src, borrow JsonCursor c) {
 }
 
 // Four hex digits, as a number.
-int!JsonError json_read_hex4(ref str src, borrow JsonCursor c) {
+private int!JsonError json_read_hex4(ref str src, borrow JsonCursor c) {
     mut int value = 0;
     for (int i in 0..4) {
         uint8 b = json_peek(ref src, ref c);
@@ -823,7 +823,7 @@ int!JsonError json_read_hex4(ref str src, borrow JsonCursor c) {
 }
 
 // How many bytes the UTF-8 character at `at` takes; 0 if the bytes there are not valid UTF-8.
-int json_utf8_size(ref str src, copy int at) {
+private int json_utf8_size(ref str src, copy int at) {
     int length = (ref src).len();
     uint8 first = copy src[at];
     mut int size = 0;
@@ -868,7 +868,7 @@ int json_utf8_size(ref str src, copy int at) {
 }
 
 // Adds the character with the number `code` as UTF-8.
-void json_push_code(borrow String out, copy int code) {
+private void json_push_code(borrow String out, copy int code) {
     if code < 128 {
         (borrow out).push_byte(code as uint8);
     } else if code < 2048 {

@@ -4,7 +4,7 @@ import std::list;
 import std::string;
 
 // FNV-1a.
-uint64 hash_text(ref str text) {
+private uint64 hash_text(ref str text) {
     mut uint64 hash = 0xcbf29ce484222325;
     for (int i in 0..(ref text).len()) {
         hash = hash ^ ((ref text).byte(copy i) as uint64);
@@ -14,7 +14,7 @@ uint64 hash_text(ref str text) {
 }
 
 // The finishing step of splitmix64: spreads nearby numbers far apart.
-uint64 hash_number(copy int value) {
+private uint64 hash_number(copy int value) {
     mut uint64 x = value as uint64;
     x = x ^ (x >> 30);
     x = wrapping_mul(copy x, 0xbf58476d1ce4e5b9);
@@ -109,9 +109,9 @@ public type Entry<K, V> {
 
 // Keys are compared with `==`. The entries keep the order in which they were added.
 public type Map<K, V> {
-    List<Entry<K, V>> entries;
+    private List<Entry<K, V>> entries;
     // For each slot, the index of an entry, or -1 if the slot is free.
-    List<int> slots;
+    private List<int> slots;
 }
 
 extend<K: Hash, V> Map<K, V> {
@@ -129,7 +129,7 @@ extend<K: Hash, V> Map<K, V> {
 
     // The slot that holds `key`, or the free slot where it would go. There must be at
     // least one free slot.
-    int slot_of(ref self, ref K key) {
+    private int slot_of(ref self, ref K key) {
         int count = (ref self.slots).len();
         mut int slot = ((ref key).hash() % (count as uint64)) as int;
         while true {
@@ -146,13 +146,13 @@ extend<K: Hash, V> Map<K, V> {
     }
 
     // Doubles the number of slots.
-    void grow(borrow self) {
+    private void grow(borrow self) {
         int wanted = if (ref self.slots).len() == 0 { 8; } else { (ref self.slots).len() * 2; };
         (borrow self).refill(copy wanted);
     }
 
     // Makes `wanted` slots and puts every entry into its slot.
-    void refill(borrow self, copy int wanted) {
+    private void refill(borrow self, copy int wanted) {
         (borrow self.slots).clear();
         for (int i in 0..wanted) {
             (borrow self.slots).push(-1);

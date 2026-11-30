@@ -3,7 +3,7 @@
 // and the few functions the compiler knows by name.
 
 // The C library. It is the only thing a program is linked with.
-extern "C" {
+private extern "C" {
     ptr<uint8> malloc(copy uint64 size);
     ptr<uint8> realloc(copy ptr<uint8> data, copy uint64 size);
     void free(copy ptr<uint8> data);
@@ -681,30 +681,30 @@ public bool on_macos() {
 //
 // All of these are shared by the tasks of a program, so each is a cell that is read
 // and changed as a whole.
-Cell<int> hkl_live;
-Cell<int> hkl_stopped;
-Cell<int> hkl_reporting;
+private Cell<int> hkl_live;
+private Cell<int> hkl_stopped;
+private Cell<int> hkl_reporting;
 
 // The command line. The last one is the list of the arguments as texts, once it is made.
-Cell<int> hkl_argc;
-Cell<int> hkl_argv;
-Cell<int> hkl_arg_texts;
+private Cell<int> hkl_argc;
+private Cell<int> hkl_argv;
+private Cell<int> hkl_arg_texts;
 
 // What was written to the output and has not gone out yet. The output is the file
 // with the number 1; it is not the `stdout` of the C library, which has no name that
 // is the same everywhere.
-Cell<int> hkl_out_buffer;
-Cell<int> hkl_out_used;
+private Cell<int> hkl_out_buffer;
+private Cell<int> hkl_out_used;
 // Held by the task that is writing to the output.
-Cell<int> hkl_out_lock;
+private Cell<int> hkl_out_lock;
 
 // The number in a cell of the runtime, as a place.
-ptr<int> hkl_at(ref Cell<int> cell) {
+private ptr<int> hkl_at(ref Cell<int> cell) {
     return (ref cell.value) as ptr<int>;
 }
 
 // A lock for a moment: a task that finds it taken lets others run and tries again.
-void hkl_spin_lock(copy ptr<int> lock) {
+private void hkl_spin_lock(copy ptr<int> lock) {
     while !atomic_replace(copy lock, 0, 1) {
         unsafe {
             hkl_os_yield();
@@ -712,12 +712,12 @@ void hkl_spin_lock(copy ptr<int> lock) {
     }
 }
 
-void hkl_spin_unlock(copy ptr<int> lock) {
+private void hkl_spin_unlock(copy ptr<int> lock) {
     atomic_store(copy lock, 0);
 }
 
 // Hands `count` bytes to a file of the system, all of them.
-void hkl_write_all(copy int32 file, copy ptr<uint8> data, copy int count) {
+private void hkl_write_all(copy int32 file, copy ptr<uint8> data, copy int count) {
     mut int done = 0;
     while done < count {
         ptr<uint8> rest = ((data as int) + done) as ptr<uint8>;
@@ -743,7 +743,7 @@ public void hkl_flush() {
 }
 
 // The same for a task that holds the lock of the output.
-void hkl_flush_held() {
+private void hkl_flush_held() {
     int count = atomic_swap(hkl_at(ref hkl_out_used), 0);
     if count > 0 {
         hkl_write_all(1, atomic_load(hkl_at(ref hkl_out_buffer)) as ptr<uint8>, copy count);
@@ -751,7 +751,7 @@ void hkl_flush_held() {
 }
 
 // Writes bytes to the output.
-public void hkl_out(copy ptr<uint8> data, copy int count) {
+void hkl_out(copy ptr<uint8> data, copy int count) {
     hkl_spin_lock(hkl_at(ref hkl_out_lock));
     hkl_out_held(copy data, copy count);
     hkl_spin_unlock(hkl_at(ref hkl_out_lock));
@@ -759,7 +759,7 @@ public void hkl_out(copy ptr<uint8> data, copy int count) {
 
 // Writes bytes and the end of the line to the output, as one piece: a line that
 // another task writes at the same time comes before it or after it, not in between.
-public void hkl_out_line(copy ptr<uint8> data, copy int count) {
+void hkl_out_line(copy ptr<uint8> data, copy int count) {
     hkl_spin_lock(hkl_at(ref hkl_out_lock));
     hkl_out_held(copy data, copy count);
     hkl_out_held(str_start("\n"), 1);
@@ -767,7 +767,7 @@ public void hkl_out_line(copy ptr<uint8> data, copy int count) {
 }
 
 // The same for a task that holds the lock of the output.
-void hkl_out_held(copy ptr<uint8> data, copy int count) {
+private void hkl_out_held(copy ptr<uint8> data, copy int count) {
     if atomic_load(hkl_at(ref hkl_out_buffer)) == 0 {
         ptr<uint8> made = unsafe { malloc(8192); };
         if (made as int) == 0 {
@@ -797,13 +797,13 @@ void hkl_out_held(copy ptr<uint8> data, copy int count) {
 }
 
 // Writes bytes to the error output. What was written to the output so far goes out first.
-public void hkl_err(copy ptr<uint8> data, copy int count) {
+void hkl_err(copy ptr<uint8> data, copy int count) {
     hkl_flush();
     hkl_write_all(2, copy data, copy count);
 }
 
 // Stops the program. Exit code 101 means "the program gave up".
-void hkl_stop(ref str message) {
+private void hkl_stop(ref str message) {
     atomic_store(hkl_at(ref hkl_stopped), 1);
     hkl_err(str_start("hkl: "), 5);
     hkl_err(str_start(ref message), str_length(ref message));
@@ -814,7 +814,7 @@ void hkl_stop(ref str message) {
 }
 
 // Returns `i` if it is a valid index into something of length `len`.
-int hkl_index(copy int i, copy int len) {
+private int hkl_index(copy int i, copy int len) {
     if i < 0 || i >= len {
         hkl_stop("index out of range");
     }
@@ -822,23 +822,23 @@ int hkl_index(copy int i, copy int len) {
 }
 
 // Checks that `lo..hi` lies inside something of length `len`.
-void hkl_range(copy int lo, copy int hi, copy int len) {
+private void hkl_range(copy int lo, copy int hi, copy int len) {
     if lo < 0 || hi < lo || hi > len {
         hkl_stop("range out of bounds");
     }
 }
 
-void hkl_overflow() {
+private void hkl_overflow() {
     hkl_stop("a whole number left the range of its type");
 }
 
-void hkl_div_zero() {
+private void hkl_div_zero() {
     hkl_stop("division by zero");
 }
 
 // The bits of the `float32` that a `float16` with these bits stands for. A `float32`
 // holds every `float16` exactly.
-uint32 hkl_half_to_float(copy uint16 half_bits) {
+private uint32 hkl_half_to_float(copy uint16 half_bits) {
     uint32 bits = half_bits as uint32;
     uint32 sign = (bits & 0x8000) << 16;
     uint32 exponent = (bits >> 10) & 31;
@@ -866,7 +866,7 @@ uint32 hkl_half_to_float(copy uint16 half_bits) {
 
 // The bits of the `float16` nearest to the `float64` with these bits; halfway
 // between two, the one whose last bit is zero.
-uint16 hkl_double_to_half(copy uint64 double_bits) {
+private uint16 hkl_double_to_half(copy uint64 double_bits) {
     uint64 sign = (double_bits >> 48) & 0x8000;
     uint64 exponent = (double_bits >> 52) & 2047;
     uint64 one = 1;
@@ -906,7 +906,7 @@ uint16 hkl_double_to_half(copy uint64 double_bits) {
     return (sign | result) as uint16;
 }
 
-bool hkl_str_eq(ref str first, ref str second) {
+private bool hkl_str_eq(ref str first, ref str second) {
     int count = str_length(ref first);
     if count != str_length(ref second) {
         return false;
@@ -915,7 +915,7 @@ bool hkl_str_eq(ref str first, ref str second) {
     return order == 0;
 }
 
-void hkl_report_leaks() {
+private void hkl_report_leaks() {
     // A program that gave up did not get to release what it held.
     int left = atomic_load(hkl_at(ref hkl_live));
     if atomic_load(hkl_at(ref hkl_stopped)) != 0 || left == 0 {
@@ -933,7 +933,7 @@ void hkl_report_leaks() {
     }
 }
 
-ptr<uint8> hkl_alloc(copy int size) {
+private ptr<uint8> hkl_alloc(copy int size) {
     uint64 bytes = if size > 0 { size as uint64; } else { 1; };
     ptr<uint8> room = unsafe { malloc(copy bytes); };
     if (room as int) == 0 {
@@ -948,7 +948,7 @@ ptr<uint8> hkl_alloc(copy int size) {
     return room;
 }
 
-void hkl_dealloc(copy ptr<uint8> room) {
+private void hkl_dealloc(copy ptr<uint8> room) {
     if (room as int) != 0 {
         atomic_add(hkl_at(ref hkl_live), -1);
     }
@@ -964,7 +964,7 @@ public ptr<uint8> hkl_mem_alloc(copy int size) {
 }
 
 // The same memory with another size. Its content is kept as far as it fits.
-public ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size) {
+ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size) {
     uint64 bytes = if size > 0 { size as uint64; } else { 1; };
     ptr<uint8> room = unsafe { realloc(copy data, copy bytes); };
     if (room as int) == 0 {
@@ -977,17 +977,17 @@ public void hkl_mem_free(copy ptr<uint8> data) {
     hkl_dealloc(copy data);
 }
 
-void hkl_set_args(copy int32 argc, copy ptr<ptr<uint8>> argv) {
+private void hkl_set_args(copy int32 argc, copy ptr<ptr<uint8>> argv) {
     atomic_store(hkl_at(ref hkl_argc), argc as int);
     atomic_store(hkl_at(ref hkl_argv), argv as int);
 }
 
-int hkl_arg_count() {
+private int hkl_arg_count() {
     return atomic_load(hkl_at(ref hkl_argc));
 }
 
 // All arguments as texts. The list is made once and lives as long as the program.
-ptr<str> hkl_arg_list() {
+private ptr<str> hkl_arg_list() {
     int known = atomic_load(hkl_at(ref hkl_arg_texts));
     if known != 0 {
         return known as ptr<str>;
@@ -1012,14 +1012,14 @@ ptr<str> hkl_arg_list() {
 }
 
 // The words the program was started with. The first one is the program itself.
-public str[] program_args() {
+str[] program_args() {
     ptr<str> texts = hkl_arg_list();
     return slice_of::<str>(copy texts, hkl_arg_count());
 }
 
 // `error` is the variant of the built-in `Error` enum, in the order it declares them,
 // or -1 for another error type.
-void hkl_main_failed(copy int error) {
+private void hkl_main_failed(copy int error) {
     str message = switch by error {
         0 => "hkl: main returned the error OutOfMemory\n",
         1 => "hkl: main returned the error NotFound\n",
@@ -1035,7 +1035,7 @@ void hkl_main_failed(copy int error) {
 
 // Ends the program at once. Ending early is a choice: what is still alive is not
 // counted as lost.
-public void hkl_exit(copy int code) {
+void hkl_exit(copy int code) {
     atomic_store(hkl_at(ref hkl_stopped), 1);
     hkl_flush();
     unsafe {
@@ -1066,7 +1066,7 @@ public void hkl_c_string_free(copy ptr<uint8> text) {
 
 // Writes a number with a fraction into `buffer`, which has room for `size` bytes, in
 // the shortest form that reads well. Returns how many bytes were written.
-public int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size) {
+int hkl_float_text(copy float value, copy ptr<uint8> buffer, copy int size) {
     int32 written = unsafe { snprintf(copy buffer, size as uint64, str_start("%g"), copy value); };
     if written < 0 {
         return 0;
@@ -1098,7 +1098,7 @@ public interface Share {
 // change together is built on it. A cell itself is not safe to share: what makes a
 // change safe is the lock or the atomic number around it.
 public type Cell<T> {
-    T value;
+    private T value;
 }
 
 extend<T> Cell<T> {
@@ -1128,7 +1128,7 @@ extend<T> Cell<T> {
 
 // A lock of the system with a place to wait at: a task that holds the lock can wait
 // there until another task wakes all that wait.
-public ptr<uint8> hkl_sys_new() {
+ptr<uint8> hkl_sys_new() {
     ptr<uint8> room = hkl_alloc(256);
     for (int i in 0..256) {
         unsafe {
@@ -1144,7 +1144,7 @@ public ptr<uint8> hkl_sys_new() {
     return room;
 }
 
-public void hkl_sys_free(copy ptr<uint8> room) {
+void hkl_sys_free(copy ptr<uint8> room) {
     if !on_windows() {
         unsafe {
             pthread_cond_destroy(((room as int) + 128) as ptr<uint8>);
@@ -1154,7 +1154,7 @@ public void hkl_sys_free(copy ptr<uint8> room) {
     hkl_dealloc(copy room);
 }
 
-public void hkl_sys_lock(copy ptr<uint8> room) {
+void hkl_sys_lock(copy ptr<uint8> room) {
     if on_windows() {
         unsafe {
             win_lock(copy room);
@@ -1166,7 +1166,7 @@ public void hkl_sys_lock(copy ptr<uint8> room) {
     }
 }
 
-public void hkl_sys_unlock(copy ptr<uint8> room) {
+void hkl_sys_unlock(copy ptr<uint8> room) {
     if on_windows() {
         unsafe {
             win_unlock(copy room);
@@ -1180,7 +1180,7 @@ public void hkl_sys_unlock(copy ptr<uint8> room) {
 
 // Lets go of the lock, waits until another task wakes this one, and takes the lock
 // again. It may come back without a reason: the caller looks again and waits again.
-public void hkl_sys_wait(copy ptr<uint8> room) {
+void hkl_sys_wait(copy ptr<uint8> room) {
     ptr<uint8> place = ((room as int) + 128) as ptr<uint8>;
     if on_windows() {
         unsafe {
@@ -1194,7 +1194,7 @@ public void hkl_sys_wait(copy ptr<uint8> room) {
 }
 
 // The same, but for `milliseconds` at most.
-public void hkl_sys_wait_for(copy ptr<uint8> room, copy int milliseconds) {
+void hkl_sys_wait_for(copy ptr<uint8> room, copy int milliseconds) {
     ptr<uint8> place = ((room as int) + 128) as ptr<uint8>;
     if on_windows() {
         unsafe {
@@ -1214,7 +1214,7 @@ public void hkl_sys_wait_for(copy ptr<uint8> room, copy int milliseconds) {
 }
 
 // Milliseconds since the start of 1970.
-public int hkl_now_ms() {
+int hkl_now_ms() {
     ptr<uint8> spec = hkl_alloc(16);
     unsafe {
         hkl_time_now(copy spec, 1);
@@ -1226,7 +1226,7 @@ public int hkl_now_ms() {
 }
 
 // Wakes every task that waits at this lock.
-public void hkl_sys_wake(copy ptr<uint8> room) {
+void hkl_sys_wake(copy ptr<uint8> room) {
     ptr<uint8> place = ((room as int) + 128) as ptr<uint8>;
     if on_windows() {
         unsafe {
@@ -1240,12 +1240,12 @@ public void hkl_sys_wake(copy ptr<uint8> room) {
 }
 
 // A task that was started and not waited for yet.
-type HklTask {
+private type HklTask {
     ptr<uint8> thread;
     ptr<HklTask> next;
 }
 
-type HklGroup {
+private type HklGroup {
     ptr<uint8> sys;
     ptr<HklTask> first;
     // Not 0 once the tasks of the group were asked to stop.
@@ -1259,7 +1259,7 @@ type HklGroup {
 
 // What a new thread is handed: the code of the task, what it works on, and the
 // group it is in.
-type HklLaunch {
+private type HklLaunch {
     function<void(copy ptr<uint8>)> work;
     ptr<uint8> record;
     ptr<HklGroup> owner;
@@ -1268,11 +1268,11 @@ type HklLaunch {
 // Tasks that were started together. `group tasks;` declares one. It waits for its
 // tasks where it dies, so no task runs on when what started it is gone.
 public type Group {
-    ptr<HklGroup> state;
+    private ptr<HklGroup> state;
 }
 
 // The group the running task is in. Every task has its own.
-mut ptr<HklGroup> hkl_current_group;
+private mut ptr<HklGroup> hkl_current_group;
 
 extend Group {
     public Group new() {
@@ -1364,7 +1364,7 @@ extend Group with Share {
 }
 
 // Where a new thread starts.
-ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
+private ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
     ptr<HklLaunch> launch = given as ptr<HklLaunch>;
     unsafe {
         hkl_current_group = copy launch[0].owner;
@@ -1378,7 +1378,7 @@ ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
 
 // Starts `work(record)` as a task of a group, on a thread of its own with a stack of
 // `stack_kb` kilobytes; 0 asks for the usual size.
-public void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work, copy ptr<uint8> record, copy int stack_kb) {
+void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work, copy ptr<uint8> record, copy int stack_kb) {
     ptr<HklGroup> state = copy tasks.state;
     ptr<HklLaunch> launch = hkl_alloc(size_of::<HklLaunch>()) as ptr<HklLaunch>;
     unsafe {
@@ -1423,7 +1423,7 @@ public void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)
 }
 
 // Runs `work(record)` as a task and waits until it is done: `wait invoke ...`.
-public void hkl_run_now(copy function<void(copy ptr<uint8>)> work, copy ptr<uint8> record, copy int stack_kb) {
+void hkl_run_now(copy function<void(copy ptr<uint8>)> work, copy ptr<uint8> record, copy int stack_kb) {
     Group once = new Group();
     hkl_group_start(ref once, copy work, copy record, copy stack_kb);
     (ref once).join();
@@ -1434,9 +1434,9 @@ public void hkl_run_now(copy function<void(copy ptr<uint8>)> work, copy ptr<uint
 // How many threads the parts of an `invoke for` run on, once it is known: the
 // environment variable `HKL_THREADS` if it holds a whole number above 0, else the
 // number of processors of the machine.
-Cell<int> hkl_threads_known;
+private Cell<int> hkl_threads_known;
 
-int hkl_thread_count() {
+private int hkl_thread_count() {
     int known = atomic_load(hkl_at(ref hkl_threads_known));
     if known > 0 {
         return known;
@@ -1479,13 +1479,13 @@ int hkl_thread_count() {
 }
 
 // What one part of an `invoke for` is handed: the body, and its numbers.
-type HklPart {
+private type HklPart {
     function<void(copy int, copy int)> work;
     int low;
     int high;
 }
 
-void hkl_part_run(copy ptr<uint8> given) {
+private void hkl_part_run(copy ptr<uint8> given) {
     ptr<HklPart> part = given as ptr<HklPart>;
     unsafe {
         function<void(copy int, copy int)> work = copy part[0].work;
@@ -1534,7 +1534,7 @@ public void hkl_parallel(copy function<void(copy int, copy int)> work, copy int 
 
 // Whether the running task was asked to stop: its group, or one around it, was
 // cancelled or has run out of time.
-public bool hkl_cancelled() {
+bool hkl_cancelled() {
     mut ptr<HklGroup> state = copy hkl_current_group;
     mut int now = 0;
     while (state as int) != 0 {
@@ -1559,7 +1559,7 @@ public bool hkl_cancelled() {
 
 // Waits for this many milliseconds. Says false if the task was asked to stop
 // before the time was over.
-public bool hkl_pause(copy int milliseconds) {
+bool hkl_pause(copy int milliseconds) {
     ptr<uint8> sys = hkl_done_place();
     int until = hkl_now_ms() + milliseconds;
     while true {
@@ -1578,9 +1578,9 @@ public bool hkl_pause(copy int milliseconds) {
 }
 
 // Where tasks wait for the result of another task.
-Cell<int> hkl_done_sys;
+private Cell<int> hkl_done_sys;
 
-ptr<uint8> hkl_done_place() {
+private ptr<uint8> hkl_done_place() {
     int known = atomic_load(hkl_at(ref hkl_done_sys));
     if known != 0 {
         return known as ptr<uint8>;
@@ -1598,14 +1598,14 @@ ptr<uint8> hkl_done_place() {
 
 // Room for the result of a task that is waited for by its handle: a mark that says
 // whether the result is there, and after it `size` bytes for the result.
-public ptr<uint8> hkl_task_block(copy int size) {
+ptr<uint8> hkl_task_block(copy int size) {
     ptr<uint8> block = hkl_alloc(8 + size);
     atomic_store(block as ptr<int>, 0);
     return block;
 }
 
 // Says that the result is in its block.
-public void hkl_task_done(copy ptr<uint8> block) {
+void hkl_task_done(copy ptr<uint8> block) {
     ptr<uint8> sys = hkl_done_place();
     hkl_sys_lock(copy sys);
     atomic_store(block as ptr<int>, 1);
@@ -1613,7 +1613,7 @@ public void hkl_task_done(copy ptr<uint8> block) {
     hkl_sys_unlock(copy sys);
 }
 
-void hkl_task_wait(copy ptr<uint8> block) {
+private void hkl_task_wait(copy ptr<uint8> block) {
     ptr<uint8> sys = hkl_done_place();
     hkl_sys_lock(copy sys);
     while atomic_load(block as ptr<int>) == 0 {
@@ -1625,7 +1625,7 @@ void hkl_task_wait(copy ptr<uint8> block) {
 // A task whose result is waited for later: what `invoke` gives where it is stored.
 // `wait handle` gives the result.
 public type Task<T> {
-    ptr<uint8> block;
+    private ptr<uint8> block;
 }
 
 extend<T> Task<T> {
@@ -1675,10 +1675,10 @@ extend<T: Send> Task<T> with Send {
 // pointer and gives each `live<T>` the starting value. Both are null for a routine
 // without live values.
 public type RoutineFunction<F, L> {
-    F code;
-    int stack_kb;
-    ptr<uint8> shown;
-    ptr<uint8> starts;
+    private F code;
+    private int stack_kb;
+    private ptr<uint8> shown;
+    private ptr<uint8> starts;
 }
 
 extend<F, L> RoutineFunction<F, L> with Send {
@@ -1690,7 +1690,7 @@ extend<F, L> RoutineFunction<F, L> with Share {
 // ----- live values -----
 
 // What a `live<T>` points at once a task shows its value there.
-type HklLive<T> {
+private type HklLive<T> {
     // Taken for the moment in which the value is read or replaced.
     int busy;
     // Goes up with every new value.
@@ -1704,10 +1704,10 @@ type HklLive<T> {
 // until an `invoke` names it, and has the starting value from then on. Read like a
 // `T`, it gives a copy of the value as it is at that moment.
 public type Live<T> {
-    Cell<int> state;
+    private Cell<int> state;
 }
 
-void hkl_live_free<T>(copy ptr<HklLive<T>> block) {
+private void hkl_live_free<T>(copy ptr<HklLive<T>> block) {
     if (block as int) == 0 {
         return;
     }
@@ -1718,7 +1718,7 @@ void hkl_live_free<T>(copy ptr<HklLive<T>> block) {
 }
 
 // Tells everyone who waits for the result or for a live value of a task to look again.
-void hkl_wake_waiting() {
+private void hkl_wake_waiting() {
     ptr<uint8> sys = hkl_done_place();
     hkl_sys_lock(copy sys);
     hkl_sys_wake(copy sys);
@@ -1727,7 +1727,7 @@ void hkl_wake_waiting() {
 
 extend<T> Live<T> {
     // What it points at, or nothing.
-    ptr<HklLive<T>> block(ref self) {
+    private ptr<HklLive<T>> block(ref self) {
         return atomic_load((ref self.state).place()) as ptr<HklLive<T>>;
     }
 
@@ -1810,8 +1810,8 @@ extend<T: Send> Live<T> with Share {
 // The changes of a live value, one after the other: what `update()` gives.
 // It refers to the `live<T>` it came from, and cannot outlive it.
 public type Updates<T> {
-    ref Live<T> source;
-    int seen;
+    private ref Live<T> source;
+    private int seen;
 }
 
 extend<T: Deepcopy> Updates<T> {

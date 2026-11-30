@@ -1,0 +1,6 @@
+check: 0
+tests/cases/visibility_private_in_one_file.hkl: ok, 6 declarations
+--- messages
+--- run: 0
+42
+--- messages

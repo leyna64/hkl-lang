@@ -27,7 +27,7 @@ public type Resolved {
     public List<BlockMode> block_modes;
 }
 
-enum Shape {
+private enum Shape {
     Struct,
     Enum,
     Interface,
@@ -38,7 +38,7 @@ enum Shape {
 }
 
 // What is known about a declared type.
-type TypeInfo {
+private type TypeInfo {
     String name;
     Shape shape;
     // Number of type parameters, and number of all parameters including lifetimes.
@@ -55,32 +55,32 @@ type TypeInfo {
 }
 
 // What is known about a function: how each parameter is passed.
-type FnInfo {
+private type FnInfo {
     List<Mode> modes;
     // A C function like `printf` takes any number of further arguments.
     bool variadic;
 }
 
-type MethodInfo {
+private type MethodInfo {
     String name;
     int fn_index;
 }
 
 // Where a module-level name is declared.
-type Home {
+private type Home {
     int file;
-    bool is_public;
+    Visibility visibility;
 }
 
 // A `mode` block: the mode and the variables it covers.
-type Cover {
+private type Cover {
     Mode passing;
     bool all;
     List<String> vars;
 }
 
 // What a type path refers to.
-enum Found {
+private enum Found {
     // The index of what is known about the `type`.
     int Struct,
     Enum,
@@ -94,12 +94,12 @@ enum Found {
 }
 
 // What a name used as a value stands for: a function (its index), or one of these.
-const int is_global = -1;
+private const int is_global = -1;
 // A `const`. It is a value, not a place: it needs no passing mode.
-const int is_const = -2;
-const int no_meaning = -3;
+private const int is_const = -2;
+private const int no_meaning = -3;
 
-type Resolver {
+private type Resolver {
     Map<String, int> types;
     List<TypeInfo> infos;
     Map<String, int> values;
@@ -149,7 +149,7 @@ type Resolver {
     int builtin_file;
     // The file of the declaration being checked.
     int current_file;
-    // For every module-level name: the file it is declared in and whether it is `public`.
+    // For every module-level name: the file it is declared in and who may use it.
     Map<String, Home> homes;
     // Inside the body of an `invoke for`: the value `loops` has there, else 0.
     int par_loop;
@@ -157,6 +157,8 @@ type Resolver {
     List<String> par_warned;
     // The expression looked at next is the `invoke` of a `wait invoke`.
     bool waiting;
+    // The package of every file.
+    List<int> file_packages;
 }
 
 // Checks the names of a module.
@@ -173,6 +175,10 @@ public Resolved resolve(ref Module module) {
     for (int i in 0..(ref module.file_names).len()) {
         (borrow file_names).push(new String(ref module.file_names[i]));
     }
+    mut List<int> file_packages = new List<int>();
+    for (int i in 0..(ref module.file_packages).len()) {
+        (borrow file_packages).push(copy module.file_packages[i]);
+    }
     mut Resolver r = new Resolver(
         new Map<String, int>(), new List<TypeInfo>(), new Map<String, int>(), new List<FnInfo>(),
         new Map<String, int>(), new List<List<MethodInfo>>(), new List<Diag>(),
@@ -180,7 +186,7 @@ public Resolved resolve(ref Module module) {
         new String(""), false, false, false, new List<String>(), false, false,
         false, new List<String>(), new List<String>(),
         new List<String>(), 0, new List<Cover>(), 0, new List<BlockMode>(),
-        move file_starts, move imports, move file_names, copy module.builtin_file, 0, new Map<String, Home>(), 0, new List<String>(), false);
+        move file_starts, move imports, move file_names, copy module.builtin_file, 0, new Map<String, Home>(), 0, new List<String>(), false, move file_packages);
     collect(borrow r, ref module);
     for (int i in 0..(ref module.items).len()) {
         resolve_item(borrow r, ref module.items[i]);
@@ -206,7 +212,7 @@ public Resolved resolve(ref Module module) {
 }
 
 // For a name of the standard library that is used without its import: what to add.
-str std_hint(ref str name) {
+private str std_hint(ref str name) {
     return switch by name {
         "List" => ": add `import std::list;`",
         "String" => ": add `import std::string;`",
@@ -223,7 +229,7 @@ str std_hint(ref str name) {
     };
 }
 
-bool is_upper(ref str name) {
+private bool is_upper(ref str name) {
     if (ref name).len() == 0 {
         return false;
     }
@@ -231,7 +237,7 @@ bool is_upper(ref str name) {
     return first >= 'A' && first <= 'Z';
 }
 
-str mode_word(copy Mode passing) {
+private str mode_word(copy Mode passing) {
     return switch by passing {
         Mode::Copy => "copy",
         Mode::Deep => "deep",
@@ -243,11 +249,11 @@ str mode_word(copy Mode passing) {
 
 // Whether an argument passed with mode `given` is accepted by a parameter declared
 // `wanted`. A `move` parameter also takes a copy, which leaves the caller's value intact.
-bool mode_fits(copy Mode wanted, copy Mode given) {
+private bool mode_fits(copy Mode wanted, copy Mode given) {
     return wanted == given || (wanted == Mode::Move && (given == Mode::Copy || given == Mode::Deep));
 }
 
-String plural(copy int count, ref str word) {
+private String plural(copy int count, ref str word) {
     if count == 1 {
         return format "1 {word}";
     }
@@ -255,7 +261,7 @@ String plural(copy int count, ref str word) {
 }
 
 // The variable a place starts from: `a` in `a.b[0]`. An empty text if there is none.
-String root(ref Expr expr) {
+private String root(ref Expr expr) {
     switch by expr.kind {
         ExprKind::SelfValue => { return new String("self"); }
         ExprKind::Path segments => { return new String(ref segments[0].name); }
@@ -268,7 +274,7 @@ String root(ref Expr expr) {
 }
 
 // The name under which the methods of an extended type are stored, or an empty text.
-String type_key(ref Type ty) {
+private String type_key(ref Type ty) {
     switch by ty.kind {
         TypeKind::Path path => {
             if (ref path.segments).len() == 1 {
@@ -281,14 +287,14 @@ String type_key(ref Type ty) {
     return new String("");
 }
 
-bool is_prim_word(ref str word) {
+private bool is_prim_word(ref str word) {
     return switch by prim_from_word(ref word) {
         some => true,
         none => false,
     };
 }
 
-bool has_name(ref List<String> names, ref str name) {
+private bool has_name(ref List<String> names, ref str name) {
     for (int i in 0..(ref names).len()) {
         if (ref names[i]).equals(ref name) {
             return true;
@@ -298,18 +304,18 @@ bool has_name(ref List<String> names, ref str name) {
 }
 
 // Cuts a list of names back to a length.
-void cut(borrow List<String> names, copy int length) {
+private void cut(borrow List<String> names, copy int length) {
     while (ref names).len() > length {
         (borrow names).remove((ref names).len() - 1);
     }
 }
 
-void fail(borrow Resolver r, ref str message, copy Span span) {
+private void fail(borrow Resolver r, ref str message, copy Span span) {
     (borrow r.diags).push(problem(ref message, copy span));
 }
 
 // The index of the file that a position belongs to.
-int file_index(ref Resolver r, copy Span span) {
+private int file_index(ref Resolver r, copy Span span) {
     mut int found = 0;
     for (int i in 0..(ref r.file_starts).len()) {
         if r.file_starts[i] <= span.start {
@@ -322,7 +328,7 @@ int file_index(ref Resolver r, copy Span span) {
 // ----- collecting declarations -----
 
 // Number of type parameters of a generic list.
-int count_type_params(ref List<GenericParam> generics) {
+private int count_type_params(ref List<GenericParam> generics) {
     mut int count = 0;
     for (int i in 0..(ref generics).len()) {
         if !generics[i].is_lifetime {
@@ -332,14 +338,14 @@ int count_type_params(ref List<GenericParam> generics) {
     return count;
 }
 
-void note_home(borrow Resolver r, ref str name, copy int file, copy bool is_public) {
+private void note_home(borrow Resolver r, ref str name, copy int file, copy Visibility visibility) {
     String key = new String(ref name);
     if !(ref r.homes).contains(ref key) {
-        (borrow r.homes).insert(move key, new Home(copy file, copy is_public));
+        (borrow r.homes).insert(move key, new Home(copy file, copy visibility));
     }
 }
 
-TypeInfo builtin_type(ref str name, copy int params, ref str method) {
+private TypeInfo builtin_type(ref str name, copy int params, ref str method) {
     mut List<String> members = new List<String>();
     bool is_interface = (ref method).len() > 0;
     if is_interface {
@@ -348,7 +354,7 @@ TypeInfo builtin_type(ref str name, copy int params, ref str method) {
     return new TypeInfo(new String(ref name), Shape::Builtin, copy params, copy params, move members, new List<int>(), new List<bool>(), copy is_interface);
 }
 
-FnInfo fn_info(ref FnDecl decl) {
+private FnInfo fn_info(ref FnDecl decl) {
     mut List<Mode> modes = new List<Mode>();
     for (int i in 0..(ref decl.params).len()) {
         (borrow modes).push(copy decl.params[i].passing);
@@ -356,20 +362,20 @@ FnInfo fn_info(ref FnDecl decl) {
     return new FnInfo(move modes, copy decl.variadic);
 }
 
-void collect(borrow Resolver r, ref Module module) {
+private void collect(borrow Resolver r, ref Module module) {
     for (int i in 0..(ref module.items).len()) {
         ref Item item = ref module.items[i];
         int file = file_index(ref r, copy item.span);
         switch by item.kind {
-            ItemKind::Type decl => { note_home(borrow r, ref decl.name, copy file, copy item.is_public); }
-            ItemKind::Enum decl => { note_home(borrow r, ref decl.name, copy file, copy item.is_public); }
-            ItemKind::Interface decl => { note_home(borrow r, ref decl.name, copy file, copy item.is_public); }
-            ItemKind::Alias decl => { note_home(borrow r, ref decl.name, copy file, copy item.is_public); }
-            ItemKind::Fn decl => { note_home(borrow r, ref decl.name, copy file, copy item.is_public); }
-            ItemKind::Global decl => { note_home(borrow r, ref decl.name, copy file, copy item.is_public); }
+            ItemKind::Type decl => { note_home(borrow r, ref decl.name, copy file, copy item.visibility); }
+            ItemKind::Enum decl => { note_home(borrow r, ref decl.name, copy file, copy item.visibility); }
+            ItemKind::Interface decl => { note_home(borrow r, ref decl.name, copy file, copy item.visibility); }
+            ItemKind::Alias decl => { note_home(borrow r, ref decl.name, copy file, copy item.visibility); }
+            ItemKind::Fn decl => { note_home(borrow r, ref decl.name, copy file, copy item.visibility); }
+            ItemKind::Global decl => { note_home(borrow r, ref decl.name, copy file, copy item.visibility); }
             ItemKind::Extern block => {
                 for (int k in 0..(ref block.fns).len()) {
-                    note_home(borrow r, ref block.fns[k].name, copy file, copy item.is_public);
+                    note_home(borrow r, ref block.fns[k].name, copy file, copy item.visibility);
                 }
             }
             default => {}
@@ -481,7 +487,7 @@ void collect(borrow Resolver r, ref Module module) {
     }
 }
 
-void declare_type(borrow Resolver r, move TypeInfo info, copy Span span) {
+private void declare_type(borrow Resolver r, move TypeInfo info, copy Span span) {
     String name = new String(ref info.name);
     // A declaration may replace a built-in stand-in, as the built-in file does for `Error`.
     mut bool taken = false;
@@ -496,7 +502,7 @@ void declare_type(borrow Resolver r, move TypeInfo info, copy Span span) {
     }
 }
 
-void declare_value(borrow Resolver r, ref str name, copy int meaning, copy Span span) {
+private void declare_value(borrow Resolver r, ref str name, copy int meaning, copy Span span) {
     String key = new String(ref name);
     bool taken = (ref r.values).contains(ref key);
     (borrow r.values).insert(move key, copy meaning);
@@ -506,7 +512,7 @@ void declare_value(borrow Resolver r, ref str name, copy int meaning, copy Span 
 }
 
 // What a name used as a value stands for.
-int value_of(ref Resolver r, ref str name) {
+private int value_of(ref Resolver r, ref str name) {
     String key = new String(ref name);
     if !(ref r.values).contains(ref key) {
         return no_meaning;
@@ -516,7 +522,7 @@ int value_of(ref Resolver r, ref str name) {
 }
 
 // What is known about the type with this name: its index, or -1.
-int type_of(ref Resolver r, ref str name) {
+private int type_of(ref Resolver r, ref str name) {
     String key = new String(ref name);
     if !(ref r.types).contains(ref key) {
         return -1;
@@ -526,13 +532,13 @@ int type_of(ref Resolver r, ref str name) {
 }
 
 // Where the functions of the type `key` are kept. Asked only for a type that has some.
-int method_slot(ref Resolver r, ref String key) {
+private int method_slot(ref Resolver r, ref String key) {
     int slot = (ref r.method_keys).at(ref key);
     return slot;
 }
 
 // The function `name` that the type `key` has: its index, or -1.
-int method_of(ref Resolver r, ref str type_name, ref str name) {
+private int method_of(ref Resolver r, ref str type_name, ref str name) {
     String key = new String(ref type_name);
     if !(ref r.method_keys).contains(ref key) {
         return -1;
@@ -549,9 +555,10 @@ int method_of(ref Resolver r, ref str type_name, ref str name) {
 // ----- declarations -----
 
 // Why a module-level name cannot be used in the current file, if it cannot: it is
-// private to another file, or it belongs to a module this file does not import.
+// private to another file, it belongs to another package and is not `public`, or it
+// belongs to a module this file does not import.
 // An empty text if it can be used.
-String out_of_reach(ref Resolver r, ref str name) {
+private String out_of_reach(ref Resolver r, ref str name) {
     // Linking writes a name of its own only where the declaration can be used.
     if is_internal(ref name) {
         return new String("");
@@ -562,13 +569,13 @@ String out_of_reach(ref Resolver r, ref str name) {
     }
     ref Home home = (ref r.homes).at(ref key);
     int file = copy home.file;
-    bool is_public = copy home.is_public;
+    Visibility visibility = copy home.visibility;
     if file == r.current_file {
         return new String("");
     }
     String shown = shown_name(ref name);
-    if !is_public {
-        return format "`{shown}` is private to its file: declare it `public` to use it here";
+    if !visible_from(copy visibility, copy file, copy r.current_file, ref r.file_packages) {
+        return hidden_message(ref format "`{shown}`", copy visibility, copy file, copy r.current_file, ref r.file_packages);
     }
     if file == r.builtin_file {
         return new String("");
@@ -617,7 +624,7 @@ String out_of_reach(ref Resolver r, ref str name) {
     return format "`{shown}` is declared in a module this file does not import: add `import {module};`";
 }
 
-void resolve_item(borrow Resolver r, ref Item item) {
+private void resolve_item(borrow Resolver r, ref Item item) {
     r.current_file = file_index(ref r, copy item.span);
     int types = (ref r.type_params).len();
     int lifetimes = (ref r.lifetimes).len();
@@ -719,7 +726,7 @@ void resolve_item(borrow Resolver r, ref Item item) {
     cut(borrow r.lifetimes, copy lifetimes);
 }
 
-void resolve_generics(borrow Resolver r, ref List<GenericParam> generics) {
+private void resolve_generics(borrow Resolver r, ref List<GenericParam> generics) {
     for (int i in 0..(ref generics).len()) {
         str name = (ref generics[i].name).as_str();
         if has_name(ref r.type_params, ref name) || has_name(ref r.lifetimes, ref name) {
@@ -739,7 +746,7 @@ void resolve_generics(borrow Resolver r, ref List<GenericParam> generics) {
     }
 }
 
-void resolve_extend(borrow Resolver r, ref ExtendDecl decl) {
+private void resolve_extend(borrow Resolver r, ref ExtendDecl decl) {
     resolve_generics(borrow r, ref decl.generics);
     resolve_type(borrow r, ref decl.target);
     String key = type_key(ref decl.target);
@@ -771,7 +778,7 @@ void resolve_extend(borrow Resolver r, ref ExtendDecl decl) {
 }
 
 // Checks that `methods` are exactly the ones the interface asks for.
-void conformance(borrow Resolver r, ref Type interface_type, ref List<FnDecl> methods, copy Span span) {
+private void conformance(borrow Resolver r, ref Type interface_type, ref List<FnDecl> methods, copy Span span) {
     mut String name = new String("");
     switch by interface_type.kind {
         TypeKind::Path path => { name = new String(ref path.segments[0]); }
@@ -821,7 +828,7 @@ void conformance(borrow Resolver r, ref Type interface_type, ref List<FnDecl> me
     }
 }
 
-void resolve_function(borrow Resolver r, ref FnDecl decl) {
+private void resolve_function(borrow Resolver r, ref FnDecl decl) {
     int types = (ref r.type_params).len();
     int lifetimes = (ref r.lifetimes).len();
     resolve_generics(borrow r, ref decl.generics);
@@ -913,13 +920,13 @@ void resolve_function(borrow Resolver r, ref FnDecl decl) {
 
 // ----- types -----
 
-void resolve_lifetime(borrow Resolver r, ref str name, copy Span span) {
+private void resolve_lifetime(borrow Resolver r, ref str name, copy Span span) {
     if !has_name(ref r.lifetimes, ref name) {
         fail(borrow r, ref format "the lifetime `{name}` is not declared: add it to the generic parameters, like `<{name}>`", copy span);
     }
 }
 
-String joined(ref List<String> names) {
+private String joined(ref List<String> names) {
     mut String out = new String("");
     for (int i in 0..(ref names).len()) {
         if i > 0 {
@@ -931,7 +938,7 @@ String joined(ref List<String> names) {
 }
 
 // Resolves a type path. Reports an error and gives `Found::Missing` if it names nothing.
-Found lookup(borrow Resolver r, ref TypePath path, copy Span span) {
+private Found lookup(borrow Resolver r, ref TypePath path, copy Span span) {
     for (int i in 0..(ref path.generics).len()) {
         resolve_type(borrow r, ref path.generics[i]);
     }
@@ -1023,7 +1030,7 @@ Found lookup(borrow Resolver r, ref TypePath path, copy Span span) {
     return Found::Missing;
 }
 
-void resolve_type(borrow Resolver r, ref Type ty) {
+private void resolve_type(borrow Resolver r, ref Type ty) {
     switch by ty.kind {
         TypeKind::Primitive prim => {}
         TypeKind::Path path => {
@@ -1107,7 +1114,7 @@ void resolve_type(borrow Resolver r, ref Type ty) {
 
 // The type behind `heap`, `ref` or `borrow`. There an interface may stand: the
 // value is then any value whose type implements it.
-void resolve_pointee(borrow Resolver r, ref Type ty) {
+private void resolve_pointee(borrow Resolver r, ref Type ty) {
     switch by ty.kind {
         TypeKind::Path path => {
             lookup(borrow r, ref path, copy ty.span);
@@ -1119,7 +1126,7 @@ void resolve_pointee(borrow Resolver r, ref Type ty) {
 }
 
 // The type of a parameter or a result that is passed with a mode.
-void resolve_moded_type(borrow Resolver r, copy Mode passing, ref Type ty) {
+private void resolve_moded_type(borrow Resolver r, copy Mode passing, ref Type ty) {
     if passing == Mode::Ref || passing == Mode::Borrow {
         resolve_pointee(borrow r, ref ty);
     } else {
@@ -1128,7 +1135,7 @@ void resolve_moded_type(borrow Resolver r, copy Mode passing, ref Type ty) {
 }
 
 // A type used where an interface is expected: after `with`, or as a bound.
-void resolve_interface(borrow Resolver r, ref Type ty) {
+private void resolve_interface(borrow Resolver r, ref Type ty) {
     switch by ty.kind {
         TypeKind::Path path => {
             bool fits = switch by lookup(borrow r, ref path, copy ty.span) {
@@ -1149,7 +1156,7 @@ void resolve_interface(borrow Resolver r, ref Type ty) {
 
 // ----- statements -----
 
-bool is_local(ref Resolver r, ref str name) {
+private bool is_local(ref Resolver r, ref str name) {
     for (int i in r.scope_base..(ref r.scopes).len()) {
         if has_name(ref r.scopes[i], ref name) {
             return true;
@@ -1158,7 +1165,7 @@ bool is_local(ref Resolver r, ref str name) {
     return false;
 }
 
-void declare_local(borrow Resolver r, ref str name, copy Span span) {
+private void declare_local(borrow Resolver r, ref str name, copy Span span) {
     if name == "_" {
         return;
     }
@@ -1175,7 +1182,7 @@ void declare_local(borrow Resolver r, ref str name, copy Span span) {
     }
 }
 
-void resolve_block(borrow Resolver r, ref Block block) {
+private void resolve_block(borrow Resolver r, ref Block block) {
     (borrow r.scopes).push(new List<String>());
     for (int i in 0..(ref block.stmts).len()) {
         switch by block.stmts[i] {
@@ -1197,7 +1204,7 @@ void resolve_block(borrow Resolver r, ref Block block) {
 // ----- expressions -----
 
 // Whether an expression is the name of a `for field in self` loop around it.
-bool is_field_var(ref Resolver r, ref Expr expr) {
+private bool is_field_var(ref Resolver r, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Path segments => {
             return (ref segments).len() == 1 && has_name(ref r.field_vars, ref segments[0].name);
@@ -1207,7 +1214,7 @@ bool is_field_var(ref Resolver r, ref Expr expr) {
     return false;
 }
 
-bool is_range(ref Expr expr) {
+private bool is_range(ref Expr expr) {
     return switch by expr.kind {
         ExprKind::Range (lo, hi) => true,
         default => false,
@@ -1215,7 +1222,7 @@ bool is_range(ref Expr expr) {
 }
 
 // A variable, or a part of one: these need a passing mode when handed to a function.
-bool is_place(ref Resolver r, ref Expr expr) {
+private bool is_place(ref Resolver r, ref Expr expr) {
     switch by expr.kind {
         ExprKind::SelfValue => { return true; }
         ExprKind::Path segments => {
@@ -1244,7 +1251,7 @@ bool is_place(ref Resolver r, ref Expr expr) {
 
 // The `mode` block that gives a mode to a variable written without one: the
 // innermost one that covers the variable. -1 if there is none.
-int covering(ref Resolver r, ref Expr expr) {
+private int covering(ref Resolver r, ref Expr expr) {
     String name = root(ref expr);
     if (ref name).len() == 0 {
         return -1;
@@ -1260,12 +1267,12 @@ int covering(ref Resolver r, ref Expr expr) {
 }
 
 // A variable written without a mode, outside any `mode` block that covers it.
-bool lacks_mode(ref Resolver r, ref Expr expr) {
+private bool lacks_mode(ref Resolver r, ref Expr expr) {
     return is_place(ref r, ref expr) && covering(ref r, ref expr) < 0;
 }
 
 // Remembers the mode a `mode` block gives to `expr`, if it is a covered variable.
-void record(borrow Resolver r, ref Expr expr) {
+private void record(borrow Resolver r, ref Expr expr) {
     if !is_place(ref r, ref expr) {
         return;
     }
@@ -1284,12 +1291,12 @@ void record(borrow Resolver r, ref Expr expr) {
 }
 
 // A variable that is stored somewhere else must say how: `Memory b = move a;`.
-void resolve_stored(borrow Resolver r, ref Expr value) {
+private void resolve_stored(borrow Resolver r, ref Expr value) {
     resolve_kept(borrow r, ref value, false);
 }
 
 // `under_heap`: the value stands directly after `heap`.
-void resolve_kept(borrow Resolver r, ref Expr value, copy bool under_heap) {
+private void resolve_kept(borrow Resolver r, ref Expr value, copy bool under_heap) {
     record(borrow r, ref value);
     if lacks_mode(ref r, ref value) {
         fail(borrow r, "a variable needs a mode here: write `move`, `copy`, `deep`, `ref` or `borrow` in front of it", copy value.span);
@@ -1299,7 +1306,7 @@ void resolve_kept(borrow Resolver r, ref Expr value, copy bool under_heap) {
 
 // Checks call arguments. `callee` is the function that is called, when it is known,
 // and -1 otherwise.
-void resolve_args(borrow Resolver r, ref List<Expr> args, copy int callee) {
+private void resolve_args(borrow Resolver r, ref List<Expr> args, copy int callee) {
     for (int i in 0..(ref args).len()) {
         ref Expr arg = ref args[i];
         bool has_wanted = callee >= 0 && i < (ref r.fns[callee].modes).len();
@@ -1350,7 +1357,7 @@ void resolve_args(borrow Resolver r, ref List<Expr> args, copy int callee) {
     }
 }
 
-void arg_count(borrow Resolver r, ref str what, copy int wanted, copy int given, copy Span span) {
+private void arg_count(borrow Resolver r, ref str what, copy int wanted, copy int given, copy Span span) {
     if wanted != given {
         String takes = plural(copy wanted, "argument");
         fail(borrow r, ref format "{what} takes {takes}, but {given} were given", copy span);
@@ -1359,7 +1366,7 @@ void arg_count(borrow Resolver r, ref str what, copy int wanted, copy int given,
 
 // `under_heap`: the expression stands directly after `heap`. A closure there keeps
 // what it captures in the allocation.
-void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
+private void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
     Span span = copy expr.span;
     switch by expr.kind {
         ExprKind::Int value => {}
@@ -1646,7 +1653,7 @@ void resolve_expr(borrow Resolver r, ref Expr expr, copy bool under_heap) {
 
 // The name of the variable a capture of a closure names, or an empty text if it is
 // not a capture as it should be.
-String capture_name(ref Expr capture) {
+private String capture_name(ref Expr capture) {
     switch by capture.kind {
         ExprKind::Passed (passing, inner) => {
             switch by inner.kind {
@@ -1664,7 +1671,7 @@ String capture_name(ref Expr capture) {
     return new String("");
 }
 
-bool captures_by_move(ref Expr capture) {
+private bool captures_by_move(ref Expr capture) {
     return switch by capture.kind {
         ExprKind::Passed (passing, inner) => passing == Mode::Move,
         default => false,
@@ -1672,7 +1679,7 @@ bool captures_by_move(ref Expr capture) {
 }
 
 // `owning`: the closure is made with `heap`.
-void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
+private void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
     resolve_moded_type(borrow r, copy closure.ret.passing, ref closure.ret.ty);
     // The body sees its parameters and what it captures, nothing else of the
     // function around it.
@@ -1753,7 +1760,7 @@ void resolve_closure(borrow Resolver r, ref Closure closure, copy bool owning) {
     cut(borrow r.outer_locals, copy reachable);
 }
 
-void resolve_init(borrow Resolver r, ref Type ty, ref List<FieldInit> fields, copy Span span) {
+private void resolve_init(borrow Resolver r, ref Type ty, ref List<FieldInit> fields, copy Span span) {
     for (int i in 0..(ref fields).len()) {
         resolve_stored(borrow r, ref fields[i].value);
     }
@@ -1809,7 +1816,7 @@ void resolve_init(borrow Resolver r, ref Type ty, ref List<FieldInit> fields, co
 // Resolves a name used as a value. `call` is the number of arguments when the name
 // is being called, and -1 otherwise. Gives the function that is called when it is
 // known, and -1 otherwise.
-int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span, copy int call) {
+private int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span, copy int call) {
     for (int i in 0..(ref segments).len()) {
         for (int k in 0..(ref segments[i].generics).len()) {
             resolve_type(borrow r, ref segments[i].generics[k]);
@@ -1946,7 +1953,7 @@ int value_path(borrow Resolver r, ref List<PathSegment> segments, copy Span span
     return method;
 }
 
-void resolve_pattern(borrow Resolver r, ref Pattern pattern) {
+private void resolve_pattern(borrow Resolver r, ref Pattern pattern) {
     switch by pattern.kind {
         PatternKind::Default => {}
         PatternKind::Binding name => {

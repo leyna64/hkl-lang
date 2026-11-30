@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_private/main.hkl:4:12: error: `secret` is private to its file: declare it `public` to use it here
+   |
+ 4 |     return secret();
+   |            ^^^^^^
+

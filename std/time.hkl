@@ -1,6 +1,6 @@
 // `std::time`: the clock.
 
-extern "C" {
+private extern "C" {
     int32 time_now(copy ptr<uint8> spec, copy int32 base) as "timespec_get" windows "_timespec64_get";
     int clock();
 }

@@ -1,4 +1,5 @@
-// From another file a namespace and its member must both be `public`.
+// From another file a namespace and its member must both be visible: in the same
+// package, neither may be `private`.
 import geo;
 
 int main() {

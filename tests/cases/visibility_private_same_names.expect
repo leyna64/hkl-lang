@@ -1,0 +1,6 @@
+check: 0
+tests/cases/visibility_private_same_names/main.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+11 22 100
+--- messages

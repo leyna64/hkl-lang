@@ -2,7 +2,7 @@
 import extra;
 
 public const int top = 100;
-const int secret = 42;
+private const int secret = 42;
 public const str word = "stop";
 
 public str classify(copy int n) {

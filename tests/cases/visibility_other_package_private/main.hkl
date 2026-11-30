@@ -1,0 +1,5 @@
+import shapes::area;
+
+int main() {
+    return secret();
+}

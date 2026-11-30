@@ -1,11 +1,11 @@
 check: 1
 --- messages
-tests/cases/listed_imports/main.hkl:1:1: error: the imported module has no public `private_one`
+tests/cases/listed_imports/main.hkl:1:1: error: `private_one` is private to its file: remove `private` to use it here
    |
  1 | import a::{f, Thing, private_one, missing}; import a::{g};
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-tests/cases/listed_imports/main.hkl:1:1: error: the imported module has no public `missing`
+tests/cases/listed_imports/main.hkl:1:1: error: the imported module has no `missing`
    |
  1 | import a::{f, Thing, private_one, missing}; import a::{g};
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

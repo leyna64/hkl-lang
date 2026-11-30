@@ -14,7 +14,7 @@ import token;
 import wide;
 
 // The value of a constant.
-enum Value {
+private enum Value {
     Wide Int,
     float Float,
     bool Bool,
@@ -24,7 +24,7 @@ enum Value {
     Nothing,
 }
 
-Value same_value(ref Value value) {
+private Value same_value(ref Value value) {
     return switch by value {
         Value::Int found => Value::Int(copy found),
         Value::Float found => Value::Float(copy found),
@@ -35,14 +35,14 @@ Value same_value(ref Value value) {
     };
 }
 
-bool is_nothing(ref Value value) {
+private bool is_nothing(ref Value value) {
     return switch by value {
         Value::Nothing => true,
         default => false,
     };
 }
 
-type Expander {
+private type Expander {
     Map<String, int> alias_at;
     List<AliasDecl> aliases;
     Map<String, int> const_at;
@@ -59,10 +59,11 @@ type Expander {
     // Such a name is the variable, even if a constant in a file that this one
     // cannot see has the same name.
     List<String> locals;
-    // For each constant in `consts`: the file it is declared in, and whether it is
-    // `public`.
+    // For each constant in `consts`: the file it is declared in, and who may use it.
     List<int> const_files;
-    List<bool> const_public;
+    List<Visibility> const_visibility;
+    // The package of every file.
+    List<int> file_packages;
     // What tells whether a file can see a constant; see `in_reach`.
     List<int> file_starts;
     List<List<FileImport>> imports;
@@ -72,7 +73,7 @@ type Expander {
 }
 
 // Where a name is in a table, or -1.
-int index_in(ref Map<String, int> table, ref str name) {
+private int index_in(ref Map<String, int> table, ref str name) {
     String key = new String(ref name);
     if !(ref table).contains(ref key) {
         return -1;
@@ -81,7 +82,7 @@ int index_in(ref Map<String, int> table, ref str name) {
     return index;
 }
 
-bool is_listed(ref List<String> names, ref str name) {
+private bool is_listed(ref List<String> names, ref str name) {
     for (int i in 0..(ref names).len()) {
         if (ref names[i]).equals(ref name) {
             return true;
@@ -90,12 +91,12 @@ bool is_listed(ref List<String> names, ref str name) {
     return false;
 }
 
-void fail(borrow Expander x, ref str message, copy Span span) {
+private void fail(borrow Expander x, ref str message, copy Span span) {
     (borrow x.diags).push(problem(ref message, copy span));
 }
 
 // By where they are; messages at the same place stay in the order they were found.
-void sort_diags(borrow List<Diag> diags) {
+private void sort_diags(borrow List<Diag> diags) {
     for (int i in 1..(ref diags).len()) {
         mut int at = copy i;
         while at > 0 && diags[at - 1].span.start > diags[at].span.start {
@@ -111,8 +112,12 @@ public List<Diag> expand(borrow Module module) {
     for (int i in 0..(ref module.file_starts).len()) {
         (borrow file_starts).push(copy module.file_starts[i]);
     }
+    mut List<int> file_packages = new List<int>();
+    for (int i in 0..(ref module.file_packages).len()) {
+        (borrow file_packages).push(copy module.file_packages[i]);
+    }
     mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0, new List<String>(),
-        new List<int>(), new List<bool>(), move file_starts, deep module.file_imports, copy module.builtin_file, 0);
+        new List<int>(), new List<Visibility>(), move file_packages, move file_starts, deep module.file_imports, copy module.builtin_file, 0);
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
             ItemKind::Alias decl => {
@@ -125,7 +130,7 @@ public List<Diag> expand(borrow Module module) {
                     (borrow x.consts).push(deep decl);
                     int file = file_of(ref x, copy module.items[i].span);
                     (borrow x.const_files).push(copy file);
-                    (borrow x.const_public).push(copy module.items[i].is_public);
+                    (borrow x.const_visibility).push(copy module.items[i].visibility);
                 }
             }
             default => {}
@@ -176,7 +181,7 @@ public List<Diag> expand(borrow Module module) {
 }
 
 // The constants that count, by where they are declared.
-void add_const_order(ref Expander x, borrow List<int> order) {
+private void add_const_order(ref Expander x, borrow List<int> order) {
     ref List<Entry<String, int>> entries = (ref x.const_at).entries();
     for (int i in 0..(ref entries).len()) {
         (borrow order).push(copy entries[i].value);
@@ -193,7 +198,7 @@ void add_const_order(ref Expander x, borrow List<int> order) {
 // ----- constants -----
 
 // The index of the file that a position belongs to.
-int file_of(ref Expander x, copy Span span) {
+private int file_of(ref Expander x, copy Span span) {
     mut int found = 0;
     for (int i in 0..(ref x.file_starts).len()) {
         if x.file_starts[i] <= span.start {
@@ -204,9 +209,9 @@ int file_of(ref Expander x, copy Span span) {
 }
 
 // Whether the file being gone through can see the constant `name`: it is declared
-// in this file, or it is `public` and this file imports it. The same rule as
+// in this file, or this file may use it and imports it. The same rule as
 // `out_of_reach` in resolve.hkl.
-bool in_reach(ref Expander x, ref str name) {
+private bool in_reach(ref Expander x, ref str name) {
     int at = index_in(ref x.const_at, ref name);
     if at < 0 {
         return false;
@@ -215,7 +220,7 @@ bool in_reach(ref Expander x, ref str name) {
     if file == x.current_file {
         return true;
     }
-    if !x.const_public[at] {
+    if !visible_from(copy x.const_visibility[at], copy file, copy x.current_file, ref x.file_packages) {
         return false;
     }
     if file == x.builtin_file || x.current_file >= (ref x.imports).len() {
@@ -240,7 +245,7 @@ bool in_reach(ref Expander x, ref str name) {
     return false;
 }
 
-Value value_of(borrow Expander x, ref str name, copy Span span) {
+private Value value_of(borrow Expander x, ref str name, copy Span span) {
     int known = index_in(ref x.value_at, ref name);
     if known >= 0 {
         return same_value(ref x.values[known]);
@@ -272,14 +277,14 @@ Value value_of(borrow Expander x, ref str name, copy Span span) {
 }
 
 // The numbers a whole-number type of this many bits can hold.
-Wide lowest(copy int bits, copy bool signed) {
+private Wide lowest(copy int bits, copy bool signed) {
     if !signed {
         return wide(0);
     }
     return new Wide(true, 0, (1 as uint64) << ((bits - 1) as uint64));
 }
 
-Wide highest(copy int bits, copy bool signed) {
+private Wide highest(copy int bits, copy bool signed) {
     if signed {
         return wide(((1 as uint64) << ((bits - 1) as uint64)) - 1);
     }
@@ -290,7 +295,7 @@ Wide highest(copy int bits, copy bool signed) {
 }
 
 // How many bits a whole-number type has, or 0 for another type.
-int whole_bits(copy Prim prim) {
+private int whole_bits(copy Prim prim) {
     return switch by prim {
         Prim::Int8 => 8,
         Prim::Int16 => 16,
@@ -305,16 +310,16 @@ int whole_bits(copy Prim prim) {
     };
 }
 
-bool is_signed(copy Prim prim) {
+private bool is_signed(copy Prim prim) {
     return prim == Prim::Int8 || prim == Prim::Int16 || prim == Prim::Int32 || prim == Prim::Int || prim == Prim::Int64;
 }
 
-bool is_float_type(copy Prim prim) {
+private bool is_float_type(copy Prim prim) {
     return prim == Prim::Float || prim == Prim::Float16 || prim == Prim::Float32 || prim == Prim::Float64;
 }
 
 // Checks that a value is one the declared type of a constant can hold.
-Value fit(borrow Expander x, ref Value value, ref VarDecl decl) {
+private Value fit(borrow Expander x, ref Value value, ref VarDecl decl) {
     mut Prim prim = Prim::Void;
     switch by decl.ty.kind {
         TypeKind::Primitive found => { prim = copy found; }
@@ -385,10 +390,10 @@ Value fit(borrow Expander x, ref Value value, ref VarDecl decl) {
     return Value::Nothing;
 }
 
-const str unknown = "a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here";
+private const str unknown = "a constant must be known when the program is compiled: only literals, other constants, arithmetic and comparisons are allowed here";
 
 // The name of the constant an expression is, or an empty text.
-String const_name(ref Expander x, ref Expr expr) {
+private String const_name(ref Expander x, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Path segments => {
             if (ref segments).len() == 1 && index_in(ref x.const_at, ref segments[0].name) >= 0 && !(ref x.locals).contains(ref segments[0].name) {
@@ -400,7 +405,7 @@ String const_name(ref Expander x, ref Expr expr) {
     return new String("");
 }
 
-Value from_checked(copy Wide? result) {
+private Value from_checked(copy Wide? result) {
     switch by result {
         some found => { return Value::Int(copy found); }
         none => {}
@@ -409,7 +414,7 @@ Value from_checked(copy Wide? result) {
 }
 
 // Works out an expression while the program is compiled.
-Value eval(borrow Expander x, ref Expr expr) {
+private Value eval(borrow Expander x, ref Expr expr) {
     Span span = copy expr.span;
     switch by expr.kind {
         ExprKind::Int value => { return Value::Int(wide(copy value)); }
@@ -528,7 +533,7 @@ Value eval(borrow Expander x, ref Expr expr) {
 }
 
 // What a binary operator makes of two values.
-Value combine(borrow Expander x, copy BinOp op, ref Value left, ref Value right, copy Span span) {
+private Value combine(borrow Expander x, copy BinOp op, ref Value left, ref Value right, copy Span span) {
     switch by left {
         Value::Int a => {
             switch by right {
@@ -592,7 +597,7 @@ Value combine(borrow Expander x, copy BinOp op, ref Value left, ref Value right,
     return Value::Nothing;
 }
 
-Value int_op(borrow Expander x, copy BinOp op, copy Wide a, copy Wide b, copy Span span) {
+private Value int_op(borrow Expander x, copy BinOp op, copy Wide a, copy Wide b, copy Span span) {
     if (op == BinOp::Div || op == BinOp::Rem) && wide_is_zero(copy b) {
         fail(borrow x, "this divides by zero", copy span);
         return Value::Nothing;
@@ -619,7 +624,7 @@ Value int_op(borrow Expander x, copy BinOp op, copy Wide a, copy Wide b, copy Sp
     };
 }
 
-Value float_op(copy BinOp op, copy float a, copy float b) {
+private Value float_op(copy BinOp op, copy float a, copy float b) {
     return switch by op {
         BinOp::Add => Value::Float(a + b),
         BinOp::Sub => Value::Float(a - b),
@@ -638,7 +643,7 @@ Value float_op(copy BinOp op, copy float a, copy float b) {
 // The expression that stands for a constant where it is used: its value, with the
 // type the constant was declared with. It is pushed on `out`; false if the constant
 // has no value.
-bool literal(borrow Expander x, ref str name, copy Span span, borrow List<Expr> out) {
+private bool literal(borrow Expander x, ref str name, copy Span span, borrow List<Expr> out) {
     Value value = value_of(borrow x, ref name, copy span);
     int at = index_in(ref x.const_at, ref name);
     if is_nothing(ref value) || at < 0 {
@@ -665,7 +670,7 @@ bool literal(borrow Expander x, ref str name, copy Span span, borrow List<Expr> 
 
 // A number with the type of the constant it is the value of. The cast keeps the
 // declared type: an `int8` constant stays an `int8`.
-Expr typed_number(ref Expander x, copy int at, move Expr number, copy bool negative, copy Span span) {
+private Expr typed_number(ref Expander x, copy int at, move Expr number, copy bool negative, copy Span span) {
     mut Type declared = deep x.consts[at].ty;
     declared.span = copy span;
     if negative {
@@ -677,7 +682,7 @@ Expr typed_number(ref Expander x, copy int at, move Expr number, copy bool negat
 
 // ----- aliases -----
 
-bool is_lifetime_type(ref Type ty) {
+private bool is_lifetime_type(ref Type ty) {
     return switch by ty.kind {
         TypeKind::Lifetime name => true,
         default => false,
@@ -685,7 +690,7 @@ bool is_lifetime_type(ref Type ty) {
 }
 
 // Puts the generic arguments of an alias into the type it stands for.
-type Substituter {
+private type Substituter {
     List<String> params;
     List<Type> args;
 }
@@ -715,7 +720,7 @@ extend Substituter with TypeWalker {
 
 // Gives a type and everything in it the position where the alias was used, so that
 // messages point there and not at the declaration of the alias.
-type Retargeter {
+private type Retargeter {
     Span span;
 }
 
@@ -727,7 +732,7 @@ extend Retargeter with TypeWalker {
 }
 
 // The type an alias stands for when it is used with these generic arguments.
-Type? alias_target(borrow Expander x, ref str name, ref List<Type> args, copy Span span, copy int depth) {
+private Type? alias_target(borrow Expander x, ref str name, ref List<Type> args, copy Span span, copy int depth) {
     int at = index_in(ref x.alias_at, ref name);
     if at < 0 {
         return none;
@@ -771,14 +776,14 @@ extend Expander with TypeWalker {
     }
 }
 
-void expand_types(borrow Expander x, borrow List<Type> types) {
+private void expand_types(borrow Expander x, borrow List<Type> types) {
     for (int i in 0..(ref types).len()) {
         expand_type(borrow x, borrow types[i]);
     }
 }
 
 // What a type is, as far as this pass cares.
-int type_shape(ref Type ty) {
+private int type_shape(ref Type ty) {
     return switch by ty.kind {
         TypeKind::Path path => 0,
         TypeKind::ArrayNamed (held, length) => 1,
@@ -786,7 +791,7 @@ int type_shape(ref Type ty) {
     };
 }
 
-void expand_type(borrow Expander x, borrow Type ty) {
+private void expand_type(borrow Expander x, borrow Type ty) {
     Span span = copy ty.span;
     int shape = type_shape(ref ty);
     if shape == 2 {
@@ -882,7 +887,7 @@ void expand_type(borrow Expander x, borrow Type ty) {
 
 // The first part of a path in an expression or a pattern: `Alias::new`,
 // `Alias::Variant`.
-void head(borrow Expander x, borrow String name, borrow List<Type> generics, copy Span span) {
+private void head(borrow Expander x, borrow String name, borrow List<Type> generics, copy Span span) {
     expand_types(borrow x, borrow generics);
     if index_in(ref x.alias_at, ref name) < 0 {
         return;
@@ -910,18 +915,18 @@ void head(borrow Expander x, borrow String name, borrow List<Type> generics, cop
     }
 }
 
-void head_of_segment(borrow Expander x, borrow PathSegment segment, copy Span span) {
+private void head_of_segment(borrow Expander x, borrow PathSegment segment, copy Span span) {
     head(borrow x, borrow segment.name, borrow segment.generics, copy span);
 }
 
-void head_of_path(borrow Expander x, borrow TypePath path, copy Span span) {
+private void head_of_path(borrow Expander x, borrow TypePath path, copy Span span) {
     // The first name is taken out while it is looked at, and put back.
     mut String first = replace(borrow path.segments[0], new String(""));
     head(borrow x, borrow first, borrow path.generics, copy span);
     path.segments[0] = move first;
 }
 
-void expand_block(borrow Expander x, borrow Block block) {
+private void expand_block(borrow Expander x, borrow Block block) {
     for (int i in 0..(ref block.stmts).len()) {
         switch by borrow block.stmts[i] {
             Stmt::Let decl => {
@@ -933,7 +938,7 @@ void expand_block(borrow Expander x, borrow Block block) {
     }
 }
 
-void expand_var(borrow Expander x, borrow VarDecl decl) {
+private void expand_var(borrow Expander x, borrow VarDecl decl) {
     expand_type(borrow x, borrow decl.ty);
     switch by borrow decl.init {
         some init => { expand_expr(borrow x, borrow init); }
@@ -941,7 +946,7 @@ void expand_var(borrow Expander x, borrow VarDecl decl) {
     }
 }
 
-void expand_pattern(borrow Expander x, borrow Pattern pattern) {
+private void expand_pattern(borrow Expander x, borrow Pattern pattern) {
     Span span = copy pattern.span;
     switch by borrow pattern.kind {
         PatternKind::Variant (path, parts) => {
@@ -979,13 +984,13 @@ void expand_pattern(borrow Expander x, borrow Pattern pattern) {
     }
 }
 
-void expand_exprs(borrow Expander x, borrow List<Expr> exprs) {
+private void expand_exprs(borrow Expander x, borrow List<Expr> exprs) {
     for (int i in 0..(ref exprs).len()) {
         expand_expr(borrow x, borrow exprs[i]);
     }
 }
 
-void expand_params(borrow Expander x, borrow List<Param> params) {
+private void expand_params(borrow Expander x, borrow List<Param> params) {
     for (int i in 0..(ref params).len()) {
         switch by borrow params[i].kind {
             ParamKind::Named (ty, name) => {
@@ -997,7 +1002,7 @@ void expand_params(borrow Expander x, borrow List<Param> params) {
     }
 }
 
-void expand_expr(borrow Expander x, borrow Expr expr) {
+private void expand_expr(borrow Expander x, borrow Expr expr) {
     Span span = copy expr.span;
     // A constant, with or without a mode in front, is its value.
     mut String named = const_name(ref x, ref expr);
@@ -1162,7 +1167,7 @@ void expand_expr(borrow Expander x, borrow Expr expr) {
     }
 }
 
-bool is_passed(ref Expr expr) {
+private bool is_passed(ref Expr expr) {
     return switch by expr.kind {
         ExprKind::Passed (passing, inner) => true,
         default => false,
@@ -1176,7 +1181,7 @@ bool is_passed(ref Expr expr) {
 //
 // The parts made here get places of their own, which no part of the program has: the
 // stages after this one tell expressions apart by where they are.
-ExprKind build_text(move List<FormatPart> given, copy Span span) {
+private ExprKind build_text(move List<FormatPart> given, copy Span span) {
     mut List<FormatPart> parts = move given;
     int start = copy span.start;
     String name = format "format__{start}";
@@ -1211,29 +1216,29 @@ ExprKind build_text(move List<FormatPart> given, copy Span span) {
 }
 
 // A place of its own for a part that `format` makes.
-Span placed(copy Span span, copy int offset) {
+private Span placed(copy Span span, copy int offset) {
     return new Span(span.start + offset, span.start + offset);
 }
 
-Type string_type(copy Span span) {
+private Type string_type(copy Span span) {
     mut List<String> segments = new List<String>();
     (borrow segments).push(new String("String"));
     return new Type(TypeKind::Path(new TypePath(move segments, new List<Type>())), placed(copy span, 0));
 }
 
 // The variable the text is built in.
-Expr text_var(ref str name, copy Span span, copy int offset) {
+private Expr text_var(ref str name, copy Span span, copy int offset) {
     mut List<PathSegment> segments = new List<PathSegment>();
     (borrow segments).push(new PathSegment(new String(ref name), new List<Type>()));
     return new Expr(ExprKind::Path(move segments), placed(copy span, copy offset));
 }
 
-Expr borrowed_text(ref str name, copy Span span) {
+private Expr borrowed_text(ref str name, copy Span span) {
     return new Expr(ExprKind::Passed(Mode::Borrow, heap text_var(ref name, copy span, 3)), placed(copy span, 4));
 }
 
 // The names a pattern gives to parts of the value it matches.
-void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
+private void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
     switch by pattern.kind {
         PatternKind::Binding name => { (borrow out).push(new String(ref name)); }
         PatternKind::Variant (path, parts) => {
@@ -1251,7 +1256,7 @@ void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
     }
 }
 
-void expand_function(borrow Expander x, borrow FnDecl decl) {
+private void expand_function(borrow Expander x, borrow FnDecl decl) {
     x.locals = new List<String>();
     // The live values of a routine are variables of it.
     switch by borrow decl.as_routine {
@@ -1289,14 +1294,14 @@ void expand_function(borrow Expander x, borrow FnDecl decl) {
     }
 }
 
-void expand_functions(borrow Expander x, borrow List<FnDecl> functions) {
+private void expand_functions(borrow Expander x, borrow List<FnDecl> functions) {
     for (int i in 0..(ref functions).len()) {
         expand_function(borrow x, borrow functions[i]);
     }
 }
 
 // Puts constants and aliases into one declaration.
-void expand_item(borrow Expander x, borrow Item item) {
+private void expand_item(borrow Expander x, borrow Item item) {
     x.current_file = file_of(ref x, copy item.span);
     switch by borrow item.kind {
         ItemKind::Import decl => {}
@@ -1332,7 +1337,7 @@ void expand_item(borrow Expander x, borrow Item item) {
 
 // What an `auto` method is written for: a `type` with its fields, or an enum with
 // its variants and how many values each carries.
-type Shape {
+private type Shape {
     bool is_enum;
     // The name the type has inside the compiler.
     String name;
@@ -1343,7 +1348,7 @@ type Shape {
 extend Shape with Deepcopy auto;
 
 // What is known about the `type` or `enum` with a name, if there is one.
-Shape? shape_of(ref Module module, ref str name) {
+private Shape? shape_of(ref Module module, ref str name) {
     mut int type_at = -1;
     mut int enum_at = -1;
     for (int i in 0..(ref module.items).len()) {
@@ -1387,7 +1392,7 @@ Shape? shape_of(ref Module module, ref str name) {
 }
 
 // The interface with `auto` methods that has a name: where it is declared, or -1.
-int auto_interface(ref Module module, ref str name) {
+private int auto_interface(ref Module module, ref str name) {
     mut int found = -1;
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
@@ -1405,7 +1410,7 @@ int auto_interface(ref Module module, ref str name) {
 // Writes the methods of every `extend Type with Interface auto;` whose interface says
 // how: the `auto` methods of the interface, with their loops over the fields replaced
 // by one copy of the body for every field of the type.
-void write_autos(borrow Module module, borrow List<Diag> diags) {
+private void write_autos(borrow Module module, borrow List<Diag> diags) {
     // First what is to be written, then the declarations that get it.
     mut List<int> targets = new List<int>();
     mut List<List<FnDecl>> written_methods = new List<List<FnDecl>>();
@@ -1451,7 +1456,7 @@ void write_autos(borrow Module module, borrow List<Diag> diags) {
 }
 
 // The name of the type a type path names, or an empty text if the type is not a path.
-String path_name(ref Type ty) {
+private String path_name(ref Type ty) {
     switch by ty.kind {
         TypeKind::Path path => { return new String(ref path.segments[0]); }
         default => {}
@@ -1461,7 +1466,7 @@ String path_name(ref Type ty) {
 
 // The methods of one `extend Type with Interface auto;`, added to `methods`. False if
 // the interface does not say how they are written, or they cannot be.
-bool write_auto(ref Module module, copy Span span, ref ExtendDecl decl, borrow List<FnDecl> methods, borrow List<Written> written, borrow List<Diag> diags) {
+private bool write_auto(ref Module module, copy Span span, ref ExtendDecl decl, borrow List<FnDecl> methods, borrow List<Written> written, borrow List<Diag> diags) {
     mut String wanted = new String("");
     switch by decl.implements {
         some interface_type => { wanted = path_name(ref interface_type); }
@@ -1523,13 +1528,13 @@ bool write_auto(ref Module module, copy Span span, ref ExtendDecl decl, borrow L
     return true;
 }
 
-Expr itself(copy Span span) {
+private Expr itself(copy Span span) {
     return new Expr(ExprKind::SelfValue, copy span);
 }
 
 // Replaces the uses of the loop variable in one copy of the body of a loop over the
 // fields: `field.name` by the name, `field.value` by the place of the field.
-type PartWriter {
+private type PartWriter {
     String loop_var;
     String label;
     Expr place;
@@ -1580,11 +1585,11 @@ extend PartWriter with ExprVisitor {
 // method body would be in the same place as every other copy, so each one is moved:
 // its expressions keep where they start, which is what messages show, and end
 // somewhere no real expression ends.
-type Respanner {
+private type Respanner {
     int copy_number;
 }
 
-const int mark = 1048576;
+private const int mark = 1048576;
 
 extend Respanner with ExprVisitor {
     bool visit(borrow self, borrow Expr expr) {
@@ -1596,7 +1601,7 @@ extend Respanner with ExprVisitor {
 }
 
 // Turns every loop over the fields into its body, once per field.
-type FieldLooper {
+private type FieldLooper {
     Shape shape;
     String type_name;
     // Where the `extend` is.
@@ -1608,7 +1613,7 @@ type FieldLooper {
 }
 
 // One copy of the body of a loop over the fields, for one field.
-Stmt copy_for(borrow FieldLooper looper, ref Block inner, ref str loop_var, move Expr place, ref str label, move String what, copy Span span) {
+private Stmt copy_for(borrow FieldLooper looper, ref Block inner, ref str loop_var, move Expr place, ref str label, move String what, copy Span span) {
     mut Block copied = deep inner;
     mut PartWriter writer = new PartWriter(new String(ref loop_var), new String(ref label), move place, new List<Diag>());
     walk_block(borrow writer, borrow copied);
@@ -1676,7 +1681,7 @@ extend FieldLooper with ExprVisitor {
 }
 
 // Puts in the names an `auto` method knows the type by.
-type Namer {
+private type Namer {
     Shape shape;
     String type_name;
 }
@@ -1724,7 +1729,7 @@ extend Namer with ExprVisitor {
 }
 
 // Turns the body of an `auto` method into the body for one type.
-void instantiate(borrow Block body, ref Shape shape, ref str type_name, copy Span at, borrow List<Written> written, borrow List<Diag> diags) {
+private void instantiate(borrow Block body, ref Shape shape, ref str type_name, copy Span at, borrow List<Written> written, borrow List<Diag> diags) {
     // Every loop over the fields becomes its body, once per field.
     mut FieldLooper looper = new FieldLooper(deep shape, new String(ref type_name), copy at, (ref written).len(), new List<Written>(), new List<Diag>());
     walk_block(borrow looper, borrow body);
@@ -1771,7 +1776,7 @@ public int stack_size_of(ref Expr spec) {
 
 // Whether the size of the stack of a routine is a whole number, once constants are
 // put in.
-bool has_stack_size(ref Expr spec) {
+private bool has_stack_size(ref Expr spec) {
     switch by spec.kind {
         ExprKind::Int size => { return true; }
         ExprKind::Cast (value, ty) => { return has_stack_size(ref value); }

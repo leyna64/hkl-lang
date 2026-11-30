@@ -1,3 +1,3 @@
-extern "C" { public int puts(copy ptr<uint8> text); }
+private extern "C" { public int puts(copy ptr<uint8> text); }
 public ptr<uint8> text() { return str_start("x"); }
 public int other() { return 1; }

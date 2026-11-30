@@ -98,7 +98,7 @@ public void map_set(borrow TyMap map, ref str name, move Ty ty) {
 
 // ----- how a type is written -----
 
-void show_list(ref List<Ty> items, borrow String out) {
+private void show_list(ref List<Ty> items, borrow String out) {
     for (int i in 0..(ref items).len()) {
         if i > 0 {
             (borrow out).push_str(", ");
@@ -153,7 +153,7 @@ public Ty routine_code_ty(ref Ty ty) {
 }
 
 // What a `live<...>` holds: `live<float, int>` keeps a pair.
-void show_live(ref Ty shown, borrow String out) {
+private void show_live(ref Ty shown, borrow String out) {
     switch by shown {
         Ty::Tuple items => {
             if (ref items).len() > 1 {
@@ -474,7 +474,7 @@ public bool is_number(ref Ty ty) {
 }
 
 // Whether `from` converts to `to` without `as`: same kind of number, not narrower.
-bool widens(copy Prim from, copy Prim to) {
+private bool widens(copy Prim from, copy Prim to) {
     if int_bits(copy from) > 0 && int_bits(copy to) > 0 {
         return int_signed(copy from) == int_signed(copy to) && int_bits(copy from) <= int_bits(copy to);
     }
@@ -486,7 +486,7 @@ bool widens(copy Prim from, copy Prim to) {
 
 // The name of an enum or a variant of it that an option of a `dynamic` names, or an
 // empty text.
-str option_name(ref Ty option) {
+private str option_name(ref Ty option) {
     switch by option {
         Ty::Named (name, args) => { return (ref name).as_str(); }
         Ty::Variant (name, variant) => { return (ref name).as_str(); }
@@ -495,7 +495,7 @@ str option_name(ref Ty option) {
     return "";
 }
 
-bool all_assignable(ref List<Ty> expected, ref List<Ty> actual) {
+private bool all_assignable(ref List<Ty> expected, ref List<Ty> actual) {
     if (ref expected).len() != (ref actual).len() {
         return false;
     }
@@ -658,7 +658,7 @@ public bool assignable(ref Ty expected, ref Ty actual) {
     return false;
 }
 
-bool all_settled(ref List<Ty> items) {
+private bool all_settled(ref List<Ty> items) {
     for (int i in 0..(ref items).len()) {
         if !settled(ref items[i]) {
             return false;
@@ -713,7 +713,7 @@ public Ty? unify(ref Ty a, ref Ty b) {
     return none;
 }
 
-List<Ty> subst_each(ref List<Ty> items, ref TyMap map) {
+private List<Ty> subst_each(ref List<Ty> items, ref TyMap map) {
     mut List<Ty> out = new List<Ty>();
     for (int i in 0..(ref items).len()) {
         (borrow out).push(subst(ref items[i], ref map));
@@ -742,7 +742,7 @@ public Ty subst(ref Ty ty, ref TyMap map) {
     };
 }
 
-Ty subst_param(ref Ty ty, ref str name, ref TyMap map) {
+private Ty subst_param(ref Ty ty, ref str name, ref TyMap map) {
     int at = map_index(ref map, ref name);
     if at >= 0 {
         return deep map.types[at];
@@ -750,7 +750,7 @@ Ty subst_param(ref Ty ty, ref str name, ref TyMap map) {
     return deep ty;
 }
 
-void bind_each(ref List<Ty> patterns, ref List<Ty> actuals, borrow TyMap map) {
+private void bind_each(ref List<Ty> patterns, ref List<Ty> actuals, borrow TyMap map) {
     for (int i in 0..(ref patterns).len()) {
         if i < (ref actuals).len() {
             bind(ref patterns[i], ref actuals[i], borrow map);
@@ -933,7 +933,7 @@ public Bounds bounds_of(ref List<GenericParam> generics) {
     return out;
 }
 
-bool any_mentions(ref List<Ty> items, ref Ty wanted) {
+private bool any_mentions(ref List<Ty> items, ref Ty wanted) {
     for (int i in 0..(ref items).len()) {
         if mentions(ref items[i], ref wanted) {
             return true;
@@ -977,7 +977,7 @@ public Ty concrete(ref Ty ty) {
     return deep ty;
 }
 
-void params_in_each(ref List<Ty> items, borrow List<String> out) {
+private void params_in_each(ref List<Ty> items, borrow List<String> out) {
     for (int i in 0..(ref items).len()) {
         params_in(ref items[i], borrow out);
     }

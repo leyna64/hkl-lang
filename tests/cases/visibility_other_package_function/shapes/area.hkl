@@ -1,0 +1,36 @@
+// The package `shapes`, a dependency of the package of main.hkl. Names without a
+// word are seen by the files of `shapes` only; `public` ones by everyone.
+import helpers;
+
+public int area(copy int w, copy int h) { return scale(w * h); }
+
+int helper() { return 1; }
+
+private int secret() { return 2; }
+
+public type Rect {
+    public int w;
+    int h;
+}
+
+extend Rect {
+    public Rect new(copy int w, copy int h) { return Rect { w = copy w; h = copy h; }; }
+    public int size(ref self) { return area(copy self.w, copy self.h); }
+    int inner_size(ref self) { return self.w * self.h; }
+}
+
+public type Square {
+    int side;
+}
+
+public namespace units {
+    public int metre() { return 100; }
+    int foot() { return 30; }
+}
+
+namespace hidden {
+    public int one() { return 1; }
+}
+
+public const int corners = 4;
+const int edges = 4;

@@ -1,0 +1,22 @@
+// The files of this case are one package. Without a word a name would be seen by
+// main.hkl; `private` keeps it in this file.
+private int helper() { return 1; }
+
+public int shown() { return helper() + 1; }
+
+public type Point {
+    private int x;
+    int y;
+}
+
+extend Point {
+    public Point new(copy int y) { return Point { x = 0; y = copy y; }; }
+    private int secret(ref self) { return self.x; }
+    int open(ref self) { return (ref self).secret() + self.y; }
+}
+
+private type Hidden {
+    int z;
+}
+
+private const int limit = 3;

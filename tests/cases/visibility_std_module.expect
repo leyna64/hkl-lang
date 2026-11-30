@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_std_module.hkl:5:5: error: `Pipe` is private to its file: declare it `public` to use it here
+   |
+ 5 |     Pipe<int> p;
+   |     ^^^^^^^^^
+

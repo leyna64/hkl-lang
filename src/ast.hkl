@@ -28,7 +28,7 @@ public Diag warning(ref str message, copy Span span) {
 // `area__m3__shapes__geo` is `area` in the namespace `geo` of the module `shapes`,
 // which is file 3. Messages show such a name the way a program writes it.
 
-bool is_name_byte(copy uint8 b) {
+private bool is_name_byte(copy uint8 b) {
     return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
 }
 
@@ -94,7 +94,7 @@ public String qualified_name(ref str name, copy int here) {
     return out;
 }
 
-bool has_text(ref List<String> texts, ref str wanted) {
+private bool has_text(ref List<String> texts, ref str wanted) {
     for (int i in 0..(ref texts).len()) {
         if (ref texts[i]).equals(ref wanted) {
             return true;
@@ -171,6 +171,9 @@ public type Module {
     public List<List<FileImport>> file_imports;
     // For each file, the name shown in messages.
     public List<String> file_names;
+    // For each file, the package it belongs to: the same number for the files of one
+    // package, -1 for the standard library. Empty for a program read from a single text.
+    public List<int> file_packages;
     // The file that holds the built-in declarations, which every file sees, or -1.
     public int builtin_file;
     // The pieces of code that `extend ... auto;` wrote, in the order they were made.
@@ -194,7 +197,7 @@ public type FileImport {
 
 // The module of a single text that starts at `base`.
 public Module module_of(move List<Item> items) {
-    return new Module(move items, new List<int>(), new List<List<FileImport>>(), new List<String>(), -1, new List<Written>());
+    return new Module(move items, new List<int>(), new List<List<FileImport>>(), new List<String>(), new List<int>(), -1, new List<Written>());
 }
 
 // A module with other declarations, for the same files as `like`.
@@ -211,11 +214,81 @@ public Module module_like(ref Module like, move List<Item> items, move List<Writ
     for (int i in 0..(ref like.file_names).len()) {
         (borrow file_names).push(new String(ref like.file_names[i]));
     }
-    return new Module(move items, move file_starts, move file_imports, move file_names, copy like.builtin_file, move written);
+    mut List<int> file_packages = new List<int>();
+    for (int i in 0..(ref like.file_packages).len()) {
+        (borrow file_packages).push(copy like.file_packages[i]);
+    }
+    return new Module(move items, move file_starts, move file_imports, move file_names, move file_packages, copy like.builtin_file, move written);
+}
+
+// Who may use a declaration: its own file (`private`), the files of its package (no
+// word), or every file (`public`).
+public enum Visibility {
+    Private,
+    Package,
+    Public,
+}
+
+// The word a program writes for a visibility; empty for none.
+public str visibility_word(copy Visibility visibility) {
+    return switch by visibility {
+        Visibility::Private => "private",
+        Visibility::Package => "",
+        Visibility::Public => "public",
+    };
+}
+
+// The narrower of two visibilities: a member of a namespace is seen only where the
+// namespace is seen too.
+Visibility narrower(copy Visibility first, copy Visibility second) {
+    if first == Visibility::Private || second == Visibility::Private {
+        return Visibility::Private;
+    }
+    if first == Visibility::Package || second == Visibility::Package {
+        return Visibility::Package;
+    }
+    return Visibility::Public;
+}
+
+// The rest of this part is for the stages of the compiler only, so it has no word.
+
+// Whether two files belong to the same package. `packages` has the package of every
+// file; a file it does not know is in the same package as every other.
+bool same_package(ref List<int> packages, copy int first, copy int second) {
+    int count = (ref packages).len();
+    if first < 0 || second < 0 || first >= count || second >= count {
+        return true;
+    }
+    return packages[first] == packages[second];
+}
+
+// Whether code in the file `here` may use a declaration of the file `owner`.
+bool visible_from(copy Visibility visibility, copy int owner, copy int here, ref List<int> packages) {
+    if owner == here {
+        return true;
+    }
+    return switch by visibility {
+        Visibility::Private => false,
+        Visibility::Package => same_package(ref packages, copy owner, copy here),
+        Visibility::Public => true,
+    };
+}
+
+// Why something that cannot be used from the file `here` cannot: `what` is how the
+// message names it, such as "`area`" or "the field `x` of `Point`".
+String hidden_message(ref str what, copy Visibility visibility, copy int owner, copy int here, ref List<int> packages) {
+    bool together = same_package(ref packages, copy owner, copy here);
+    if visibility == Visibility::Private && together {
+        return format "{what} is private to its file: remove `private` to use it here";
+    }
+    if visibility == Visibility::Private {
+        return format "{what} is private to its file: declare it `public` to use it here";
+    }
+    return format "{what} belongs to another package: declare it `public` to use it here";
 }
 
 public type Item {
-    public bool is_public;
+    public Visibility visibility;
     public ItemKind kind;
     public Span span;
 }
@@ -268,7 +341,7 @@ public type TypeDecl {
 }
 
 public type Field {
-    public bool is_public;
+    public Visibility visibility;
     public Type ty;
     public String name;
     public Span span;
@@ -343,7 +416,7 @@ public type Routine {
 }
 
 public type FnDecl {
-    public bool is_public;
+    public Visibility visibility;
     public RetSpec ret;
     public String name;
     public List<GenericParam> generics;
@@ -436,6 +509,7 @@ public type TypePath {
 }
 
 extend Mode with Deepcopy auto;
+extend Visibility with Deepcopy auto;
 extend FileImport with Deepcopy auto;
 extend Item with Deepcopy auto;
 extend ItemKind with Deepcopy auto;

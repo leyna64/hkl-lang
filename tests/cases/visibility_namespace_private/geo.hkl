@@ -1,0 +1,7 @@
+namespace plain {
+    private int hidden() { return 10; }
+}
+
+private namespace closed {
+    public int four() { return 4; }
+}

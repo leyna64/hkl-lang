@@ -15,7 +15,7 @@ public int double_area(ref Rect rect) {
     return twice((ref rect).area());
 }
 
-// Not `public`: only this file can call it.
-int twice(copy int n) {
+// `private`: only this file can call it.
+private int twice(copy int n) {
     return n * 2;
 }

@@ -10,9 +10,9 @@ public type Wide {
     public uint64 lo;
 }
 
-const uint64 top_bit = 0x8000000000000000;
-const uint64 all_bits = 0xFFFFFFFFFFFFFFFF;
-const uint64 low_half = 0xFFFFFFFF;
+private const uint64 top_bit = 0x8000000000000000;
+private const uint64 all_bits = 0xFFFFFFFFFFFFFFFF;
+private const uint64 low_half = 0xFFFFFFFF;
 
 public Wide wide(copy uint64 value) {
     return new Wide(false, 0, copy value);
@@ -27,7 +27,7 @@ public Wide wide_from_int(copy int value) {
 }
 
 // The number with this sign and size, or `none` if it is out of range.
-Wide? in_range(copy bool negative, copy uint64 hi, copy uint64 lo) {
+private Wide? in_range(copy bool negative, copy uint64 hi, copy uint64 lo) {
     if hi == 0 && lo == 0 {
         return new Wide(false, 0, 0);
     }
@@ -37,7 +37,7 @@ Wide? in_range(copy bool negative, copy uint64 hi, copy uint64 lo) {
     return none;
 }
 
-bool size_less(copy Wide a, copy Wide b) {
+private bool size_less(copy Wide a, copy Wide b) {
     return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo);
 }
 
@@ -114,7 +114,7 @@ public Wide? wide_mul(copy Wide a, copy Wide b) {
 
 // The sizes of two numbers divided: how often the second goes into the first, and
 // what is left over. The second is not zero.
-Wide size_divide(copy Wide a, copy Wide b, borrow Wide left) {
+private Wide size_divide(copy Wide a, copy Wide b, borrow Wide left) {
     mut uint64 quotient_hi = 0;
     mut uint64 quotient_lo = 0;
     mut uint64 rest_hi = 0;
@@ -157,7 +157,7 @@ public Wide? wide_rem(copy Wide a, copy Wide b) {
 
 // The 128 bits of a number the way a machine holds it: a negative number as the
 // complement of its size plus one.
-Wide to_bits(copy Wide a) {
+private Wide to_bits(copy Wide a) {
     if !a.negative {
         return new Wide(false, copy a.hi, copy a.lo);
     }
@@ -166,7 +166,7 @@ Wide to_bits(copy Wide a) {
     return new Wide(false, wrapping_add(~a.hi, copy carry), copy lo);
 }
 
-Wide from_bits(copy uint64 hi, copy uint64 lo) {
+private Wide from_bits(copy uint64 hi, copy uint64 lo) {
     if hi < top_bit {
         return new Wide(false, copy hi, copy lo);
     }
@@ -199,7 +199,7 @@ public Wide wide_not(copy Wide a) {
 }
 
 // How far a number says to shift, if it is a distance: 0 to 127.
-int shift_distance(copy Wide by_bits) {
+private int shift_distance(copy Wide by_bits) {
     if by_bits.negative || by_bits.hi != 0 || by_bits.lo >= 128 {
         return -1;
     }

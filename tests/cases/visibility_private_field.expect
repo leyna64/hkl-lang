@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_field/main.hkl:6:18: error: the field `x` of `Point` is private to its file: remove `private` to use it here
+   |
+ 6 |     return p.y + p.x;
+   |                  ^^^
+

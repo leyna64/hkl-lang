@@ -16,7 +16,7 @@ public bool cancelled() {
 // A whole number that several tasks read and change at once. Every change happens
 // as a whole: no task sees it half done, and none is lost.
 public type Atomic {
-    Cell<int> value;
+    private Cell<int> value;
 }
 
 extend Atomic {
@@ -59,8 +59,8 @@ extend Atomic with Share {
 // A lock that owns the value it guards. The value is reached only while the lock is
 // held, so two tasks never change it at the same time.
 public type Lock<T> {
-    ptr<uint8> sys;
-    Cell<T> value;
+    private ptr<uint8> sys;
+    private Cell<T> value;
 }
 
 extend<T> Lock<T> {
@@ -117,7 +117,7 @@ extend<T: Send> Lock<T> with Share {
 // ----- channels -----
 
 // What the two ends of a channel share.
-type Pipe<T> {
+private type Pipe<T> {
     ptr<uint8> sys;
     ptr<T> places;
     int room;
@@ -137,22 +137,22 @@ type Pipe<T> {
 // is sent stays in the channel until it is received. A sender that finds the channel
 // full waits; a receiver that finds it empty waits.
 public type Channel<T> {
-    ptr<Pipe<T>> pipe;
+    private ptr<Pipe<T>> pipe;
 }
 
 // The end of a channel that values are sent into. The channel is closed when the
 // last sending end dies.
 public type Sender<T> {
-    ptr<Pipe<T>> pipe;
+    private ptr<Pipe<T>> pipe;
 }
 
 // The end of a channel that values come out of.
 public type Receiver<T> {
-    ptr<Pipe<T>> pipe;
+    private ptr<Pipe<T>> pipe;
 }
 
 // One end less. The channel goes when nothing refers to it any more.
-void pipe_release<T>(copy ptr<Pipe<T>> pipe, copy bool sender, copy bool receiver, copy bool owner) {
+private void pipe_release<T>(copy ptr<Pipe<T>> pipe, copy bool sender, copy bool receiver, copy bool owner) {
     mut bool last = false;
     unsafe {
         hkl_sys_lock(copy pipe[0].sys);
@@ -366,7 +366,7 @@ extend<T: Send> Receiver<T> with Share {
 
 // ----- a pointer that counts its owners -----
 
-type Counted<T> {
+private type Counted<T> {
     Cell<int> owners;
     T value;
 }
@@ -375,7 +375,7 @@ type Counted<T> {
 // when the last owner dies. The owners can read it; to change it, put a `Lock` or an
 // `Atomic` inside.
 public type Shared<T> {
-    ptr<Counted<T>> block;
+    private ptr<Counted<T>> block;
 }
 
 extend<T> Shared<T> {

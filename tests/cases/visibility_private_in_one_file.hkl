@@ -1,0 +1,26 @@
+// In its own file a `private` name is used like any other: `private` only keeps it
+// from other files.
+import std::io;
+import std::string;
+
+private const int base = 40;
+
+private type Box {
+    private int value;
+}
+
+extend Box {
+    private int get(ref self) { return self.value; }
+}
+
+private namespace inner {
+    private int two() { return 2; }
+}
+
+private int add(copy int a, copy int b) { return a + b; }
+
+int main() {
+    Box b = new Box(base);
+    println(ref format "{add((ref b).get(), inner::two())}");
+    return 0;
+}

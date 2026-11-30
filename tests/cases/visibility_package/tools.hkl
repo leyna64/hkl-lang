@@ -1,0 +1,40 @@
+import std::string;
+
+int twice(copy int n) { return n * 2; }
+
+type Counter {
+    int first;
+    int second;
+}
+
+extend Counter {
+    int total(ref self) { return self.first + self.second; }
+}
+
+interface Named {
+    String name(ref self);
+}
+
+extend Counter with Named {
+    String name(ref self) { return new String("counter"); }
+}
+
+enum Mood {
+    int Glad,
+    Sad,
+}
+
+const int limit = 9;
+
+type Pair = (int, int);
+
+mut int calls = 0;
+
+namespace kept {
+    int one() { return 1; }
+}
+
+String describe<T: Named>(ref T value) {
+    String name = (ref value).name();
+    return format "a {name}";
+}

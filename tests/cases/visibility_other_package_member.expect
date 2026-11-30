@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_member/main.hkl:4:29: error: `units::foot` belongs to another package: declare it `public` to use it here
+   |
+ 4 |     return units::metre() + units::foot();
+   |                             ^^^^^^^^^^^
+

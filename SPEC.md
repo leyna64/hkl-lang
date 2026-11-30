@@ -106,8 +106,9 @@ type Pair<T> = (T, T);
   call, is an error. A value that does not fit the declared type is an error too.
 - A constant is a value, not a place: it is used without a passing mode, cannot be
   assigned to, and a variable or a parameter cannot take its name. That holds where
-  the constant can be seen: a constant that is private to another file, or in a module
-  this file does not import, leaves the name free.
+  the constant can be seen: a constant this file may not use (`private` to another
+  file, or not `public` in another package), or one in a module this file does not
+  import, leaves the name free.
 - The length of an array type may be a constant: `int[cells]`.
 - `[value; count]` is an array with `count` places that all hold `value`:
   `int[cells] grid = [0; cells];`. The count is a whole number, a constant, or
@@ -116,7 +117,7 @@ type Pair<T> = (T, T);
 - `type Name = Type;` gives a type another name. The alias and the type are the same
   type everywhere: `Grid` is `int[32]`. An alias may have generic parameters, and
   `Alias::Variant` and `new Alias(...)` work where the alias names an enum or a type.
-- Both can be `public`, and are imported like any other name.
+- Both can be `private` or `public`, and are imported like any other name.
 - In a `switch by` pattern, a lone name that is a constant this file can see stands
   for the constant's value: the arm matches when the value equals it, as if the value
   were written there (`limit => ...`, `Shape::Circle limit => ...`, `some limit => ...`).
@@ -615,22 +616,43 @@ Imports:
 
 - `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the root of the
   package the importing file belongs to. Each file is read once.
-- A file sees its own declarations, the `public` declarations of the modules it imports,
-  and what is built into the language. Importing is not passed on: if `a` imports `b` and `b` imports `c`,
-  `a` does not see `c` unless it imports `c` itself. Using a name from a module that is
-  not imported is an error that names the `import` to add.
-- Everything is private to its file unless declared `public`. This applies to functions,
-  types, enums, interfaces, module-level variables, methods and fields.
+- A file sees its own declarations, the declarations of the modules it imports that it
+  may use (see below), and what is built into the language. Importing is not passed
+  on: if `a` imports `b` and `b` imports `c`, `a` does not see `c` unless it imports
+  `c` itself. Using a name from a module that is not imported is an error that names
+  the `import` to add.
+- A declaration has one of three levels. Who may use it:
+
+  ```
+  private int helper() { ... }   // this file only
+  int shared() { ... }            // the files of its package
+  public int api() { ... }        // every file
+  ```
+
+  This applies to functions, types, enums, interfaces, aliases, constants,
+  module-level variables, namespaces, methods and fields. `private` and `public` are
+  reserved words. A declaration has at most one of them: `private public` is an error,
+  and so is either word twice.
+- Visibility does not replace imports: an import brings in the names that the
+  importing file may use, and only those can be written with the module in front. The
+  `public` ones always; those without a word if both files are of one package; the
+  `private` ones never.
+- A name that exists but cannot be used is an error that says why: "`helper` is
+  private to its file: remove `private` to use it here" (from another package: "declare
+  it `public`"), or "`shared` belongs to another package: declare it `public` to use it
+  here".
 - Names never clash between files: two files can each have functions, types,
-  constants and module-level variables of the same name, `public` or not.
+  constants and module-level variables of the same name, whatever their level. Where
+  an import brings in both, a plain use is an error; see below.
 - An imported name is used directly: `area(...)`. It can also be written with the
   module's name in front: `shapes::area(...)`, `shapes::Rect`. That name is the last
   part of the import's path; the whole path, `geometry::shapes::area(...)`, is not
   another way to write it.
-- Two imported modules may both have a `public` declaration of the same name. Importing
-  both is fine; a use without a name in front is an error, and says which ones to choose
-  from: `circles::area(2)`. A file's own declaration wins over imported ones, without a
-  message.
+- Two imported modules may both have a declaration of the same name that this file may
+  use. Importing both is fine; a use without a name in front is an error, and says
+  which ones to choose from: `circles::area(2)`. A file's own declaration wins over
+  imported ones, without a message. Helpers that two files of one package keep to
+  themselves are best made `private`, so that they never meet.
 - `import geometry::shapes as geo;` gives the module another name: `geo::area(...)`. The
   names are still usable directly; only the name in front changes.
 - `import geometry::shapes::{area, Rect};` takes only the listed names: functions, types,
@@ -639,8 +661,9 @@ Imports:
 - Each file is a namespace; see "Namespaces" for the rules of names with a namespace in
   front.
 - A method that implements an interface is reachable wherever the interface is.
-- A type with a private field can only be made with `new` in its own file, unless it has
-  a `public` constructor.
+- A type with a field that a file may not use can only be made with `new` where all its
+  fields can be used: a `private` field keeps it to its own file, a field without a
+  word to its own package. A constructor that the file may use works anywhere.
 - Error messages name the file they point into.
 
 Packages:
@@ -672,6 +695,11 @@ tools = { path = "../tools" }
   Paths are relative to the package. What the packages a program imports from ask for
   is linked too.
 - A package only sees its own dependencies, not those of the packages it depends on.
+- Which package a file of the program belongs to follows how it is imported. The main
+  file is in the main package. A module imported with a dependency's name in front is
+  in that dependency's package. Any other module is in the package of the file that
+  imports it. The files of the standard library, `std/builtin.hkl` included, are one
+  package.
 - There are no versions and no download of packages yet: a dependency is a directory.
 
 The standard library:
@@ -682,6 +710,8 @@ The standard library:
   that prints imports `std::io`, one that uses `List` imports `std::list`, one that
   uses `String` imports `std::string`. Using one of these without its import is an
   error that names the import to add.
+- The standard library is a package of its own, so a program sees only its `public`
+  declarations. Its files share their other helpers among themselves.
 - Only what belongs to the language itself needs no import: `Error` (behind `T!`),
   `Equal` and `Ordered` (behind `==` and `<`) with their implementations for the
   primitive types, `Drop`, `Deepcopy`, `From`, the methods of `str` (`len`, `is_empty`,
@@ -752,12 +782,14 @@ int a = geo::area(3, 4) + geo::inner::twice(5);
   `geo::limit => ...`), for interfaces in bounds and after `with`, for the length of an
   array (`int[geo::size]`), and for routines after `invoke`. `a::b` is always such a
   name, also where a variable is called `a`.
-- `public` works on a namespace and on its members as on any declaration. Another file
-  sees a member only if it and every namespace around it are `public`. Within its file,
-  everything is reachable.
-- An import brings in the public namespaces of the module as names: `shapes::area`, or
-  with the module in front, `geo::shapes::area`. The members of a namespace are never
-  brought in without its name.
+- `private` and `public` work on a namespace and on its members as on any declaration,
+  with the same meaning. Another file sees a member only if it and every namespace
+  around it may be used there: `public`, or without a word in a file of the same
+  package. `private` is per file, not per namespace: within its file, everything is
+  reachable.
+- An import brings in the namespaces of the module that the file may use as names:
+  `shapes::area`, or with the module in front, `geo::shapes::area`. The members of a
+  namespace are never brought in without its name.
 - A namespace name is declared once in a scope.
 - Names in different namespaces never clash, in the whole program.
 - Messages write a name the way the code at that place writes it. Where two different
@@ -1204,8 +1236,8 @@ These were not discussed; they are the parser's current behaviour and open to ch
 - A generic extension declares its parameters after `extend`: `extend<T: Ordered> List<T> { ... }`.
 - An interface lists required interfaces after `:`: `interface Ordered: Equal { ... }`.
 - Module-level variables: `int limit = 10;`, `mut int counter = 0;`.
-- All keywords are reserved, so `new`, `type`, `heap`, `stack`, `by`, `with`, `auto`, `in`
-  and the mode words cannot be used as names. Construction is always `new T(...)`.
+- All keywords are reserved, so `new`, `type`, `heap`, `stack`, `by`, `with`, `auto`, `in`,
+  `public`, `private` and the mode words cannot be used as names. Construction is always `new T(...)`.
 - Operators: `+ - * / %`, `== != < > <= >=`, `&& || !`, `& | ^ ~ << >>`, `as`,
   `= += -= *= /= %=`, unary `*` to read through a `ptr<T>`.
 - Strings use `"..."` with `\n \t \r \0 \\ \" \' \xNN \u{...}` and cannot span lines.

@@ -1,0 +1,13 @@
+// Both modules have a `private` `helper` and `size`: neither comes in with the import,
+// so they never clash, and this file may have its own.
+import std::io;
+import std::string;
+import left;
+import right;
+
+int helper() { return 100; }
+
+int main() {
+    println(ref format "{left()} {right()} {helper()}");
+    return 0;
+}

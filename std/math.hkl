@@ -1,6 +1,6 @@
 // `std::math`: numbers.
 
-extern "C" {
+private extern "C" {
     float c_sqrt(copy float value) as "sqrt";
     float c_pow(copy float base, copy float exponent) as "pow";
     float c_floor(copy float value) as "floor";

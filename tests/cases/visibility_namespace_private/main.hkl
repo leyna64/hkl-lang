@@ -1,0 +1,5 @@
+import geo;
+
+int main() {
+    return plain::hidden() + closed::four();
+}

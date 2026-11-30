@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_constant/main.hkl:4:12: error: `limit` is private to its file: remove `private` to use it here
+   |
+ 4 |     return limit;
+   |            ^^^^^
+

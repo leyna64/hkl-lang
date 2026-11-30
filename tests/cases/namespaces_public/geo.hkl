@@ -16,6 +16,6 @@ public namespace shapes {
 
     public int area(ref Square s) { return s.side * s.side + helper(); }
 
-    // Private to the namespace's file, like any other declaration without `public`.
-    int helper() { return 0; }
+    // Private to the namespace's file, like any other `private` declaration.
+    private int helper() { return 0; }
 }

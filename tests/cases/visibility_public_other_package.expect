@@ -1,0 +1,6 @@
+check: 0
+tests/cases/visibility_public_other_package/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+20 62 100 100 4
+--- messages

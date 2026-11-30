@@ -1,6 +1,6 @@
 // `std::process`: ending the program and starting others.
 
-extern "C" {
+private extern "C" {
     int32 system(copy ptr<uint8> command);
 }
 

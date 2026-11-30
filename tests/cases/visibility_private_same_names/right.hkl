@@ -1,0 +1,4 @@
+private int helper() { return 2; }
+private const int size = 20;
+
+public int right() { return helper() + size; }

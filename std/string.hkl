@@ -4,7 +4,7 @@ import std::list;
 
 // Owned UTF-8 text.
 public type String {
-    List<uint8> bytes;
+    private List<uint8> bytes;
 }
 
 extend String {

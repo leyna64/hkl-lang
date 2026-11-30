@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_std_package.hkl:4:5: error: `hkl_exit` belongs to another package: declare it `public` to use it here
+   |
+ 4 |     hkl_exit(1);
+   |     ^^^^^^^^
+

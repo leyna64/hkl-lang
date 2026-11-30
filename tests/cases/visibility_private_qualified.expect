@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_qualified/main.hkl:4:12: error: `other::helper` is private to its file: remove `private` to use it here
+   |
+ 4 |     return other::helper();
+   |            ^^^^^^^^^^^^^
+

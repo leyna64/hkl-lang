@@ -1,0 +1,12 @@
+// `public` names of another package are seen; inside that package, its files see each
+// other's names without a word (`area` uses `scale` of `helpers.hkl`).
+import std::io;
+import std::string;
+import shapes::area;
+
+int main() {
+    Rect r = new Rect(2, 3);
+    int both = r.w + (ref r).size();
+    println(ref format "{area(1, 2)} {both} {units::metre()} {area::units::metre()} {corners}");
+    return 0;
+}

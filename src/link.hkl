@@ -2,7 +2,9 @@
 //
 // Every file is a namespace, and so is every `namespace name { ... }` in it. A file
 // sees its own declarations and those of the namespaces around the place it is at,
-// the public declarations of the files it imports, and the built-in declarations. Two
+// the declarations of the files it imports that it may use (the `public` ones, and
+// those without a word if both files are of one package), and the built-in
+// declarations it may use. Two
 // namespaces may use the same name for different things. The stages after this one
 // work with a single set of names, so this pass gives a declaration a name of its own
 // when another file declares the same name at its top, and always when it is inside a
@@ -23,6 +25,9 @@ import token;
 public type LinkFile {
     public List<Item> items;
     public List<LinkImport> imports;
+    // The package the file belongs to: the same number for the files of one package,
+    // -1 for the standard library.
+    public int package;
 }
 
 // One `import` of a file.
@@ -38,7 +43,7 @@ public type LinkImport {
 }
 
 // What a declared name is.
-enum Sort {
+private enum Sort {
     // A function or a module-level variable.
     Value,
     Constant,
@@ -46,23 +51,25 @@ enum Sort {
     Kind,
 }
 
-type Decl {
+private type Decl {
     // The name the stages after this one know it by.
     String internal;
-    // Whether other files can use it: it is `public`, and so is every namespace around it.
-    bool is_public;
+    // The file it is declared in.
+    int file;
+    // Who can use it: what it says, narrowed by every namespace around it.
+    Visibility visibility;
     Sort sort;
 }
 
 // A namespace: a file, or a `namespace` in one.
-type Space {
+private type Space {
     int file;
     // The namespace around it; -1 for a file.
     int parent;
     String name;
-    // Whether other files can reach it: it is `public`, and so is every namespace
-    // around it. A file is always reachable.
-    bool is_public;
+    // Who can reach it: what it says, narrowed by every namespace around it. A file
+    // is always reachable.
+    Visibility visibility;
     // What is declared in it and what namespaces it has, by name.
     Map<String, int> decls;
     Map<String, int> children;
@@ -70,7 +77,7 @@ type Space {
     String suffix;
 }
 
-type Linker {
+private type Linker {
     // The files first, at the index of the file; then the namespaces.
     List<Space> spaces;
     List<Decl> decls;
@@ -82,6 +89,8 @@ type Linker {
     int builtin;
     // The imports of every file.
     List<List<LinkImport>> imports;
+    // The package of every file.
+    List<int> packages;
     // The namespace of every `namespace` declaration, in the order they are written.
     List<int> written_spaces;
     int next_written;
@@ -98,7 +107,11 @@ type Linker {
 // Links the files. `builtin` is the file with the built-in declarations, or -1.
 // `names` are the names of the files as messages show them.
 public void link(borrow List<LinkFile> files, copy int builtin, ref List<String> names, borrow List<Diag> diags) {
-    mut Linker l = new Linker(new List<Space>(), new List<Decl>(), new Map<String, bool>(), new List<Map<String, bool>>(), copy builtin, new List<List<LinkImport>>(), new List<int>(), 0, 0, 0, new List<List<String>>(), new List<String>(), new List<Diag>());
+    mut Linker l = new Linker(new List<Space>(), new List<Decl>(), new Map<String, bool>(), new List<Map<String, bool>>(), copy builtin, new List<List<LinkImport>>(), new List<int>(), new List<int>(), 0, 0, 0, new List<List<String>>(), new List<String>(), new List<Diag>());
+
+    for (int i in 0..(ref files).len()) {
+        (borrow l.packages).push(copy files[i].package);
+    }
 
     // The names declared at the top of more than one file.
     mut Map<String, int> owners = new Map<String, int>();
@@ -149,7 +162,7 @@ public void link(borrow List<LinkFile> files, copy int builtin, ref List<String>
             module = module_name(ref names[i]);
         }
         String suffix = format "__m{i}__{module}";
-        (borrow l.spaces).push(new Space(copy i, -1, move module, true, new Map<String, int>(), new Map<String, int>(), move suffix));
+        (borrow l.spaces).push(new Space(copy i, -1, move module, Visibility::Public, new Map<String, int>(), new Map<String, int>(), move suffix));
     }
     for (int i in 0..(ref files).len()) {
         l.file = copy i;
@@ -157,17 +170,19 @@ public void link(borrow List<LinkFile> files, copy int builtin, ref List<String>
     }
 
     // The imports, each named by the last part of its path or by what `as` says. An
-    // import that lists names must list names the module really has.
+    // import that lists names must list names the module really has, that this file
+    // may use.
     for (int index in 0..(ref files).len()) {
+        l.file = copy index;
         mut List<LinkImport> imports = new List<LinkImport>();
         for (int i in 0..(ref files[index].imports).len()) {
             ref LinkImport import_decl = ref files[index].imports[i];
             switch by import_decl.names {
                 some listed => {
                     for (int k in 0..(ref listed).len()) {
-                        if !offers(ref l, copy import_decl.target, ref listed[k]) {
-                            String name = new String(ref listed[k]);
-                            (borrow l.diags).push(problem(ref format "the imported module has no public `{name}`", copy import_decl.span));
+                        String wrong = not_offered(ref l, copy import_decl.target, ref listed[k]);
+                        if (ref wrong).len() > 0 {
+                            (borrow l.diags).push(problem(ref wrong, copy import_decl.span));
                         }
                     }
                 }
@@ -183,7 +198,7 @@ public void link(borrow List<LinkFile> files, copy int builtin, ref List<String>
         l.space = copy index;
         List<Item> written = replace(borrow files[index].items, new List<Item>());
         mut List<Item> linked = new List<Item>();
-        link_items(borrow l, move written, borrow linked, true);
+        link_items(borrow l, move written, borrow linked, Visibility::Public);
         files[index].items = move linked;
     }
     while (ref l.diags).len() > 0 {
@@ -193,7 +208,7 @@ public void link(borrow List<LinkFile> files, copy int builtin, ref List<String>
 
 // The name of a module as a namespace: the name of its file without the directory and
 // `.hkl`, with only the signs a name may have.
-String module_name(ref str file_name) {
+private String module_name(ref str file_name) {
     mut int start = 0;
     for (int i in 0..(ref file_name).len()) {
         uint8 b = (ref file_name).byte(copy i);
@@ -222,7 +237,7 @@ String module_name(ref str file_name) {
 }
 
 // The names a file declares at its top.
-void top_names(ref List<Item> items, borrow Map<String, bool> names) {
+private void top_names(ref List<Item> items, borrow Map<String, bool> names) {
     for (int i in 0..(ref items).len()) {
         switch by items[i].kind {
             ItemKind::Type decl => { (borrow names).insert(new String(ref decl.name), true); }
@@ -242,7 +257,7 @@ void top_names(ref List<Item> items, borrow Map<String, bool> names) {
 }
 
 // The names declared inside the namespaces of a file.
-void nested_names(ref List<Item> items, borrow Map<String, bool> names) {
+private void nested_names(ref List<Item> items, borrow Map<String, bool> names) {
     for (int i in 0..(ref items).len()) {
         switch by items[i].kind {
             ItemKind::Namespace decl => {
@@ -254,11 +269,11 @@ void nested_names(ref List<Item> items, borrow Map<String, bool> names) {
     }
 }
 
-bool starts_with_text(ref str text, ref str start) {
+private bool starts_with_text(ref str text, ref str start) {
     return (ref text).len() >= (ref start).len() && text[0..(ref start).len()] == start;
 }
 
-bool is_lower(ref str name) {
+private bool is_lower(ref str name) {
     if (ref name).len() == 0 {
         return true;
     }
@@ -269,7 +284,7 @@ bool is_lower(ref str name) {
 // ----- declaring -----
 
 // The name a declaration of the namespace `space` gets.
-String internal_of(ref Linker l, copy int space, ref str name) {
+private String internal_of(ref Linker l, copy int space, ref str name) {
     ref Space at = ref l.spaces[space];
     if at.parent < 0 {
         // The built-in file keeps its names as they are: the compiler itself refers to
@@ -285,36 +300,36 @@ String internal_of(ref Linker l, copy int space, ref str name) {
     return format "{name}{suffix}";
 }
 
-void declare(borrow Linker l, copy int space, ref str name, copy bool is_public, copy Sort sort) {
+private void declare(borrow Linker l, copy int space, ref str name, copy Visibility visibility, copy Sort sort) {
     String key = new String(ref name);
     if (ref l.spaces[space].decls).contains(ref key) {
         // Name resolution says that the name is used twice.
         return;
     }
     String internal = internal_of(ref l, copy space, ref name);
-    bool reachable = is_public && l.spaces[space].is_public;
-    (borrow l.decls).push(new Decl(move internal, copy reachable, copy sort));
+    Visibility reach = narrower(copy visibility, copy l.spaces[space].visibility);
+    (borrow l.decls).push(new Decl(move internal, copy l.spaces[space].file, copy reach, copy sort));
     (borrow l.spaces[space].decls).insert(move key, (ref l.decls).len() - 1);
 }
 
 // Notes what the items of a namespace declare, and the namespaces in it.
-void declare_items(borrow Linker l, copy int space, ref List<Item> items) {
+private void declare_items(borrow Linker l, copy int space, ref List<Item> items) {
     for (int i in 0..(ref items).len()) {
         ref Item item = ref items[i];
-        bool is_public = copy item.is_public;
+        Visibility visibility = copy item.visibility;
         switch by item.kind {
-            ItemKind::Type decl => { declare(borrow l, copy space, ref decl.name, copy is_public, Sort::Kind); }
-            ItemKind::Enum decl => { declare(borrow l, copy space, ref decl.name, copy is_public, Sort::Kind); }
-            ItemKind::Interface decl => { declare(borrow l, copy space, ref decl.name, copy is_public, Sort::Kind); }
-            ItemKind::Alias decl => { declare(borrow l, copy space, ref decl.name, copy is_public, Sort::Kind); }
-            ItemKind::Fn decl => { declare(borrow l, copy space, ref decl.name, copy is_public, Sort::Value); }
+            ItemKind::Type decl => { declare(borrow l, copy space, ref decl.name, copy visibility, Sort::Kind); }
+            ItemKind::Enum decl => { declare(borrow l, copy space, ref decl.name, copy visibility, Sort::Kind); }
+            ItemKind::Interface decl => { declare(borrow l, copy space, ref decl.name, copy visibility, Sort::Kind); }
+            ItemKind::Alias decl => { declare(borrow l, copy space, ref decl.name, copy visibility, Sort::Kind); }
+            ItemKind::Fn decl => { declare(borrow l, copy space, ref decl.name, copy visibility, Sort::Value); }
             ItemKind::Global decl => {
                 Sort sort = if decl.constant { Sort::Constant; } else { Sort::Value; };
-                declare(borrow l, copy space, ref decl.name, copy is_public, copy sort);
+                declare(borrow l, copy space, ref decl.name, copy visibility, copy sort);
             }
             ItemKind::Extern block => {
                 for (int k in 0..(ref block.fns).len()) {
-                    declare(borrow l, copy space, ref block.fns[k].name, copy is_public, Sort::Value);
+                    declare(borrow l, copy space, ref block.fns[k].name, copy visibility, Sort::Value);
                 }
             }
             ItemKind::Namespace decl => {
@@ -325,8 +340,8 @@ void declare_items(borrow Linker l, copy int space, ref List<Item> items) {
                 }
                 String outer_suffix = new String(ref l.spaces[space].suffix);
                 String suffix = format "{outer_suffix}__{key}";
-                bool reachable = is_public && l.spaces[space].is_public;
-                (borrow l.spaces).push(new Space(copy l.file, copy space, new String(ref key), copy reachable, new Map<String, int>(), new Map<String, int>(), move suffix));
+                Visibility reach = narrower(copy visibility, copy l.spaces[space].visibility);
+                (borrow l.spaces).push(new Space(copy l.file, copy space, new String(ref key), copy reach, new Map<String, int>(), new Map<String, int>(), move suffix));
                 int child = (ref l.spaces).len() - 1;
                 if !twice {
                     (borrow l.spaces[space].children).insert(move key, copy child);
@@ -339,19 +354,45 @@ void declare_items(borrow Linker l, copy int space, ref List<Item> items) {
     }
 }
 
-// Whether a module has a public declaration or a public namespace with this name.
-bool offers(ref Linker l, copy int file, ref str name) {
-    int found = decl_in(ref l, copy file, ref name);
-    if found >= 0 && l.decls[found].is_public {
-        return true;
+// Whether the file being linked may use a declaration.
+private bool decl_seen(ref Linker l, copy int decl) {
+    return visible_from(copy l.decls[decl].visibility, copy l.decls[decl].file, copy l.file, ref l.packages);
+}
+
+// Whether the file being linked may reach a namespace.
+private bool space_seen(ref Linker l, copy int space) {
+    return visible_from(copy l.spaces[space].visibility, copy l.spaces[space].file, copy l.file, ref l.packages);
+}
+
+// "public " where only a `public` declaration of the file would do, else nothing.
+private String public_word(ref Linker l, copy int file) {
+    if same_package(ref l.packages, copy file, copy l.file) {
+        return new String("");
     }
+    return new String("public ");
+}
+
+// Why a module offers no declaration or namespace with this name that the file being
+// linked may use; an empty text if it does.
+private String not_offered(ref Linker l, copy int file, ref str name) {
+    int found = decl_in(ref l, copy file, ref name);
     int child = child_of(ref l, copy file, ref name);
-    return child >= 0 && l.spaces[child].is_public;
+    if (found >= 0 && decl_seen(ref l, copy found)) || (child >= 0 && space_seen(ref l, copy child)) {
+        return new String("");
+    }
+    if found >= 0 {
+        return hidden_message(ref format "`{name}`", copy l.decls[found].visibility, copy l.decls[found].file, copy l.file, ref l.packages);
+    }
+    if child >= 0 {
+        return hidden_message(ref format "the namespace `{name}`", copy l.spaces[child].visibility, copy l.spaces[child].file, copy l.file, ref l.packages);
+    }
+    String word = public_word(ref l, copy file);
+    return format "the imported module has no {word}`{name}`";
 }
 
 // ----- copies of what is not changed -----
 
-List<String> copy_names(ref List<String> names) {
+private List<String> copy_names(ref List<String> names) {
     mut List<String> out = new List<String>();
     for (int i in 0..(ref names).len()) {
         (borrow out).push(new String(ref names[i]));
@@ -359,7 +400,7 @@ List<String> copy_names(ref List<String> names) {
     return out;
 }
 
-List<String>? copy_optional_names(ref List<String>? names) {
+private List<String>? copy_optional_names(ref List<String>? names) {
     mut List<String>? out = none;
     switch by names {
         some found => { out = copy_names(ref found); }
@@ -368,14 +409,14 @@ List<String>? copy_optional_names(ref List<String>? names) {
     return out;
 }
 
-LinkImport copy_import(ref LinkImport import_decl) {
+private LinkImport copy_import(ref LinkImport import_decl) {
     return new LinkImport(copy_names(ref import_decl.qualifier), copy import_decl.target, copy_optional_names(ref import_decl.names), copy import_decl.span);
 }
 
 // ----- finding names -----
 
 // The declaration `name` of a namespace, or -1.
-int decl_in(ref Linker l, copy int space, ref str name) {
+private int decl_in(ref Linker l, copy int space, ref str name) {
     String key = new String(ref name);
     if !(ref l.spaces[space].decls).contains(ref key) {
         return -1;
@@ -385,7 +426,7 @@ int decl_in(ref Linker l, copy int space, ref str name) {
 }
 
 // The namespace `name` in a namespace, or -1.
-int child_of(ref Linker l, copy int space, ref str name) {
+private int child_of(ref Linker l, copy int space, ref str name) {
     String key = new String(ref name);
     if !(ref l.spaces[space].children).contains(ref key) {
         return -1;
@@ -395,13 +436,13 @@ int child_of(ref Linker l, copy int space, ref str name) {
 }
 
 // The name an import gives the module: the last part of its path, or what `as` says.
-String given_name(ref LinkImport import_decl) {
+private String given_name(ref LinkImport import_decl) {
     int count = (ref import_decl.qualifier).len();
     return new String(ref import_decl.qualifier[count - 1]);
 }
 
 // Whether an import takes a name: it takes all, or lists this one.
-bool lists_name(ref LinkImport import_decl, ref str name) {
+private bool lists_name(ref LinkImport import_decl, ref str name) {
     switch by import_decl.names {
         some names => {
             for (int i in 0..(ref names).len()) {
@@ -416,14 +457,14 @@ bool lists_name(ref LinkImport import_decl, ref str name) {
     return true;
 }
 
-bool is_listed(ref LinkImport import_decl) {
+private bool is_listed(ref LinkImport import_decl) {
     return switch by import_decl.names {
         some names => true,
         none => false,
     };
 }
 
-String joined(ref List<String> names, copy int count) {
+private String joined(ref List<String> names, copy int count) {
     mut String out = new String("");
     for (int i in 0..count) {
         if i > 0 {
@@ -435,7 +476,7 @@ String joined(ref List<String> names, copy int count) {
 }
 
 // `` `a` and `b` `` or `` `a`, `b` and `c` ``.
-String listed_words(ref List<String> words, ref str after) {
+private String listed_words(ref List<String> words, ref str after) {
     mut String out = new String("");
     int count = (ref words).len();
     for (int i in 0..count) {
@@ -450,7 +491,7 @@ String listed_words(ref List<String> words, ref str after) {
     return out;
 }
 
-String both_words(ref List<String> words) {
+private String both_words(ref List<String> words) {
     mut String out = new String("");
     int count = (ref words).len();
     if count == 2 {
@@ -470,7 +511,7 @@ String both_words(ref List<String> words) {
     return out;
 }
 
-bool has_text(ref List<String> texts, ref str wanted) {
+private bool has_text(ref List<String> texts, ref str wanted) {
     for (int i in 0..(ref texts).len()) {
         if (ref texts[i]).equals(ref wanted) {
             return true;
@@ -479,7 +520,7 @@ bool has_text(ref List<String> texts, ref str wanted) {
     return false;
 }
 
-bool has_int(ref List<int> values, copy int wanted) {
+private bool has_int(ref List<int> values, copy int wanted) {
     for (int i in 0..(ref values).len()) {
         if values[i] == wanted {
             return true;
@@ -493,7 +534,7 @@ bool has_int(ref List<int> values, copy int wanted) {
 // built-in one. -1 if there is none; then the name is left as it is. With
 // `constants`, only a constant counts. Two imports that bring in different
 // declarations of the name are an error where it is used, if `report`.
-int find_plain(borrow Linker l, ref str name, copy Span span, copy bool constants, copy bool report) {
+private int find_plain(borrow Linker l, ref str name, copy Span span, copy bool constants, copy bool report) {
     mut int space = copy l.space;
     while space >= 0 {
         int found = decl_in(ref l, copy space, ref name);
@@ -515,7 +556,7 @@ int find_plain(borrow Linker l, ref str name, copy Span span, copy bool constant
             continue;
         }
         int decl = decl_in(ref l, copy import_decl.target, ref name);
-        if decl < 0 || !l.decls[decl].is_public {
+        if decl < 0 || !decl_seen(ref l, copy decl) {
             continue;
         }
         if constants && l.decls[decl].sort != Sort::Constant {
@@ -548,7 +589,7 @@ int find_plain(borrow Linker l, ref str name, copy Span span, copy bool constant
     }
     if l.builtin >= 0 && l.builtin != l.file {
         int decl = decl_in(ref l, copy l.builtin, ref name);
-        if decl >= 0 && l.decls[decl].is_public && !(constants && l.decls[decl].sort != Sort::Constant) {
+        if decl >= 0 && decl_seen(ref l, copy decl) && !(constants && l.decls[decl].sort != Sort::Constant) {
             return decl;
         }
     }
@@ -558,7 +599,7 @@ int find_plain(borrow Linker l, ref str name, copy Span span, copy bool constant
 // The namespace that the names in front of `member` say: a namespace around the
 // current point or one of its namespaces, an imported module, or a public namespace
 // that an import brings in. -1 if there is none, which is reported.
-int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy Span span) {
+private int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy Span span) {
     str first = (ref qualifier[0]).as_str();
     mut int found = -1;
     mut int space = copy l.space;
@@ -580,7 +621,7 @@ int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy
             }
             if lists_name(ref import_decl, ref first) {
                 int child = child_of(ref l, copy import_decl.target, ref first);
-                if child >= 0 && l.spaces[child].is_public && !has_int(ref candidates, copy child) {
+                if child >= 0 && space_seen(ref l, copy child) && !has_int(ref candidates, copy child) {
                     (borrow candidates).push(copy child);
                     (borrow paths).push(format "{path}::{first}");
                 }
@@ -588,7 +629,7 @@ int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy
         }
         if (ref candidates).len() == 0 && l.builtin >= 0 && l.builtin != l.file {
             int child = child_of(ref l, copy l.builtin, ref first);
-            if child >= 0 && l.spaces[child].is_public {
+            if child >= 0 && space_seen(ref l, copy child) {
                 (borrow candidates).push(copy child);
             }
         }
@@ -602,6 +643,15 @@ int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy
         }
     }
     if found < 0 {
+        // A namespace of an imported module that this file may not reach.
+        for (int i in 0..(ref l.imports[l.file]).len()) {
+            ref LinkImport import_decl = ref l.imports[l.file][i];
+            int child = child_of(ref l, copy import_decl.target, ref first);
+            if child >= 0 && lists_name(ref import_decl, ref first) {
+                (borrow l.diags).push(problem(ref hidden_message(ref format "the namespace `{first}`", copy l.spaces[child].visibility, copy l.spaces[child].file, copy l.file, ref l.packages), copy span));
+                return -1;
+            }
+        }
         no_space(borrow l, ref qualifier, ref member, copy span);
         return -1;
     }
@@ -609,11 +659,14 @@ int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy
         int child = child_of(ref l, copy found, ref qualifier[i]);
         String outer = joined(ref qualifier, copy i);
         str name = (ref qualifier[i]).as_str();
-        if child < 0 || (l.spaces[child].file != l.file && !l.spaces[child].is_public) {
-            if l.spaces[found].parent < 0 && l.spaces[found].file != l.file {
-                (borrow l.diags).push(problem(ref format "the module `{outer}` has no public namespace `{name}`", copy span));
+        if child < 0 || !space_seen(ref l, copy child) {
+            String word = public_word(ref l, copy l.spaces[found].file);
+            if child >= 0 {
+                (borrow l.diags).push(problem(ref hidden_message(ref format "the namespace `{outer}::{name}`", copy l.spaces[child].visibility, copy l.spaces[child].file, copy l.file, ref l.packages), copy span));
+            } else if l.spaces[found].parent < 0 && l.spaces[found].file != l.file {
+                (borrow l.diags).push(problem(ref format "the module `{outer}` has no {word}namespace `{name}`", copy span));
             } else if l.spaces[found].file != l.file {
-                (borrow l.diags).push(problem(ref format "the namespace `{outer}` has no public namespace `{name}`", copy span));
+                (borrow l.diags).push(problem(ref format "the namespace `{outer}` has no {word}namespace `{name}`", copy span));
             } else {
                 (borrow l.diags).push(problem(ref format "the namespace `{outer}` has no namespace `{name}`", copy span));
             }
@@ -625,7 +678,7 @@ int find_space(borrow Linker l, ref List<String> qualifier, ref str member, copy
 }
 
 // Says why the names in front of `member` name nothing.
-void no_space(borrow Linker l, ref List<String> qualifier, ref str member, copy Span span) {
+private void no_space(borrow Linker l, ref List<String> qualifier, ref str member, copy Span span) {
     int written_count = (ref qualifier).len();
     String written = joined(ref qualifier, copy written_count);
     for (int i in 0..(ref l.imports[l.file]).len()) {
@@ -667,17 +720,20 @@ void no_space(borrow Linker l, ref List<String> qualifier, ref str member, copy 
 
 // The declaration `member` of a namespace that the names in front of it led to. -1
 // if it has none that can be used here, which is reported.
-int find_member(borrow Linker l, copy int space, ref str member, ref List<String> qualifier, copy Span span) {
+private int find_member(borrow Linker l, copy int space, ref str member, ref List<String> qualifier, copy Span span) {
     int found = decl_in(ref l, copy space, ref member);
     bool elsewhere = l.spaces[space].file != l.file;
-    if found >= 0 && (!elsewhere || l.decls[found].is_public) {
+    if found >= 0 && decl_seen(ref l, copy found) {
         return found;
     }
     String written = joined(ref qualifier, (ref qualifier).len());
-    if l.spaces[space].parent < 0 && elsewhere {
-        (borrow l.diags).push(problem(ref format "the module `{written}` has no public `{member}`", copy span));
+    String word = public_word(ref l, copy l.spaces[space].file);
+    if found >= 0 {
+        (borrow l.diags).push(problem(ref hidden_message(ref format "`{written}::{member}`", copy l.decls[found].visibility, copy l.decls[found].file, copy l.file, ref l.packages), copy span));
+    } else if l.spaces[space].parent < 0 && elsewhere {
+        (borrow l.diags).push(problem(ref format "the module `{written}` has no {word}`{member}`", copy span));
     } else if elsewhere {
-        (borrow l.diags).push(problem(ref format "the namespace `{written}` has no public `{member}`", copy span));
+        (borrow l.diags).push(problem(ref format "the namespace `{written}` has no {word}`{member}`", copy span));
     } else {
         (borrow l.diags).push(problem(ref format "the namespace `{written}` has no `{member}`", copy span));
     }
@@ -685,7 +741,7 @@ int find_member(borrow Linker l, copy int space, ref str member, ref List<String
 }
 
 // The declaration that `a::b::name` means, or -1 (reported).
-int find_qualified(borrow Linker l, ref List<String> qualifier, ref str member, copy Span span) {
+private int find_qualified(borrow Linker l, ref List<String> qualifier, ref str member, copy Span span) {
     int space = find_space(borrow l, ref qualifier, ref member, copy span);
     if space < 0 {
         return -1;
@@ -693,13 +749,13 @@ int find_qualified(borrow Linker l, ref List<String> qualifier, ref str member, 
     return find_member(borrow l, copy space, ref member, ref qualifier, copy span);
 }
 
-String internal_name(ref Linker l, copy int decl) {
+private String internal_name(ref Linker l, copy int decl) {
     return new String(ref l.decls[decl].internal);
 }
 
 // ----- local names -----
 
-bool is_local(ref Linker l, ref str name) {
+private bool is_local(ref Linker l, ref str name) {
     for (int i in 0..(ref l.locals).len()) {
         for (int k in 0..(ref l.locals[i]).len()) {
             if (ref l.locals[i][k]).equals(ref name) {
@@ -710,7 +766,7 @@ bool is_local(ref Linker l, ref str name) {
     return false;
 }
 
-bool is_type_param(ref Linker l, ref str name) {
+private bool is_type_param(ref Linker l, ref str name) {
     for (int i in 0..(ref l.type_params).len()) {
         if (ref l.type_params[i]).equals(ref name) {
             return true;
@@ -719,17 +775,17 @@ bool is_type_param(ref Linker l, ref str name) {
     return false;
 }
 
-void open_scope(borrow Linker l) {
+private void open_scope(borrow Linker l) {
     (borrow l.locals).push(new List<String>());
 }
 
-void close_scope(borrow Linker l) {
+private void close_scope(borrow Linker l) {
     (borrow l.locals).remove((ref l.locals).len() - 1);
 }
 
 // A local variable is declared. If a constant that can be seen here has its name, the
 // declaration gets the constant's name: name resolution then says that it cannot.
-String declare_local(borrow Linker l, ref str name, copy Span span) {
+private String declare_local(borrow Linker l, ref str name, copy Span span) {
     int constant = find_plain(borrow l, ref name, copy span, true, false);
     if constant >= 0 {
         return internal_name(ref l, copy constant);
@@ -741,7 +797,7 @@ String declare_local(borrow Linker l, ref str name, copy Span span) {
     return new String(ref name);
 }
 
-void push_type_params(borrow Linker l, ref List<GenericParam> generics) {
+private void push_type_params(borrow Linker l, ref List<GenericParam> generics) {
     for (int i in 0..(ref generics).len()) {
         if !generics[i].is_lifetime {
             (borrow l.type_params).push(new String(ref generics[i].name));
@@ -749,7 +805,7 @@ void push_type_params(borrow Linker l, ref List<GenericParam> generics) {
     }
 }
 
-void cut_type_params(borrow Linker l, copy int length) {
+private void cut_type_params(borrow Linker l, copy int length) {
     while (ref l.type_params).len() > length {
         (borrow l.type_params).remove((ref l.type_params).len() - 1);
     }
@@ -759,7 +815,7 @@ void cut_type_params(borrow Linker l, copy int length) {
 
 // Links the items of the namespace being linked and puts them at the end of `out`;
 // the items of a namespace in it go there too, in their place.
-void link_items(borrow Linker l, move List<Item> items, borrow List<Item> out, copy bool public_around) {
+private void link_items(borrow Linker l, move List<Item> items, borrow List<Item> out, copy Visibility around) {
     mut List<Item> rest = move items;
     (borrow rest).reverse();
     while (ref rest).len() > 0 {
@@ -777,18 +833,18 @@ void link_items(borrow Linker l, move List<Item> items, borrow List<Item> out, c
             int outer = copy l.space;
             l.space = copy l.written_spaces[l.next_written];
             l.next_written += 1;
-            link_items(borrow l, move inner, borrow out, public_around && item.is_public);
+            link_items(borrow l, move inner, borrow out, narrower(copy around, copy item.visibility));
             l.space = copy outer;
             continue;
         }
-        item.is_public = item.is_public && public_around;
+        item.visibility = narrower(copy item.visibility, copy around);
         link_item(borrow l, borrow item);
         (borrow out).push(move item);
     }
 }
 
 // The name of one of the declarations of the namespace being linked.
-String own(ref Linker l, ref str name) {
+private String own(ref Linker l, ref str name) {
     int found = decl_in(ref l, copy l.space, ref name);
     if found < 0 {
         return new String(ref name);
@@ -796,7 +852,7 @@ String own(ref Linker l, ref str name) {
     return internal_name(ref l, copy found);
 }
 
-void link_item(borrow Linker l, borrow Item item) {
+private void link_item(borrow Linker l, borrow Item item) {
     int outer = (ref l.type_params).len();
     switch by borrow item.kind {
         ItemKind::Import decl => {}
@@ -875,7 +931,7 @@ void link_item(borrow Linker l, borrow Item item) {
 
 // A function of an `extern` block. The C function keeps its real name, whatever this
 // file's declaration of it is called inside the compiler.
-void link_extern_function(borrow Linker l, borrow FnDecl decl) {
+private void link_extern_function(borrow Linker l, borrow FnDecl decl) {
     bool has_c_name = switch by decl.c_name {
         some name => true,
         none => false,
@@ -888,20 +944,20 @@ void link_extern_function(borrow Linker l, borrow FnDecl decl) {
     link_function(borrow l, borrow decl);
 }
 
-void link_generics(borrow Linker l, borrow List<GenericParam> generics) {
+private void link_generics(borrow Linker l, borrow List<GenericParam> generics) {
     for (int i in 0..(ref generics).len()) {
         link_types(borrow l, borrow generics[i].bounds);
     }
 }
 
-void link_functions(borrow Linker l, borrow List<FnDecl> functions) {
+private void link_functions(borrow Linker l, borrow List<FnDecl> functions) {
     for (int i in 0..(ref functions).len()) {
         link_function(borrow l, borrow functions[i]);
     }
 }
 
 // The types of parameters, and their names as local variables.
-void link_params(borrow Linker l, borrow List<Param> params) {
+private void link_params(borrow Linker l, borrow List<Param> params) {
     for (int i in 0..(ref params).len()) {
         Span span = copy params[i].span;
         mut String declared = new String("");
@@ -923,7 +979,7 @@ void link_params(borrow Linker l, borrow List<Param> params) {
     }
 }
 
-void link_function(borrow Linker l, borrow FnDecl decl) {
+private void link_function(borrow Linker l, borrow FnDecl decl) {
     int outer = (ref l.type_params).len();
     push_type_params(borrow l, ref decl.generics);
     link_generics(borrow l, borrow decl.generics);
@@ -956,13 +1012,13 @@ void link_function(borrow Linker l, borrow FnDecl decl) {
 
 // ----- types -----
 
-void link_types(borrow Linker l, borrow List<Type> types) {
+private void link_types(borrow Linker l, borrow List<Type> types) {
     for (int i in 0..(ref types).len()) {
         link_type(borrow l, borrow types[i]);
     }
 }
 
-void link_type(borrow Linker l, borrow Type ty) {
+private void link_type(borrow Linker l, borrow Type ty) {
     Span span = copy ty.span;
     // The constant an array length names, if it has another name inside the compiler.
     mut String? renamed = none;
@@ -1014,7 +1070,7 @@ void link_type(borrow Linker l, borrow Type ty) {
 
 // The length of an array type: the name of a constant, maybe with namespaces in
 // front (`geo::size`).
-String constant_name(borrow Linker l, ref str written, copy Span span) {
+private String constant_name(borrow Linker l, ref str written, copy Span span) {
     mut List<String> parts = new List<String>();
     mut int start = 0;
     mut int at = 0;
@@ -1042,7 +1098,7 @@ String constant_name(borrow Linker l, ref str written, copy Span span) {
     return new String(ref written);
 }
 
-void link_type_path(borrow Linker l, borrow TypePath path, copy Span span) {
+private void link_type_path(borrow Linker l, borrow TypePath path, copy Span span) {
     link_types(borrow l, borrow path.generics);
     int count = (ref path.segments).len();
     // `shapes::Rect`: the lowercase names in front say which namespace.
@@ -1080,7 +1136,7 @@ void link_type_path(borrow Linker l, borrow TypePath path, copy Span span) {
 
 // ----- statements and expressions -----
 
-void link_block(borrow Linker l, borrow Block block) {
+private void link_block(borrow Linker l, borrow Block block) {
     open_scope(borrow l);
     for (int i in 0..(ref block.stmts).len()) {
         switch by borrow block.stmts[i] {
@@ -1103,7 +1159,7 @@ void link_block(borrow Linker l, borrow Block block) {
 
 // A path in an expression: a local variable, a declaration written plainly, or one
 // with namespaces in front.
-void link_path(borrow Linker l, borrow List<PathSegment> segments, copy Span span) {
+private void link_path(borrow Linker l, borrow List<PathSegment> segments, copy Span span) {
     int count = (ref segments).len();
     for (int i in 0..count) {
         link_types(borrow l, borrow segments[i].generics);
@@ -1139,7 +1195,7 @@ void link_path(borrow Linker l, borrow List<PathSegment> segments, copy Span spa
     segments[0].name = internal_name(ref l, copy found);
 }
 
-void link_pattern(borrow Linker l, borrow Pattern pattern) {
+private void link_pattern(borrow Linker l, borrow Pattern pattern) {
     Span span = copy pattern.span;
     mut String? renamed = none;
     switch by borrow pattern.kind {
@@ -1174,13 +1230,13 @@ void link_pattern(borrow Linker l, borrow Pattern pattern) {
     }
 }
 
-void link_exprs(borrow Linker l, borrow List<Expr> exprs) {
+private void link_exprs(borrow Linker l, borrow List<Expr> exprs) {
     for (int i in 0..(ref exprs).len()) {
         link_expr(borrow l, borrow exprs[i]);
     }
 }
 
-void link_expr(borrow Linker l, borrow Expr expr) {
+private void link_expr(borrow Linker l, borrow Expr expr) {
     Span span = copy expr.span;
     switch by borrow expr.kind {
         ExprKind::Path segments => { link_path(borrow l, borrow segments, copy span); }

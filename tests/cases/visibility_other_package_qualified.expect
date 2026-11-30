@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_qualified/main.hkl:4:12: error: `area::helper` belongs to another package: declare it `public` to use it here
+   |
+ 4 |     return area::helper();
+   |            ^^^^^^^^^^^^
+

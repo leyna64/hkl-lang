@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/visibility_namespace_private/main.hkl:4:12: error: `plain::hidden` is private to its file: remove `private` to use it here
+   |
+ 4 |     return plain::hidden() + closed::four();
+   |            ^^^^^^^^^^^^^
+
+tests/cases/visibility_namespace_private/main.hkl:4:30: error: the namespace `closed` is private to its file: remove `private` to use it here
+   |
+ 4 |     return plain::hidden() + closed::four();
+   |                              ^^^^^^^^^^^^
+
+2 errors

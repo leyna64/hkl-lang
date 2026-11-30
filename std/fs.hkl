@@ -2,7 +2,7 @@
 
 import std::string;
 
-extern "C" {
+private extern "C" {
     ptr<uint8> fopen(copy ptr<uint8> name, copy ptr<uint8> how);
     int32 fclose(copy ptr<uint8> file);
     int32 fseek(copy ptr<uint8> file, copy int offset, copy int32 origin);
@@ -15,7 +15,7 @@ extern "C" {
 
 // Opens a file the way the C library does. `how` is a text written in the program,
 // like "rb". The result is a null pointer if the file cannot be opened.
-ptr<uint8> open(ref str path, ref str how) {
+private ptr<uint8> open(ref str path, ref str how) {
     ptr<uint8> name = hkl_c_string(ref path);
     ptr<uint8> file = unsafe { fopen(copy name, str_start(ref how)); };
     hkl_c_string_free(copy name);
@@ -23,7 +23,7 @@ ptr<uint8> open(ref str path, ref str how) {
 }
 
 // The size of a file in bytes, or -1 if it cannot be opened.
-int file_size(ref str path) {
+private int file_size(ref str path) {
     ptr<uint8> file = open(ref path, "rb");
     if (file as int) == 0 {
         return -1;

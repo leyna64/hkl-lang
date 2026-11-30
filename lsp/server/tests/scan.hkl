@@ -7,24 +7,24 @@ import std::text;
 import hklc::token;
 import scan;
 
-const str test_src = "type Vec2 {\n    float32 x;\n    float32 y;\n}\n\nenum Shape {\n    float32 Circle,\n    (float32, float32) Ellipse,\n    Empty,\n}\n\ninterface HasArea {\n    float32 area(ref self);\n}\n\nextend Shape with HasArea {\n    float32 area(ref self) {\n        return switch by self {\n            Shape::Circle r => { 3.0 * r * r; }\n            default => 0.0,\n        };\n    }\n}\n\nT largest<T: Ordered>(copy T first, copy T second) {\n    return first;\n}\n\nint limit = compute(3);\n\nint main() {\n    Vec2 point = new Vec2(1.0, 2.0);\n    mut int count = 0;\n    println(\"hi\");\n    count += helper(copy count) + point.x;\n    return 0;\n}\n";
+private const str test_src = "type Vec2 {\n    float32 x;\n    float32 y;\n}\n\nenum Shape {\n    float32 Circle,\n    (float32, float32) Ellipse,\n    Empty,\n}\n\ninterface HasArea {\n    float32 area(ref self);\n}\n\nextend Shape with HasArea {\n    float32 area(ref self) {\n        return switch by self {\n            Shape::Circle r => { 3.0 * r * r; }\n            default => 0.0,\n        };\n    }\n}\n\nT largest<T: Ordered>(copy T first, copy T second) {\n    return first;\n}\n\nint limit = compute(3);\n\nint main() {\n    Vec2 point = new Vec2(1.0, 2.0);\n    mut int count = 0;\n    println(\"hi\");\n    count += helper(copy count) + point.x;\n    return 0;\n}\n";
 
-type Tally {
+private type Tally {
     int failures;
     int checks;
 }
 
-str kind_name(copy ScanKind kind) {
+private str kind_name(copy ScanKind kind) {
     List<str> names = token_types();
     return copy names[scan_kind_index(copy kind)];
 }
 
-void fail_with(borrow Tally t, ref str message) {
+private void fail_with(borrow Tally t, ref str message) {
     t.failures += 1;
     println(ref format "FAIL: {message}");
 }
 
-int offset_of(ref str src, ref str needle) {
+private int offset_of(ref str src, ref str needle) {
     switch by find(ref src, ref needle) {
         some at => { return copy at; }
         none => {}
@@ -33,7 +33,7 @@ int offset_of(ref str src, ref str needle) {
 }
 
 // The kind and modifiers of the highlight that starts where `needle` is first found.
-void expect_kind(borrow Tally t, ref Scan scanned, ref str src, ref str needle, copy ScanKind kind, copy int mods) {
+private void expect_kind(borrow Tally t, ref Scan scanned, ref str src, ref str needle, copy ScanKind kind, copy int mods) {
     t.checks += 1;
     int at = offset_of(ref src, ref needle);
     if at < 0 {
@@ -54,7 +54,7 @@ void expect_kind(borrow Tally t, ref Scan scanned, ref str src, ref str needle, 
     fail_with(borrow t, ref format "no highlight at `{needle}`");
 }
 
-void expect_decl(borrow Tally t, ref List<ScanDecl> decls, copy int index, ref str name, copy ScanKind kind, ref str container) {
+private void expect_decl(borrow Tally t, ref List<ScanDecl> decls, copy int index, ref str name, copy ScanKind kind, ref str container) {
     t.checks += 1;
     if index >= (ref decls).len() {
         fail_with(borrow t, ref format "declaration {index} ({name}) is missing");
@@ -73,14 +73,14 @@ void expect_decl(borrow Tally t, ref List<ScanDecl> decls, copy int index, ref s
     }
 }
 
-void expect_len(borrow Tally t, ref str what, copy int got, copy int want) {
+private void expect_len(borrow Tally t, ref str what, copy int got, copy int want) {
     t.checks += 1;
     if got != want {
         fail_with(borrow t, ref format "{what}: got {got} items, want {want}");
     }
 }
 
-void expect_true(borrow Tally t, ref str what, copy bool yes) {
+private void expect_true(borrow Tally t, ref str what, copy bool yes) {
     t.checks += 1;
     if !yes {
         fail_with(borrow t, ref what);
@@ -88,7 +88,7 @@ void expect_true(borrow Tally t, ref str what, copy bool yes) {
 }
 
 // `definitions` at `needle` + 1 gives exactly one declaration, of this kind and start.
-void expect_definition(borrow Tally t, ref Scan scanned, ref str needle, copy ScanKind kind, copy int start) {
+private void expect_definition(borrow Tally t, ref Scan scanned, ref str needle, copy ScanKind kind, copy int start) {
     t.checks += 1;
     List<ScanDecl> found = (ref scanned).definitions(offset_of(ref test_src, ref needle) + 1);
     if (ref found).len() != 1 {
@@ -102,7 +102,7 @@ void expect_definition(borrow Tally t, ref Scan scanned, ref str needle, copy Sc
     }
 }
 
-void declarations_are_found(borrow Tally t, ref Scan builtin) {
+private void declarations_are_found(borrow Tally t, ref Scan builtin) {
     Scan scanned = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
     ref List<ScanDecl> d = ref scanned.decls;
     expect_len(borrow t, "declarations", (ref d).len(), 15);
@@ -123,7 +123,7 @@ void declarations_are_found(borrow Tally t, ref Scan builtin) {
     expect_decl(borrow t, ref d, 14, "main", ScanKind::Function, "");
 }
 
-void tokens_are_classified(borrow Tally t, ref Scan builtin) {
+private void tokens_are_classified(borrow Tally t, ref Scan builtin) {
     Scan s = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
     expect_kind(borrow t, ref s, ref test_src, "type Vec2", ScanKind::Keyword, 0);
     expect_kind(borrow t, ref s, ref test_src, "Vec2 {", ScanKind::Struct, mod_declaration);
@@ -153,7 +153,7 @@ void tokens_are_classified(borrow Tally t, ref Scan builtin) {
 
 // Rust checked that the helper panics on text that is not in the source; here it
 // reports a failure, which this test expects.
-void the_test_helper_rejects_missing_text(borrow Tally t, ref Scan builtin) {
+private void the_test_helper_rejects_missing_text(borrow Tally t, ref Scan builtin) {
     Scan s = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
     mut Tally inner = new Tally(0, 0);
     println("(one FAIL about missing text is expected here)");
@@ -161,7 +161,7 @@ void the_test_helper_rejects_missing_text(borrow Tally t, ref Scan builtin) {
     expect_true(borrow t, "the helper rejects missing text", inner.failures == 1);
 }
 
-void broken_lines_do_not_stop_the_colours(borrow Tally t) {
+private void broken_lines_do_not_stop_the_colours(borrow Tally t) {
     str src = "int a = 1;\nstr s = \"never closed;\nint b = 0x;\nint c = 2;\n/* open\nint d;";
     List<Token> tokens = lex_resilient(ref src);
     mut String names = new String("");
@@ -183,7 +183,7 @@ void broken_lines_do_not_stop_the_colours(borrow Tally t) {
     }
 }
 
-void definitions_follow_names(borrow Tally t, ref Scan builtin) {
+private void definitions_follow_names(borrow Tally t, ref Scan builtin) {
     Scan s = scan_file(ref test_src, ref builtin, new List<ScanDecl>());
     expect_definition(borrow t, ref s, "Vec2 point", ScanKind::Struct, offset_of(ref test_src, "Vec2"));
     expect_definition(borrow t, ref s, "Circle r", ScanKind::EnumMember, offset_of(ref test_src, "Circle"));
@@ -193,10 +193,10 @@ void definitions_follow_names(borrow Tally t, ref Scan builtin) {
     expect_len(borrow t, "definitions at `return`", (ref none_found).len(), 0);
 }
 
-const str namespace_src = "namespace geo {\n    public type Point { int x; }\n    public int area() { return 1; }\n}\n\nint area() { return 2; }\n\nint main() {\n    geo::Point p = new geo::Point(1);\n    return geo::area() + area();\n}\n";
+private const str namespace_src = "namespace geo {\n    public type Point { int x; }\n    public int area() { return 1; }\n}\n\nint area() { return 2; }\n\nint main() {\n    geo::Point p = new geo::Point(1);\n    return geo::area() + area();\n}\n";
 
 // What a namespace declares belongs to it: `geo::area` leads to the `area` in `geo`.
-void namespaces_hold_declarations(borrow Tally t, ref Scan builtin) {
+private void namespaces_hold_declarations(borrow Tally t, ref Scan builtin) {
     Scan s = scan_file(ref namespace_src, ref builtin, new List<ScanDecl>());
     ref List<ScanDecl> d = ref s.decls;
     expect_decl(borrow t, ref d, 0, "geo", ScanKind::Namespace, "");
@@ -212,7 +212,7 @@ void namespaces_hold_declarations(borrow Tally t, ref Scan builtin) {
     expect_len(borrow t, "definitions at `geo`", (ref spaces).len(), 1);
 }
 
-int find_count(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
+private int find_count(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
     switch by (ref scanned).name_at(offset_of(ref src, ref needle)) {
         some name => { return (ref (ref library).find(ref name, none)).len(); }
         none => {}
@@ -220,7 +220,7 @@ int find_count(ref Scan library, ref Scan scanned, ref str src, ref str needle) 
     return -1;
 }
 
-ScanKind first_found_kind(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
+private ScanKind first_found_kind(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
     switch by (ref scanned).name_at(offset_of(ref src, ref needle)) {
         some name => {
             List<ScanDecl> found = (ref library).find(ref name, none);
@@ -233,7 +233,7 @@ ScanKind first_found_kind(ref Scan library, ref Scan scanned, ref str src, ref s
     return ScanKind::Keyword;
 }
 
-void imported_declarations_are_known(borrow Tally t, ref Scan builtin) {
+private void imported_declarations_are_known(borrow Tally t, ref Scan builtin) {
     str library_src = "public type Rect {\n    public int width;\n}\n\npublic int double_area(ref Rect rect) {\n    return 0;\n}\n";
     Scan library = scan_file(ref library_src, ref builtin, new List<ScanDecl>());
     str src = "import geometry::shapes;\n\nint main() {\n    Rect room = new Rect(4);\n    return double_area(ref room);\n}\n";
@@ -261,6 +261,14 @@ void imported_declarations_are_known(borrow Tally t, ref Scan builtin) {
     expect_decl(borrow t, ref value_scan.decls, 2, "value", ScanKind::Parameter, "");
     expect_kind(borrow t, ref value_scan, ref values, "function", ScanKind::Keyword, 0);
 
+    // `private` is a word like `public`; what follows it is still a declaration.
+    str hidden = "private int helper() {\n    return 1;\n}\n\npublic type Point {\n    private int x;\n}\n";
+    Scan hidden_scan = scan_file(ref hidden, ref builtin, new List<ScanDecl>());
+    expect_kind(borrow t, ref hidden_scan, ref hidden, "private int helper", ScanKind::Keyword, 0);
+    expect_kind(borrow t, ref hidden_scan, ref hidden, "helper()", ScanKind::Function, mod_declaration);
+    expect_kind(borrow t, ref hidden_scan, ref hidden, "private int x", ScanKind::Keyword, 0);
+    expect_kind(borrow t, ref hidden_scan, ref hidden, "x;", ScanKind::Property, mod_declaration);
+
     // The document does not declare them, the imported file does.
     List<ScanDecl> own = (ref s).definitions(offset_of(ref src, "double_area"));
     expect_len(borrow t, "own definitions of `double_area`", (ref own).len(), 0);
@@ -269,7 +277,7 @@ void imported_declarations_are_known(borrow Tally t, ref Scan builtin) {
     expect_true(borrow t, "`Rect` is a type of the library", first_found_kind(ref library, ref s, ref src, "Rect room") == ScanKind::Struct);
 }
 
-bool has_decl(ref Scan scanned, ref str name, copy ScanKind kind) {
+private bool has_decl(ref Scan scanned, ref str name, copy ScanKind kind) {
     for (ScanDecl d in ref scanned.decls) {
         if (ref d.name).equals(ref name) && d.kind == kind {
             return true;
@@ -278,7 +286,7 @@ bool has_decl(ref Scan scanned, ref str name, copy ScanKind kind) {
     return false;
 }
 
-void the_built_in_declarations_are_scanned(borrow Tally t, ref Scan builtin) {
+private void the_built_in_declarations_are_scanned(borrow Tally t, ref Scan builtin) {
     expect_true(borrow t, "built-in `panic`", has_decl(ref builtin, "panic", ScanKind::Function));
     expect_true(borrow t, "built-in `Ordered`", has_decl(ref builtin, "Ordered", ScanKind::Interface));
     expect_true(borrow t, "built-in `Error`", has_decl(ref builtin, "Error", ScanKind::Enum));
@@ -287,7 +295,7 @@ void the_built_in_declarations_are_scanned(borrow Tally t, ref Scan builtin) {
 }
 
 // From main.rs: the legend matches the kinds.
-void the_legend_matches(borrow Tally t) {
+private void the_legend_matches(borrow Tally t) {
     List<str> types = token_types();
     List<str> modifiers = token_modifiers();
     expect_true(borrow t, "keyword", types[scan_kind_index(ScanKind::Keyword)] == "keyword");

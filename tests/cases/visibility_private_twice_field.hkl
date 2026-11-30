@@ -1,0 +1,8 @@
+type Point {
+    private private int x;
+}
+
+int main() {
+    Point p = new Point(1);
+    return p.x;
+}

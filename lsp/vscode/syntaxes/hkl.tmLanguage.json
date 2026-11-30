@@ -120,7 +120,7 @@
         },
         {
           "name": "storage.modifier.hkl",
-          "match": "\\b(?:mut|public|heap|stack|copy|deep|ref|borrow|move)\\b"
+          "match": "\\b(?:mut|public|private|heap|stack|copy|deep|ref|borrow|move)\\b"
         },
         {
           "name": "constant.language.hkl",

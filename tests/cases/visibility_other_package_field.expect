@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_field/main.hkl:5:18: error: the field `h` of `Rect` belongs to another package: declare it `public` to use it here
+   |
+ 5 |     return r.w + r.h;
+   |                  ^^^
+

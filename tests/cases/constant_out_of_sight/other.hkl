@@ -1,5 +1,5 @@
-const int limit = 20;
-const int size = 7;
+private const int limit = 20;
+private const int size = 7;
 public int capped(copy int n) {
     if n > limit { return limit; }
     return n;

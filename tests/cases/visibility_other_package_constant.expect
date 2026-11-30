@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_constant/main.hkl:4:22: error: `edges` belongs to another package: declare it `public` to use it here
+   |
+ 4 |     return corners + edges;
+   |                      ^^^^^
+

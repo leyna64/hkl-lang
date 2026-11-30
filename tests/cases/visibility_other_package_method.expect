@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_method/main.hkl:5:29: error: the method `inner_size` of `Rect` belongs to another package: declare it `public` to use it here
+   |
+ 5 |     return (ref r).size() + (ref r).inner_size();
+   |                             ^^^^^^^^^^^^^^^^^^^^
+

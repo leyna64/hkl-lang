@@ -2,9 +2,9 @@
 
 // A growable list. Its elements live in one block of memory that the list owns.
 public type List<T> {
-    ptr<T> data;
-    int len;
-    int cap;
+    private ptr<T> data;
+    private int len;
+    private int cap;
 }
 
 extend<T> List<T> {
@@ -21,7 +21,7 @@ extend<T> List<T> {
     }
 
     // Makes room for more elements by doubling the block.
-    void grow(borrow self) {
+    private void grow(borrow self) {
         int wanted = if self.cap == 0 { 4; } else { self.cap * 2; };
         unsafe {
             self.data = hkl_mem_realloc(self.data as ptr<uint8>, wanted * size_of::<T>()) as ptr<T>;
@@ -162,7 +162,7 @@ extend<T> List<T> with Drop {
 
 extend<T: Ordered> List<T> {
     // Moves the element at `start` down until neither of its two followers is larger.
-    void sift(borrow self, copy int start, copy int end) {
+    private void sift(borrow self, copy int start, copy int end) {
         mut int root = copy start;
         while root * 2 + 1 < end {
             mut int child = root * 2 + 1;
@@ -196,7 +196,7 @@ extend<T: Ordered> List<T> {
 }
 
 extend<T> List<T> {
-    void sift_by(borrow self, copy int start, copy int end, copy function<bool(ref T, ref T)> less) {
+    private void sift_by(borrow self, copy int start, copy int end, copy function<bool(ref T, ref T)> less) {
         mut int root = copy start;
         while root * 2 + 1 < end {
             mut int child = root * 2 + 1;

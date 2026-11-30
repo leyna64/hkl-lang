@@ -5,7 +5,7 @@ import std::list;
 
 public type LineIndex {
     // Byte offset of the start of every line.
-    List<int> starts;
+    private List<int> starts;
 }
 
 // A position as the editor counts it: the line, and the column in UTF-16 units.
@@ -96,6 +96,6 @@ extend LineIndex {
 }
 
 // Whether a byte is not the first of its character in UTF-8.
-bool line_index_inside(copy uint8 b) {
+private bool line_index_inside(copy uint8 b) {
     return b >= 128 && b < 192;
 }

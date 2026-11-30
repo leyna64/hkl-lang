@@ -51,7 +51,7 @@ public String? wire_read() {
 
 // For a `Content-Length` header, its number, or -1 if it is not one; -2 for any
 // other line.
-int wire_header_length(ref str line) {
+private int wire_header_length(ref str line) {
     switch by find(ref line, ":") {
         some colon => {
             str name = line[0..colon];
@@ -77,7 +77,7 @@ int wire_header_length(ref str line) {
 }
 
 // Whether `text` is `lower` with any letters in either case.
-bool wire_same_ascii(ref str text, ref str lower) {
+private bool wire_same_ascii(ref str text, ref str lower) {
     int length = (ref text).len();
     if length != (ref lower).len() {
         return false;
@@ -95,7 +95,7 @@ bool wire_same_ascii(ref str text, ref str lower) {
 }
 
 // `text` without the spaces, tabs and line breaks at its end.
-str wire_trim_end(ref str text) {
+private str wire_trim_end(ref str text) {
     mut int end = (ref text).len();
     while end > 0 && is_space(copy text[end - 1]) {
         end -= 1;

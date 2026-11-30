@@ -1,6 +1,6 @@
 check: 1
 --- messages
-tests/cases/externs_and_builtins/main.hkl:5:46: error: the module `a` has no public `puts`
+tests/cases/externs_and_builtins/main.hkl:5:46: error: `a::puts` is private to its file: remove `private` to use it here
    |
  5 | int main() { Error e = new Error(assert(1)); a::puts(a::text()); panic("x"); return e.code; }
    |                                              ^^^^^^^

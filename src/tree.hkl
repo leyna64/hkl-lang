@@ -70,7 +70,7 @@ public void expanded(borrow Loaded loaded, borrow String out) {
 }
 
 // Whether there is an error among some messages, not only warnings.
-bool has_errors(ref List<Diag> diags) {
+private bool has_errors(ref List<Diag> diags) {
     for (int i in 0..(ref diags).len()) {
         if !diags[i].is_warning {
             return true;
@@ -80,7 +80,7 @@ bool has_errors(ref List<Diag> diags) {
 }
 
 // The errors among some messages, one per line. True if there is one.
-bool put_errors(ref List<Diag> diags, borrow String out) {
+private bool put_errors(ref List<Diag> diags, borrow String out) {
     mut bool any = false;
     for (int i in 0..(ref diags).len()) {
         if !diags[i].is_warning {
@@ -97,7 +97,7 @@ bool put_errors(ref List<Diag> diags, borrow String out) {
 
 // A line of what the type checker found, with what it is sorted by: where it is,
 // and which kind of line it is.
-type Finding {
+private type Finding {
     int start;
     int end;
     int kind;
@@ -126,7 +126,7 @@ extend Finding with Equal {
 }
 
 // Whether one text comes before another, byte by byte.
-bool text_before(ref str first, ref str second) {
+private bool text_before(ref str first, ref str second) {
     int shorter = if (ref first).len() < (ref second).len() { (ref first).len(); } else { (ref second).len(); };
     for (int i in 0..shorter) {
         uint8 a = (ref first).byte(copy i);
@@ -138,7 +138,7 @@ bool text_before(ref str first, ref str second) {
     return (ref first).len() < (ref second).len();
 }
 
-Finding finding(ref str word, copy Span span, copy int kind, ref str rest) {
+private Finding finding(ref str word, copy Span span, copy int kind, ref str rest) {
     mut String line = new String(ref word);
     put(borrow line, " ");
     put_span(borrow line, copy span);
@@ -366,7 +366,7 @@ public void resolved(ref Loaded loaded, borrow String out) {
     }
 }
 
-bool comes_after(copy Span first, copy Span second) {
+private bool comes_after(copy Span first, copy Span second) {
     return first.start > second.start || (first.start == second.start && first.end > second.end);
 }
 
@@ -425,12 +425,12 @@ public void linked(ref Loaded loaded, borrow String out) {
     tree(ref module, new List<Diag>(), borrow out);
 }
 
-void put(borrow String out, ref str text) {
+private void put(borrow String out, ref str text) {
     (borrow out).push_str(ref text);
 }
 
 // Starts a line at a depth.
-void open(borrow String out, copy int depth, ref str text) {
+private void open(borrow String out, copy int depth, ref str text) {
     for (int i in 0..depth) {
         (borrow out).push_str("  ");
     }
@@ -438,25 +438,25 @@ void open(borrow String out, copy int depth, ref str text) {
 }
 
 // A whole line at a depth.
-void line(borrow String out, copy int depth, ref str text) {
+private void line(borrow String out, copy int depth, ref str text) {
     open(borrow out, copy depth, ref text);
     (borrow out).push_str("\n");
 }
 
-void put_span(borrow String out, copy Span span) {
+private void put_span(borrow String out, copy Span span) {
     (borrow out).push_int(copy span.start);
     (borrow out).push_str("..");
     (borrow out).push_int(copy span.end);
 }
 
 // Ends a line with where the node is.
-void close(borrow String out, copy Span span) {
+private void close(borrow String out, copy Span span) {
     (borrow out).push_str(" ");
     put_span(borrow out, copy span);
     (borrow out).push_str("\n");
 }
 
-void put_flag(borrow String out, copy bool value) {
+private void put_flag(borrow String out, copy bool value) {
     if value {
         (borrow out).push_str("1");
     } else {
@@ -464,15 +464,25 @@ void put_flag(borrow String out, copy bool value) {
     }
 }
 
+// `private`, `public`, or `-` where neither is written.
+private void put_visibility(borrow String out, copy Visibility visibility) {
+    str word = visibility_word(copy visibility);
+    if (ref word).len() == 0 {
+        (borrow out).push_str("-");
+    } else {
+        (borrow out).push_str(ref word);
+    }
+}
+
 // A name that may be missing: then `-`.
-void put_or_dash(borrow String out, ref String? name) {
+private void put_or_dash(borrow String out, ref String? name) {
     switch by name {
         some text => { (borrow out).push_str(ref text); }
         none => { (borrow out).push_str("-"); }
     }
 }
 
-void put_joined(borrow String out, ref List<String> names, ref str between) {
+private void put_joined(borrow String out, ref List<String> names, ref str between) {
     for (int i in 0..(ref names).len()) {
         if i > 0 {
             (borrow out).push_str(ref between);
@@ -481,7 +491,7 @@ void put_joined(borrow String out, ref List<String> names, ref str between) {
     }
 }
 
-str mode_word(copy Mode passing) {
+private str mode_word(copy Mode passing) {
     return switch by passing {
         Mode::Copy => "copy",
         Mode::Deep => "deep",
@@ -491,7 +501,7 @@ str mode_word(copy Mode passing) {
     };
 }
 
-str binop_word(copy BinOp op) {
+private str binop_word(copy BinOp op) {
     return switch by op {
         BinOp::Or => "or",
         BinOp::And => "and",
@@ -514,9 +524,9 @@ str binop_word(copy BinOp op) {
     };
 }
 
-void dump_item(borrow String out, copy int outer, ref Item item) {
-    open(borrow out, copy outer, "item public=");
-    put_flag(borrow out, copy item.is_public);
+private void dump_item(borrow String out, copy int outer, ref Item item) {
+    open(borrow out, copy outer, "item visibility=");
+    put_visibility(borrow out, copy item.visibility);
     close(borrow out, copy item.span);
     int depth = outer + 1;
     switch by item.kind {
@@ -548,8 +558,8 @@ void dump_item(borrow String out, copy int outer, ref Item item) {
                 ref Field field = ref decl.fields[i];
                 open(borrow out, depth + 1, "field ");
                 put(borrow out, ref field.name);
-                put(borrow out, " public=");
-                put_flag(borrow out, copy field.is_public);
+                put(borrow out, " visibility=");
+                put_visibility(borrow out, copy field.visibility);
                 close(borrow out, copy field.span);
                 dump_type(borrow out, depth + 2, ref field.ty);
             }
@@ -616,7 +626,7 @@ void dump_item(borrow String out, copy int outer, ref Item item) {
     }
 }
 
-void dump_generics(borrow String out, copy int depth, ref List<GenericParam> generics) {
+private void dump_generics(borrow String out, copy int depth, ref List<GenericParam> generics) {
     for (int i in 0..(ref generics).len()) {
         ref GenericParam generic = ref generics[i];
         open(borrow out, copy depth, "generic ");
@@ -631,17 +641,17 @@ void dump_generics(borrow String out, copy int depth, ref List<GenericParam> gen
     }
 }
 
-void dump_functions(borrow String out, copy int depth, ref List<FnDecl> functions) {
+private void dump_functions(borrow String out, copy int depth, ref List<FnDecl> functions) {
     for (int i in 0..(ref functions).len()) {
         dump_function(borrow out, copy depth, ref functions[i]);
     }
 }
 
-void dump_function(borrow String out, copy int depth, ref FnDecl decl) {
+private void dump_function(borrow String out, copy int depth, ref FnDecl decl) {
     open(borrow out, copy depth, "fn ");
     put(borrow out, ref decl.name);
-    put(borrow out, " public=");
-    put_flag(borrow out, copy decl.is_public);
+    put(borrow out, " visibility=");
+    put_visibility(borrow out, copy decl.visibility);
     put(borrow out, " ret=");
     put(borrow out, mode_word(copy decl.ret.passing));
     put(borrow out, " lifetime=");
@@ -681,7 +691,7 @@ void dump_function(borrow String out, copy int depth, ref FnDecl decl) {
     }
 }
 
-void dump_params(borrow String out, copy int depth, ref List<Param> params) {
+private void dump_params(borrow String out, copy int depth, ref List<Param> params) {
     for (int i in 0..(ref params).len()) {
         ref Param param = ref params[i];
         open(borrow out, copy depth, "param ");
@@ -703,13 +713,13 @@ void dump_params(borrow String out, copy int depth, ref List<Param> params) {
     }
 }
 
-void dump_types(borrow String out, copy int depth, ref List<Type> types) {
+private void dump_types(borrow String out, copy int depth, ref List<Type> types) {
     for (int i in 0..(ref types).len()) {
         dump_type(borrow out, copy depth, ref types[i]);
     }
 }
 
-void dump_type(borrow String out, copy int depth, ref Type ty) {
+private void dump_type(borrow String out, copy int depth, ref Type ty) {
     open(borrow out, copy depth, "ty ");
     int inner = depth + 1;
     switch by ty.kind {
@@ -807,7 +817,7 @@ void dump_type(borrow String out, copy int depth, ref Type ty) {
     }
 }
 
-void dump_block(borrow String out, copy int depth, ref Block block) {
+private void dump_block(borrow String out, copy int depth, ref Block block) {
     open(borrow out, copy depth, "block");
     close(borrow out, copy block.span);
     for (int i in 0..(ref block.stmts).len()) {
@@ -818,7 +828,7 @@ void dump_block(borrow String out, copy int depth, ref Block block) {
     }
 }
 
-void dump_var(borrow String out, copy int depth, ref VarDecl decl) {
+private void dump_var(borrow String out, copy int depth, ref VarDecl decl) {
     open(borrow out, copy depth, "var ");
     put(borrow out, ref decl.name);
     put(borrow out, " const=");
@@ -839,21 +849,21 @@ void dump_var(borrow String out, copy int depth, ref VarDecl decl) {
     }
 }
 
-void dump_exprs(borrow String out, copy int depth, ref List<Expr> exprs) {
+private void dump_exprs(borrow String out, copy int depth, ref List<Expr> exprs) {
     for (int i in 0..(ref exprs).len()) {
         dump_expr(borrow out, copy depth, ref exprs[i], false);
     }
 }
 
 // A node that has only a name, and its children below it.
-void head(borrow String out, copy int depth, ref str name, copy Span span) {
+private void head(borrow String out, copy int depth, ref str name, copy Span span) {
     open(borrow out, copy depth, ref name);
     close(borrow out, copy span);
 }
 
 // `under_heap`: the expression stands directly after `heap`. A closure there keeps
 // what it captures in the allocation.
-void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under_heap) {
+private void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under_heap) {
     int inner = depth + 1;
     Span span = copy expr.span;
     switch by expr.kind {
@@ -1125,7 +1135,7 @@ void dump_expr(borrow String out, copy int depth, ref Expr expr, copy bool under
     }
 }
 
-void dump_pattern(borrow String out, copy int depth, ref Pattern pattern) {
+private void dump_pattern(borrow String out, copy int depth, ref Pattern pattern) {
     open(borrow out, copy depth, "pat ");
     Span span = copy pattern.span;
     switch by pattern.kind {

@@ -1,0 +1,5 @@
+public public int twice() { return 1; }
+
+int main() {
+    return twice();
+}

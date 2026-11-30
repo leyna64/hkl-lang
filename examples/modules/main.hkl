@@ -1,7 +1,9 @@
 // A program made of several files. Run it with `hklc run examples/modules/main.hkl`.
 //
 // `import geometry::shapes;` reads `geometry/shapes.hkl`, looked up from the directory
-// of this file. Only what a file declares `public` is visible in other files.
+// of this file. What a file declares without a word is visible in the other files of
+// its package, what it declares `public` in every file, and what it declares `private`
+// only in itself.
 
 import std::io;
 import geometry::shapes;

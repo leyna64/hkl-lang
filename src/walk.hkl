@@ -10,7 +10,7 @@ public interface TypeWalker {
     void walk_type(borrow self, borrow Type ty);
 }
 
-void each_type<W: TypeWalker>(borrow W walker, borrow List<Type> types) {
+private void each_type<W: TypeWalker>(borrow W walker, borrow List<Type> types) {
     for (int i in 0..(ref types).len()) {
         (borrow walker).walk_type(borrow types[i]);
     }
@@ -70,13 +70,13 @@ public void walk_block<V: ExprVisitor>(borrow V visitor, borrow Block block) {
     }
 }
 
-void walk_exprs<V: ExprVisitor>(borrow V visitor, borrow List<Expr> exprs) {
+private void walk_exprs<V: ExprVisitor>(borrow V visitor, borrow List<Expr> exprs) {
     for (int i in 0..(ref exprs).len()) {
         walk_expr(borrow visitor, borrow exprs[i]);
     }
 }
 
-void walk_pattern<V: ExprVisitor>(borrow V visitor, borrow Pattern pattern) {
+private void walk_pattern<V: ExprVisitor>(borrow V visitor, borrow Pattern pattern) {
     switch by borrow pattern.kind {
         PatternKind::Variant (path, parts) => {
             for (int i in 0..(ref parts).len()) {

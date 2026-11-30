@@ -3,7 +3,7 @@
 
 import std::string;
 
-extern "C" {
+private extern "C" {
     int32 getchar();
     // Only on Windows: whether a file of the C library turns "\r\n" into "\n" and back.
     int32 hkl_set_file_mode(copy int32 file, copy int32 translation) as "_setmode";

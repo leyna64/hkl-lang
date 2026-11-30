@@ -30,11 +30,11 @@ import uri;
 import wire;
 
 // What `--version` and `initialize` say (the version of the Rust server's `Cargo.toml`).
-const str lsp_version = "0.1.0";
+private const str lsp_version = "0.1.0";
 
 // A module the document imports itself, as far as the editor features need it. The
 // modules those import are not listed: a file only sees what it imports directly.
-type LspImportedDoc {
+private type LspImportedDoc {
     // `none` for a module of the standard library: it is part of the compiler and
     // has no file to open.
     String? uri;
@@ -48,7 +48,7 @@ type LspImportedDoc {
     int statement_end;
 }
 
-type LspDoc {
+private type LspDoc {
     String uri;
     String source;
     JsonValue version;
@@ -65,7 +65,7 @@ type LspDoc {
     List<LspImportedDoc> imports;
 }
 
-type LspServer {
+private type LspServer {
     // The open documents, in the order they were opened.
     List<LspDoc> docs;
     // Documents edited since their problems were last published, sorted by URI.
@@ -75,15 +75,15 @@ type LspServer {
     Scan builtin;
 }
 
-LspAnalysis lsp_no_analysis() {
+private LspAnalysis lsp_no_analysis() {
     return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>());
 }
 
-Scan lsp_no_scan() {
+private Scan lsp_no_scan() {
     return new Scan(new List<Token>(), new List<Highlight>(), new List<ScanDecl>());
 }
 
-LspDoc lsp_doc_new(ref str uri, move String source, move JsonValue version) {
+private LspDoc lsp_doc_new(ref str uri, move String source, move JsonValue version) {
     LineIndex index = new LineIndex(ref source);
     mut String path = new String("");
     switch by uri_to_path(ref uri) {
@@ -96,7 +96,7 @@ LspDoc lsp_doc_new(ref str uri, move String source, move JsonValue version) {
 }
 
 // The place of a document in the list, or -1.
-int lsp_doc_at(ref LspServer server, ref str uri) {
+private int lsp_doc_at(ref LspServer server, ref str uri) {
     for (int i in 0..(ref server.docs).len()) {
         if (ref server.docs[i].uri).equals(ref uri) {
             return i;
@@ -105,22 +105,22 @@ int lsp_doc_at(ref LspServer server, ref str uri) {
     return -1;
 }
 
-JsonValue lsp_position(ref LinePosition at) {
+private JsonValue lsp_position(ref LinePosition at) {
     return json_put(json_put(json_object(), "line", json_of_int(copy at.line)), "character", json_of_int(copy at.character));
 }
 
-JsonValue lsp_range(ref LineIndex index, ref str source, copy int start, copy int end) {
+private JsonValue lsp_range(ref LineIndex index, ref str source, copy int start, copy int end) {
     LinePosition first = (ref index).position(ref source, copy start);
     LinePosition last = (ref index).position(ref source, copy end);
     return json_put(json_put(json_object(), "start", lsp_position(ref first)), "end", lsp_position(ref last));
 }
 
-JsonValue lsp_doc_range(ref LspDoc doc, copy int start, copy int end) {
+private JsonValue lsp_doc_range(ref LspDoc doc, copy int start, copy int end) {
     return lsp_range(ref doc.index, ref doc.source, copy start, copy end);
 }
 
 // A whole number of the request, as Rust's `as_u64().unwrap_or(0)`.
-int lsp_count(ref JsonValue value) {
+private int lsp_count(ref JsonValue value) {
     if !json_is_number(ref value) {
         return 0;
     }
@@ -129,7 +129,7 @@ int lsp_count(ref JsonValue value) {
 }
 
 // The byte offset of the `position` in a request's parameters.
-int lsp_doc_offset(ref LspDoc doc, ref JsonValue params) {
+private int lsp_doc_offset(ref LspDoc doc, ref JsonValue params) {
     int line = lsp_count(json_path(ref params, "position.line"));
     int character = lsp_count(json_path(ref params, "position.character"));
     return (ref doc.index).offset(ref doc.source, copy line, copy character);
@@ -137,7 +137,7 @@ int lsp_doc_offset(ref LspDoc doc, ref JsonValue params) {
 
 // Every declaration the document can see: its own first, then those of the files
 // it imports, then the built-in ones. (Copies; Rust gave an iterator of references.)
-List<ScanDecl> lsp_visible_decls(ref LspServer server, ref LspDoc doc) {
+private List<ScanDecl> lsp_visible_decls(ref LspServer server, ref LspDoc doc) {
     mut List<ScanDecl> out = new List<ScanDecl>();
     for (int i in 0..(ref doc.scan.decls).len()) {
         (borrow out).push(deep doc.scan.decls[i]);
@@ -155,23 +155,23 @@ List<ScanDecl> lsp_visible_decls(ref LspServer server, ref LspDoc doc) {
 
 // ----- transport -----
 
-void lsp_send(ref JsonValue message) {
+private void lsp_send(ref JsonValue message) {
     String body = json_to_text(ref message);
     wire_write(ref body);
 }
 
-void lsp_reply(move JsonValue id, move JsonValue result) {
+private void lsp_reply(move JsonValue id, move JsonValue result) {
     JsonValue message = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "id", move id), "result", move result);
     lsp_send(ref message);
 }
 
-void lsp_reply_error(move JsonValue id, copy int code, ref str message) {
+private void lsp_reply_error(move JsonValue id, copy int code, ref str message) {
     JsonValue problem = json_put(json_put(json_object(), "code", json_of_int(copy code)), "message", json_of_str(ref message));
     JsonValue whole = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "id", move id), "error", move problem);
     lsp_send(ref whole);
 }
 
-void lsp_notify(ref str method, move JsonValue params) {
+private void lsp_notify(ref str method, move JsonValue params) {
     JsonValue message = json_put(json_put(json_put(json_object(), "jsonrpc", json_of_str("2.0")), "method", json_of_str(ref method)), "params", move params);
     lsp_send(ref message);
 }
@@ -179,7 +179,7 @@ void lsp_notify(ref str method, move JsonValue params) {
 // ----- checking -----
 
 // Whether `a` sorts before `b`, byte for byte.
-bool lsp_less(ref str a, ref str b) {
+private bool lsp_less(ref str a, ref str b) {
     int la = (ref a).len();
     int lb = (ref b).len();
     mut int i = 0;
@@ -193,7 +193,7 @@ bool lsp_less(ref str a, ref str b) {
 }
 
 // Adds a URI to the edited documents, keeping them sorted and each once.
-void lsp_mark_dirty(borrow LspServer server, ref str uri) {
+private void lsp_mark_dirty(borrow LspServer server, ref str uri) {
     int count = (ref server.dirty).len();
     mut int at = 0;
     while at < count && lsp_less((ref server.dirty[at]).as_str(), ref uri) {
@@ -205,7 +205,7 @@ void lsp_mark_dirty(borrow LspServer server, ref str uri) {
     (borrow server.dirty).insert(copy at, new String(ref uri));
 }
 
-void lsp_unmark_dirty(borrow LspServer server, ref str uri) {
+private void lsp_unmark_dirty(borrow LspServer server, ref str uri) {
     for (int i in 0..(ref server.dirty).len()) {
         if (ref server.dirty[i]).equals(ref uri) {
             String gone = (borrow server.dirty).remove(copy i);
@@ -216,7 +216,7 @@ void lsp_unmark_dirty(borrow LspServer server, ref str uri) {
 
 // The URI an imported file is known by: the one the editor opened it with, if it is
 // open, otherwise one made from its path.
-String lsp_uri_of(ref Map<String, String> open_uris, ref str path) {
+private String lsp_uri_of(ref Map<String, String> open_uris, ref str path) {
     String key = path_key(ref path);
     if (ref open_uris).contains(ref key) {
         return new String(ref (ref open_uris).at(ref key));
@@ -225,7 +225,7 @@ String lsp_uri_of(ref Map<String, String> open_uris, ref str path) {
 }
 
 // Checks a document, unless its text has been checked already.
-void lsp_check(borrow LspServer server, ref str uri) {
+private void lsp_check(borrow LspServer server, ref str uri) {
     int at = lsp_doc_at(ref server, ref uri);
     if at < 0 || server.docs[at].checked {
         return;
@@ -287,7 +287,7 @@ void lsp_check(borrow LspServer server, ref str uri) {
 
 // An edit to one file can change what is right in the files that import it, so
 // every open document is checked again.
-void lsp_invalidate_all(borrow LspServer server) {
+private void lsp_invalidate_all(borrow LspServer server) {
     for (int i in 0..(ref server.docs).len()) {
         server.docs[i].checked = false;
         server.docs[i].analysis = lsp_no_analysis();
@@ -297,7 +297,7 @@ void lsp_invalidate_all(borrow LspServer server) {
     }
 }
 
-JsonValue lsp_diagnostics(ref LspDoc doc) {
+private JsonValue lsp_diagnostics(ref LspDoc doc) {
     mut JsonValue diagnostics = json_array();
     for (int i in 0..(ref doc.analysis.problems).len()) {
         ref LspProblem p = ref doc.analysis.problems[i];
@@ -313,7 +313,7 @@ JsonValue lsp_diagnostics(ref LspDoc doc) {
 }
 
 // Checks every edited document and publishes its errors and warnings.
-void lsp_publish_dirty(borrow LspServer server) {
+private void lsp_publish_dirty(borrow LspServer server) {
     List<String> dirty = replace(borrow server.dirty, new List<String>());
     for (int k in 0..(ref dirty).len()) {
         lsp_check(borrow server, ref dirty[k]);
@@ -328,7 +328,7 @@ void lsp_publish_dirty(borrow LspServer server) {
 
 // ----- messages -----
 
-void lsp_handle(borrow LspServer server, ref JsonValue message) {
+private void lsp_handle(borrow LspServer server, ref JsonValue message) {
     str method = json_text(json_get(ref message, "method"));
     ref JsonValue params = json_get(ref message, "params");
     str uri = json_text(json_path(ref message, "params.textDocument.uri"));
@@ -368,7 +368,7 @@ void lsp_handle(borrow LspServer server, ref JsonValue message) {
     lsp_reply(move id, move result);
 }
 
-JsonValue lsp_answer(ref LspServer server, ref LspDoc doc, ref str method, ref JsonValue params, ref str uri) {
+private JsonValue lsp_answer(ref LspServer server, ref LspDoc doc, ref str method, ref JsonValue params, ref str uri) {
     if method == "textDocument/semanticTokens/full" {
         return lsp_semantic_tokens(ref doc);
     }
@@ -384,7 +384,7 @@ JsonValue lsp_answer(ref LspServer server, ref LspDoc doc, ref str method, ref J
     return lsp_completion(ref server, ref doc, ref params);
 }
 
-void lsp_notification(borrow LspServer server, ref str method, ref JsonValue params, ref str uri) {
+private void lsp_notification(borrow LspServer server, ref str method, ref JsonValue params, ref str uri) {
     if method == "textDocument/didOpen" {
         ref JsonValue document = json_get(ref params, "textDocument");
         String source = new String(json_text(json_get(ref document, "text")));
@@ -437,7 +437,7 @@ void lsp_notification(borrow LspServer server, ref str method, ref JsonValue par
 }
 
 // A list of texts as a JSON array.
-JsonValue lsp_texts(ref List<str> names) {
+private JsonValue lsp_texts(ref List<str> names) {
     mut JsonValue out = json_array();
     for (int i in 0..(ref names).len()) {
         json_push(borrow out, json_of_str(ref names[i]));
@@ -445,7 +445,7 @@ JsonValue lsp_texts(ref List<str> names) {
     return out;
 }
 
-JsonValue lsp_capabilities() {
+private JsonValue lsp_capabilities() {
     List<str> types = token_types();
     List<str> modifiers = token_modifiers();
     JsonValue legend = json_put(json_put(json_object(), "tokenTypes", lsp_texts(ref types)), "tokenModifiers", lsp_texts(ref modifiers));
@@ -465,7 +465,7 @@ JsonValue lsp_capabilities() {
 
 // ----- requests -----
 
-JsonValue lsp_semantic_tokens(ref LspDoc doc) {
+private JsonValue lsp_semantic_tokens(ref LspDoc doc) {
     mut List<int> data = new List<int>();
     mut int last_line = 0;
     mut int last_col = 0;
@@ -488,7 +488,7 @@ JsonValue lsp_semantic_tokens(ref LspDoc doc) {
 }
 
 // Whether a text holds a line break.
-bool lsp_has_newline(ref str source) {
+private bool lsp_has_newline(ref str source) {
     for (int i in 0..(ref source).len()) {
         if source[i] == 10 {
             return true;
@@ -499,7 +499,7 @@ bool lsp_has_newline(ref str source) {
 
 // Adds the declaration lines of `decls` (found in `source`, of the module `module` or
 // "" for none) to the hover, each line once and at most four.
-void lsp_hover_decls(ref List<ScanDecl> decls, ref str source, ref str module, borrow List<String> seen, borrow List<String> lines) {
+private void lsp_hover_decls(ref List<ScanDecl> decls, ref str source, ref str module, borrow List<String> seen, borrow List<String> lines) {
     for (int i in 0..(ref decls).len()) {
         ref ScanDecl decl = ref decls[i];
         if decl.kind == ScanKind::Parameter || decl.kind == ScanKind::TypeParameter {
@@ -517,7 +517,7 @@ void lsp_hover_decls(ref List<ScanDecl> decls, ref str source, ref str module, b
     }
 }
 
-JsonValue lsp_hover(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
+private JsonValue lsp_hover(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
     int offset = lsp_doc_offset(ref doc, ref params);
     mut int found = -1;
     switch by (ref doc.scan).token_at(copy offset) {
@@ -593,12 +593,12 @@ JsonValue lsp_hover(ref LspServer server, ref LspDoc doc, ref JsonValue params) 
 }
 
 // Whether a byte is a space, a tab or a line break, as Rust's `trim` sees ASCII.
-bool lsp_blank(copy uint8 b) {
+private bool lsp_blank(copy uint8 b) {
     return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
 }
 
 // The source line a declaration stands on, without the opening `{`.
-String lsp_declaration_line(ref str source, copy int at) {
+private String lsp_declaration_line(ref str source, copy int at) {
     int length = (ref source).len();
     int from = if at > length { copy length; } else { copy at; };
     mut int line_start = copy from;
@@ -627,7 +627,7 @@ String lsp_declaration_line(ref str source, copy int at) {
 }
 
 // What hover says about a keyword; "" for one it says nothing about.
-str lsp_keyword_note(copy Kw kw) {
+private str lsp_keyword_note(copy Kw kw) {
     return switch by kw {
         Kw::Copy => "`copy`: a shallow copy; the caller keeps the original. Only for types that own no resource.",
         Kw::Deep => "`deep`: a deep copy. The type must implement `Deepcopy`.",
@@ -641,8 +641,9 @@ str lsp_keyword_note(copy Kw kw) {
         Kw::Stack => "`stack`: guaranteed stack allocation; a compile error if impossible.",
         Kw::Dynamic => "`dynamic<...>`: the compiler generates one specialised copy of the code per enum variant.",
         Kw::Function => "`function<Result(mode Type, ...)>`: a function as a value. There are no closures.",
-        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the `public` names of the modules it imports itself, plainly or as `b::name`.",
-        Kw::Public => "`public`: visible in the files that import this one. Everything else is private to its file.",
+        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the names of the modules it imports itself that it may use, plainly or as `b::name`: the `public` ones, and those without a word if the module is of its own package.",
+        Kw::Public => "`public`: visible in every file that imports this one, also in other packages. Without a word, only the files of the same package see it.",
+        Kw::Private => "`private`: visible only in this file. Without a word, the files of the same package see it too.",
         Kw::Namespace => "`namespace name { ... }`: declarations written `name::member` outside it. Inside, its own names are written plainly.",
         Kw::Failable => "`failable<T>`, written `T?`: a `T` or nothing.",
         Kw::Errorable => "`errorable<T, E>`, written `T!E` (`T!` for the built-in `Error`): a `T` or an error.",
@@ -656,11 +657,11 @@ str lsp_keyword_note(copy Kw kw) {
     };
 }
 
-JsonValue lsp_location(ref str uri, move JsonValue range) {
+private JsonValue lsp_location(ref str uri, move JsonValue range) {
     return json_put(json_put(json_object(), "uri", json_of_str(ref uri)), "range", move range);
 }
 
-JsonValue lsp_definition(ref LspDoc doc, ref JsonValue params, ref str uri) {
+private JsonValue lsp_definition(ref LspDoc doc, ref JsonValue params, ref str uri) {
     int offset = lsp_doc_offset(ref doc, ref params);
     // On an `import`, the file it names.
     for (int k in 0..(ref doc.imports).len()) {
@@ -710,7 +711,7 @@ JsonValue lsp_definition(ref LspDoc doc, ref JsonValue params, ref str uri) {
     return locations;
 }
 
-JsonValue lsp_symbol_json(ref LspDoc doc, ref LspSymbol symbol) {
+private JsonValue lsp_symbol_json(ref LspDoc doc, ref LspSymbol symbol) {
     // After an edit that broke the syntax the outline is the last good one, and
     // its positions may lie past the end of the shorter text.
     int length = (ref doc.source).len();
@@ -731,7 +732,7 @@ JsonValue lsp_symbol_json(ref LspDoc doc, ref LspSymbol symbol) {
     return out;
 }
 
-JsonValue lsp_document_symbols(ref LspDoc doc) {
+private JsonValue lsp_document_symbols(ref LspDoc doc) {
     mut JsonValue out = json_array();
     for (int i in 0..(ref doc.outline).len()) {
         json_push(borrow out, lsp_symbol_json(ref doc, ref doc.outline[i]));
@@ -739,19 +740,19 @@ JsonValue lsp_document_symbols(ref LspDoc doc) {
     return out;
 }
 
-const int complete_method = 2;
-const int complete_function = 3;
-const int complete_field = 5;
-const int complete_variable = 6;
-const int complete_interface = 8;
-const int complete_module = 9;
-const int complete_enum = 13;
-const int complete_keyword = 14;
-const int complete_enum_member = 20;
-const int complete_struct = 22;
-const int complete_type_parameter = 25;
+private const int complete_method = 2;
+private const int complete_function = 3;
+private const int complete_field = 5;
+private const int complete_variable = 6;
+private const int complete_interface = 8;
+private const int complete_module = 9;
+private const int complete_enum = 13;
+private const int complete_keyword = 14;
+private const int complete_enum_member = 20;
+private const int complete_struct = 22;
+private const int complete_type_parameter = 25;
 
-int lsp_completion_kind(copy ScanKind kind) {
+private int lsp_completion_kind(copy ScanKind kind) {
     return switch by kind {
         ScanKind::Function => complete_function,
         ScanKind::Method => complete_method,
@@ -769,7 +770,7 @@ int lsp_completion_kind(copy ScanKind kind) {
 }
 
 // The keywords completion offers, in this order.
-List<Kw> lsp_keywords() {
+private List<Kw> lsp_keywords() {
     mut List<Kw> out = new List<Kw>();
     (borrow out).push(Kw::Type);
     (borrow out).push(Kw::Enum);
@@ -805,6 +806,7 @@ List<Kw> lsp_keywords() {
     (borrow out).push(Kw::Ptr);
     (borrow out).push(Kw::Import);
     (borrow out).push(Kw::Public);
+    (borrow out).push(Kw::Private);
     (borrow out).push(Kw::Unsafe);
     (borrow out).push(Kw::Extern);
     (borrow out).push(Kw::As);
@@ -826,7 +828,7 @@ List<Kw> lsp_keywords() {
 }
 
 // The built-in types completion offers, in this order.
-List<Prim> lsp_primitives() {
+private List<Prim> lsp_primitives() {
     mut List<Prim> out = new List<Prim>();
     (borrow out).push(Prim::Int);
     (borrow out).push(Prim::Int8);
@@ -849,18 +851,18 @@ List<Prim> lsp_primitives() {
 }
 
 // One entry of a completion list.
-type LspItem {
+private type LspItem {
     String label;
     int kind;
     String detail;
 }
 
-bool lsp_word_byte(copy uint8 b) {
+private bool lsp_word_byte(copy uint8 b) {
     return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
 }
 
 // Where the word that ends at `end` starts.
-int lsp_word_start(ref str source, copy int end) {
+private int lsp_word_start(ref str source, copy int end) {
     mut int at = copy end;
     while at > 0 && lsp_word_byte(copy source[at - 1]) {
         at -= 1;
@@ -868,14 +870,14 @@ int lsp_word_start(ref str source, copy int end) {
     return at;
 }
 
-bool lsp_container_is(ref String? container, ref str owner) {
+private bool lsp_container_is(ref String? container, ref str owner) {
     return switch by container {
         some name => (ref name).equals(ref owner),
         none => false,
     };
 }
 
-JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
+private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
     int offset = lsp_doc_offset(ref doc, ref params);
 
     // What stands before the word being typed decides what fits.

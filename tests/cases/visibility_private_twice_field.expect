@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_twice_field.hkl:2:13: error: `private` is written twice
+   |
+ 2 |     private private int x;
+   |             ^^^^^^^
+

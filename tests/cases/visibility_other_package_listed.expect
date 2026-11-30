@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_listed/main.hkl:1:1: error: `helper` belongs to another package: declare it `public` to use it here
+   |
+ 1 | import shapes::area::{area, helper};
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

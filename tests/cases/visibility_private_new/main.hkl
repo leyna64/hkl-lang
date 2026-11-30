@@ -1,0 +1,6 @@
+import other;
+
+int main() {
+    Point p = new Point(1, 2);
+    return p.y;
+}

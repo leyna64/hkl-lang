@@ -1,0 +1,2 @@
+// Another file of `shapes`: its `scale` has no word, and `area.hkl` may use it.
+int scale(copy int n) { return n * 10; }

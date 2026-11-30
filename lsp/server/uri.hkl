@@ -6,7 +6,7 @@ import std::string;
 import std::text;
 
 // The value of a hexadecimal digit, or -1.
-int uri_hex_digit(copy uint8 b) {
+private int uri_hex_digit(copy uint8 b) {
     if b >= '0' && b <= '9' {
         return (b - '0') as int;
     }
@@ -21,7 +21,7 @@ int uri_hex_digit(copy uint8 b) {
 
 // The byte two characters after `%` stand for, as Rust's `u8::from_str_radix(_, 16)`
 // reads them (which also takes a `+` before a single digit); -1 if they are none.
-int uri_escape(copy uint8 first, copy uint8 second) {
+private int uri_escape(copy uint8 first, copy uint8 second) {
     int low = uri_hex_digit(copy second);
     if low < 0 {
         return -1;
@@ -37,7 +37,7 @@ int uri_escape(copy uint8 first, copy uint8 second) {
 }
 
 // Whether the bytes are UTF-8 as Rust's `String::from_utf8` accepts it.
-bool uri_is_utf8(ref str bytes) {
+private bool uri_is_utf8(ref str bytes) {
     int length = (ref bytes).len();
     mut int i = 0;
     while i < length {

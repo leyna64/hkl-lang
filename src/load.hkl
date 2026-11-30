@@ -13,7 +13,7 @@ import stdlib;
 import token;
 
 // The modules of the standard library: the name of each after `std::`.
-const int std_count = 11;
+private const int std_count = 11;
 
 public str std_name(copy int index) {
     return switch by index {
@@ -33,7 +33,7 @@ public str std_name(copy int index) {
 }
 
 // The name of the file that describes a package.
-const str manifest = "hkl.toml";
+private const str manifest = "hkl.toml";
 
 // One file of a program.
 public type SourceFile {
@@ -65,20 +65,20 @@ public type Loaded {
 }
 
 // A package: a directory of modules, and the other packages it may import from.
-type Package {
+private type Package {
     String root;
     // The packages named under `[dependencies]` in `hkl.toml`.
     List<Dependency> dependencies;
     Link link;
 }
 
-type Dependency {
+private type Dependency {
     String name;
     String root;
 }
 
 // A module that still has to be read.
-type Pending {
+private type Pending {
     // Identifies the module, so that it is read only once.
     String key;
     // The name shown in messages.
@@ -89,12 +89,13 @@ type Pending {
     // Whether its text is part of the compiler.
     bool embedded;
     // The package the module belongs to, as an index into the list of packages, or
-    // -1 for the standard library.
+    // -1 for the standard library. The main file's package is 0. Files of one package
+    // may use each other's declarations that have no `private` or `public`.
     int package;
 }
 
 // An import of a file, with the key of the module it names.
-type Wanted {
+private type Wanted {
     List<String> qualifier;
     List<String>? names;
     String key;
@@ -104,7 +105,7 @@ type Wanted {
 // ----- paths -----
 
 // A path with `/` between its parts, whatever the system writes.
-String slashes(ref str path) {
+private String slashes(ref str path) {
     mut String out = new String("");
     for (int i in 0..(ref path).len()) {
         uint8 b = (ref path).byte(copy i);
@@ -118,7 +119,7 @@ String slashes(ref str path) {
 }
 
 // A path below a directory. An empty directory is the current one.
-String join_path(ref str dir, ref str rest) {
+private String join_path(ref str dir, ref str rest) {
     if (ref dir).len() == 0 {
         return new String(ref rest);
     }
@@ -132,7 +133,7 @@ String join_path(ref str dir, ref str rest) {
 
 // A path without `.` and `name/..` in it, so that two ways to write the same file
 // give the same text.
-String plain_path(ref str path) {
+private String plain_path(ref str path) {
     List<str> parts = split(ref path, '/');
     mut List<str> kept = new List<str>();
     for (int i in 0..(ref parts).len()) {
@@ -151,7 +152,7 @@ String plain_path(ref str path) {
 }
 
 // Where the last `/` of a path is, or -1.
-int last_slash(ref str path) {
+private int last_slash(ref str path) {
     mut int found = -1;
     for (int i in 0..(ref path).len()) {
         if (ref path).byte(copy i) == '/' {
@@ -162,7 +163,7 @@ int last_slash(ref str path) {
 }
 
 // Whether a path has a directory above it: not the empty path, a drive or the root.
-bool has_parent(ref str path) {
+private bool has_parent(ref str path) {
     int size = (ref path).len();
     if size == 0 || (ref path).byte(size - 1) == ':' {
         return false;
@@ -171,7 +172,7 @@ bool has_parent(ref str path) {
 }
 
 // The directory a path is in. Asked only where `has_parent` holds.
-String parent(ref str path) {
+private String parent(ref str path) {
     int at = last_slash(ref path);
     if at < 0 {
         return new String("");
@@ -184,7 +185,7 @@ String parent(ref str path) {
 
 // The directory of the package a file belongs to: the nearest one, going up from the
 // file, that holds an `hkl.toml`. Without one, the file's own directory.
-String package_root(ref str dir) {
+private String package_root(ref str dir) {
     mut String candidate = new String(ref dir);
     while true {
         if file_exists(ref join_path(ref candidate, manifest)) {
@@ -201,7 +202,7 @@ String package_root(ref str dir) {
 // ----- packages -----
 
 // Adds the texts between quotes in `value` to a list, each below `root` if one is given.
-void quoted_entries(ref str value, ref str root, copy bool below_root, borrow List<String> out) {
+private void quoted_entries(ref str value, ref str root, copy bool below_root, borrow List<String> out) {
     List<str> pieces = split(ref value, '"');
     mut int i = 1;
     while i < (ref pieces).len() {
@@ -214,7 +215,7 @@ void quoted_entries(ref str value, ref str root, copy bool below_root, borrow Li
     }
 }
 
-Package open_package(move String root) {
+private Package open_package(move String root) {
     mut List<Dependency> dependencies = new List<Dependency>();
     mut Link link = new Link(new List<String>(), new List<String>(), new List<String>());
     mut String text = new String("");
@@ -275,7 +276,7 @@ Package open_package(move String root) {
 }
 
 // Reads a file into `text`. Gives false if it cannot be read.
-bool read_into(ref str path, borrow String text) {
+private bool read_into(ref str path, borrow String text) {
     switch by read_file(ref path) {
         ok found => {
             (borrow text).push_str(ref found);
@@ -289,7 +290,7 @@ bool read_into(ref str path, borrow String text) {
 // A module of the standard library that still has to be read. The standard library
 // is part of the compiler; if `HKL_STD` names a directory, it is read from there
 // instead.
-Pending std_pending(ref str key, ref str module_name) {
+private Pending std_pending(ref str key, ref str module_name) {
     switch by env_var("HKL_STD") {
         some dir => {
             String path = join_path(ref slashes(ref dir), ref format "{module_name}.hkl");
@@ -317,7 +318,7 @@ public String dir_of(ref str file) {
 // - If `a` is a dependency of the package, the rest is looked up in that package.
 //   `import a;` alone is the dependency's `lib.hkl`.
 // - Otherwise the path is looked up from the root of the package itself.
-String find_module(ref List<String> segments, copy int package, borrow List<Package> packages, ref str main_root, borrow List<Pending> queue, borrow String key) {
+private String find_module(ref List<String> segments, copy int package, borrow List<Package> packages, ref str main_root, borrow List<Pending> queue, borrow String key) {
     mut String written = new String("");
     for (int i in 0..(ref segments).len()) {
         if i > 0 {
@@ -403,20 +404,20 @@ String find_module(ref List<String> segments, copy int package, borrow List<Pack
 }
 
 // Moves every item of one list to the end of another, in order.
-void move_all(borrow List<Item> from, borrow List<Item> into) {
+private void move_all(borrow List<Item> from, borrow List<Item> into) {
     (borrow from).reverse();
     while (ref from).len() > 0 {
         (borrow into).push((borrow from).remove((ref from).len() - 1));
     }
 }
 
-void move_diags(borrow List<Diag> from, borrow List<Diag> into) {
+private void move_diags(borrow List<Diag> from, borrow List<Diag> into) {
     while (ref from).len() > 0 {
         (borrow into).push((borrow from).remove(0));
     }
 }
 
-Link no_link() {
+private Link no_link() {
     return new Link(new List<String>(), new List<String>(), new List<String>());
 }
 
@@ -474,7 +475,7 @@ public Loaded load(ref str main_file) {
         (borrow indices).insert(new String(ref pending.key), (ref files).len());
         (borrow names).push(new String(ref pending.name));
 
-        mut LinkFile file = new LinkFile(new List<Item>(), new List<LinkImport>());
+        mut LinkFile file = new LinkFile(new List<Item>(), new List<LinkImport>(), copy pending.package);
         mut List<Wanted> imports = new List<Wanted>();
         (borrow items).reverse();
         while (ref items).len() > 0 {
@@ -553,8 +554,10 @@ public Loaded load(ref str main_file) {
     mut List<Item> items = new List<Item>();
     mut List<int> file_starts = new List<int>();
     mut List<List<FileImport>> file_imports = new List<List<FileImport>>();
+    mut List<int> file_packages = new List<int>();
     for (int i in 0..(ref files).len()) {
         (borrow file_starts).push(copy sources[i].start);
+        (borrow file_packages).push(copy files[i].package);
         mut List<FileImport> taken = new List<FileImport>();
         for (int k in 0..(ref files[i].imports).len()) {
             (borrow taken).push(new FileImport(copy files[i].imports[k].target, copy_listed(ref files[i].imports[k].names)));
@@ -562,11 +565,11 @@ public Loaded load(ref str main_file) {
         (borrow file_imports).push(move taken);
         move_all(borrow files[i].items, borrow items);
     }
-    Module module = new Module(move items, move file_starts, move file_imports, move names, copy builtin_file, new List<Written>());
+    Module module = new Module(move items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>());
     return new Loaded(move sources, move module, move errors, move asked_link);
 }
 
-List<String>? copy_listed(ref List<String>? names) {
+private List<String>? copy_listed(ref List<String>? names) {
     mut List<String>? out = none;
     switch by names {
         some found => {

@@ -1,0 +1,6 @@
+check: 0
+tests/cases/visibility_namespaces/main.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+1 11 2 3 14
+--- messages

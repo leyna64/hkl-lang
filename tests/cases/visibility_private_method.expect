@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_method/main.hkl:5:29: error: the method `secret` of `Point` is private to its file: remove `private` to use it here
+   |
+ 5 |     return (ref p).open() + (ref p).secret();
+   |                             ^^^^^^^^^^^^^^^^
+

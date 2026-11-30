@@ -1,0 +1,5 @@
+private public int both() { return 1; }
+
+int main() {
+    return both();
+}

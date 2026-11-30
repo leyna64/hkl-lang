@@ -1,0 +1,7 @@
+// `y` has no word, so this file of the package sees it; `x` is `private`.
+import other;
+
+int main() {
+    Point p = new Point(2);
+    return p.y + p.x;
+}

@@ -1,0 +1,5 @@
+import other;
+
+int main() {
+    return shown() + helper();
+}

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_std_private.hkl:3:5: error: `hkl_alloc` is private to its file: declare it `public` to use it here
+   |
+ 3 |     hkl_alloc(8);
+   |     ^^^^^^^^^
+

@@ -1,0 +1,7 @@
+// `Pipe` is private to std/sync.hkl.
+import std::sync;
+
+int main() {
+    Pipe<int> p;
+    return 0;
+}

@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_type/main.hkl:4:5: error: `Hidden` is private to its file: remove `private` to use it here
+   |
+ 4 |     Hidden h;
+   |     ^^^^^^
+

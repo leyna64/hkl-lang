@@ -1,0 +1,20 @@
+import std::string;
+
+// No word: the files of the package see it, and its members without a word.
+namespace plain {
+    int one() { return 1; }
+    private int hidden() { return 10; }
+    public int both() { return hidden() + one(); }
+}
+
+public namespace open {
+    int two() { return 2; }
+    public int three() { return 3; }
+}
+
+// Only this file reaches it; inside the file everything is reachable.
+private namespace closed {
+    public int four() { return 4; }
+}
+
+public int from_inside() { return closed::four() + plain::hidden(); }

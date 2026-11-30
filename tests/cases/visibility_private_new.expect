@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_new/main.hkl:4:15: error: `Point` has private fields, so only its own file can make one with `new`: give it a constructor or remove `private` from its fields
+   |
+ 4 |     Point p = new Point(1, 2);
+   |               ^^^^^^^^^^^^^^^
+

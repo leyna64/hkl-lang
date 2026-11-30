@@ -29,7 +29,7 @@ public enum BuildKind {
 extend BuildKind with Deepcopy auto;
 
 // What the checks of a program found out, for code generation.
-type Checked {
+private type Checked {
     TypeInfo info;
     List<BlockMode> block_modes;
 }
@@ -37,7 +37,7 @@ type Checked {
 // ----- messages -----
 
 // The file a position is in.
-int file_of(ref Loaded loaded, copy int position) {
+private int file_of(ref Loaded loaded, copy int position) {
     mut int found = 0;
     for (int i in 0..(ref loaded.files).len()) {
         if loaded.files[i].start <= position {
@@ -48,7 +48,7 @@ int file_of(ref Loaded loaded, copy int position) {
 }
 
 // How many characters a piece of text has: every byte that does not continue one.
-int char_count(ref str text) {
+private int char_count(ref str text) {
     mut int count = 0;
     for (int i in 0..(ref text).len()) {
         int b = (ref text).byte(copy i) as int;
@@ -61,7 +61,7 @@ int char_count(ref str text) {
 
 // A message with the name and the source line of the file it points into, and a
 // marker under what it is about.
-String render(ref Loaded loaded, ref Diag diag) {
+private String render(ref Loaded loaded, ref Diag diag) {
     if (ref loaded.files).len() == 0 {
         String alone = shown_message(ref diag.message, -1);
         return format "error: {alone}";
@@ -134,7 +134,7 @@ String render(ref Loaded loaded, ref Diag diag) {
     return format "{name}:{line}:{col}: {kind}: {message}\n {pad} |\n {gutter} | {text}\n {pad} | {indent}{marks}";
 }
 
-void report(ref List<Diag> diags, ref Loaded loaded) {
+private void report(ref List<Diag> diags, ref Loaded loaded) {
     mut int errors = 0;
     for (int i in 0..(ref diags).len()) {
         eprintln(ref render(ref loaded, ref diags[i]));
@@ -148,7 +148,7 @@ void report(ref List<Diag> diags, ref Loaded loaded) {
     }
 }
 
-bool only_warnings(ref List<Diag> diags) {
+private bool only_warnings(ref List<Diag> diags) {
     for (int i in 0..(ref diags).len()) {
         if !diags[i].is_warning {
             return false;
@@ -157,7 +157,7 @@ bool only_warnings(ref List<Diag> diags) {
     return true;
 }
 
-void add_diags(borrow List<Diag> into, move List<Diag> given) {
+private void add_diags(borrow List<Diag> into, move List<Diag> given) {
     mut List<Diag> more = move given;
     (borrow more).reverse();
     while (ref more).len() > 0 {
@@ -165,7 +165,7 @@ void add_diags(borrow List<Diag> into, move List<Diag> given) {
     }
 }
 
-void sort_by_start(borrow List<Diag> diags) {
+private void sort_by_start(borrow List<Diag> diags) {
     for (int i in 1..(ref diags).len()) {
         mut int at = copy i;
         while at > 0 && diags[at - 1].span.start > diags[at].span.start {
@@ -179,7 +179,7 @@ void sort_by_start(borrow List<Diag> diags) {
 
 // Checks a loaded program: names first, then types, then borrows. Prints every
 // message. Gives nothing if the program is wrong.
-Checked? check_program(borrow Loaded loaded) {
+private Checked? check_program(borrow Loaded loaded) {
     if (ref loaded.errors).len() > 0 {
         report(ref loaded.errors, ref loaded);
         return none;
@@ -214,7 +214,7 @@ Checked? check_program(borrow Loaded loaded) {
 // ----- the machine -----
 
 // Where temporary files go.
-String temp_dir() {
+private String temp_dir() {
     if on_windows() {
         switch by env_var("TEMP") {
             some found => { return found; }
@@ -237,7 +237,7 @@ String temp_dir() {
     return new String("/tmp");
 }
 
-str path_separator() {
+private str path_separator() {
     if on_windows() {
         return "\\";
     }
@@ -246,7 +246,7 @@ str path_separator() {
 
 // A path for a temporary file whose name ends in `name`. No other run of the
 // compiler that starts at another moment has the same.
-String temp_path(ref str name) {
+private String temp_path(ref str name) {
     String dir = temp_dir();
     str between = path_separator();
     int stamp = now_ms();
@@ -258,7 +258,7 @@ String temp_path(ref str name) {
 }
 
 // One word of a command line, in quotes if it needs them.
-String quoted(ref str word) {
+private String quoted(ref str word) {
     mut bool plain = (ref word).len() > 0;
     for (int i in 0..(ref word).len()) {
         int b = (ref word).byte(copy i) as int;
@@ -275,7 +275,7 @@ String quoted(ref str word) {
 
 // Runs a program with arguments, waits for it, and gives its exit code. `tail` is
 // put after the arguments as it is: a redirection, for example.
-int run_words(ref List<String> words, ref str tail) {
+private int run_words(ref List<String> words, ref str tail) {
     mut String line = new String("");
     for (int i in 0..(ref words).len()) {
         if i > 0 {
@@ -299,7 +299,7 @@ int run_words(ref List<String> words, ref str tail) {
 
 // The program that turns the generated code into an executable: `clang`, or what
 // `HKL_CC` names, for example `zig cc`.
-List<String> c_compiler() {
+private List<String> c_compiler() {
     mut List<String> words = new List<String>();
     switch by env_var("HKL_CC") {
         some named => {
@@ -325,7 +325,7 @@ List<String> c_compiler() {
 
 // Whether the clang on this machine wants pointers written as `ptr` (LLVM 15 and
 // later) or as `i8*`. Without a clang to ask, the newer form is assumed.
-bool opaque_pointers() {
+private bool opaque_pointers() {
     // `HKL_LLVM_POINTERS=opaque` or `=typed` decides without asking.
     switch by env_var("HKL_LLVM_POINTERS") {
         some wanted => {
@@ -376,7 +376,7 @@ bool opaque_pointers() {
 }
 
 // The directory the compiler was started in.
-String current_dir() {
+private String current_dir() {
     String answer = temp_path("dir.txt");
     String to_file = quoted(ref answer);
     str ask = if on_windows() { "cd"; } else { "pwd"; };
@@ -397,7 +397,7 @@ String current_dir() {
 
 // The files of a program as a debugger needs them: the full path of each, and where
 // its lines start.
-List<DebugFile> debug_files(ref Loaded loaded) {
+private List<DebugFile> debug_files(ref Loaded loaded) {
     mut List<DebugFile> out = new List<DebugFile>();
     String here = current_dir();
     for (int i in 0..(ref loaded.files).len()) {
@@ -437,7 +437,7 @@ List<DebugFile> debug_files(ref Loaded loaded) {
 
 // Loads and checks a program and generates its LLVM IR. Prints every message.
 // Gives nothing if that did not work.
-String? compile(borrow Loaded loaded, copy BuildKind kind) {
+private String? compile(borrow Loaded loaded, copy BuildKind kind) {
     switch by check_program(borrow loaded) {
         some checked => {
             mut List<DebugFile> debug = new List<DebugFile>();
@@ -460,12 +460,12 @@ String? compile(borrow Loaded loaded, copy BuildKind kind) {
 }
 
 // The directory a path is in, and its last part without what follows the last dot.
-type PathParts {
+private type PathParts {
     String dir;
     String stem;
 }
 
-PathParts path_parts(ref str path) {
+private PathParts path_parts(ref str path) {
     mut int slash = -1;
     for (int i in 0..(ref path).len()) {
         if (ref path).byte(copy i) == '/' || (ref path).byte(copy i) == '\\' {
@@ -497,7 +497,7 @@ PathParts path_parts(ref str path) {
 
 // The name of the program built from a source file: the same path, ending the way
 // programs do on this machine.
-String program_path(ref str file) {
+private String program_path(ref str file) {
     PathParts parts = path_parts(ref file);
     mut int slash = -1;
     for (int i in 0..(ref file).len()) {
@@ -516,7 +516,7 @@ String program_path(ref str file) {
 // Compiles the generated code with clang. The program is linked with the C library
 // and nothing else. The generated code is an in-between step: it is put where
 // temporary files go and removed again, unless `keep` asks for it next to the program.
-bool build(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc, copy bool keep) {
+private bool build(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc, copy bool keep) {
     mut Loaded loaded = load(ref file);
     mut String ir = new String("");
     switch by compile(borrow loaded, copy kind) {
@@ -593,7 +593,7 @@ bool build(ref str file, ref str exe, copy BuildKind kind, copy bool shared_libc
     return false;
 }
 
-void add_linker_word(borrow List<String> words, ref str word) {
+private void add_linker_word(borrow List<String> words, ref str word) {
     (borrow words).push(new String("-Xlinker"));
     (borrow words).push(new String(ref word));
 }

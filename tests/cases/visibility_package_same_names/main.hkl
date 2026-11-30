@@ -1,0 +1,6 @@
+import left;
+import right;
+
+int main() {
+    return left() + right() + left::helper() + helper();
+}

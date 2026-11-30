@@ -142,7 +142,7 @@ public Scan scan_file(ref str src, ref Scan builtin, ref List<ScanDecl> imported
 
 // Lexes `src[from..to]` and adds its tokens, without the `Eof`, to `out`. Gives -1 if
 // that worked, and otherwise where the lexer found the error. Nothing is added then.
-int scan_lex_part(ref str src, copy int from, copy int to, borrow List<Token> out) {
+private int scan_lex_part(ref str src, copy int from, copy int to, borrow List<Token> out) {
     str part = src[from..to];
     switch by lex_at(ref part, copy from) {
         ok tokens => {
@@ -171,7 +171,7 @@ int scan_lex_part(ref str src, copy int from, copy int to, borrow List<Token> ou
 
 // Whether `at` is the start of a character in `src` (or its end), as Rust's
 // `is_char_boundary`.
-bool scan_char_boundary(ref str src, copy int at) {
+private bool scan_char_boundary(ref str src, copy int at) {
     int len = (ref src).len();
     if at == 0 || at == len {
         return true;
@@ -230,7 +230,7 @@ public List<Token> lex_resilient(ref str src) {
 }
 
 // What kind of `{ }` the scanner is inside.
-enum ScanCtx {
+private enum ScanCtx {
     // Where declarations stand: the top level (no container), or the body of an
     // `extend`, `interface` or `extern` block. The flag tells whether functions there
     // are methods.
@@ -242,7 +242,7 @@ enum ScanCtx {
 }
 
 // The item header the scanner has read and whose `{` it is waiting for.
-enum ScanPending {
+private enum ScanPending {
     String Type,
     String Enum,
     (String?, bool) Block,
@@ -251,7 +251,7 @@ enum ScanPending {
 
 // ----- token tests: a place past either end reads as `Eof` -----
 
-bool scan_sign_at(ref List<Token> toks, copy int i, copy Punct sign) {
+private bool scan_sign_at(ref List<Token> toks, copy int i, copy Punct sign) {
     if i < 0 || i >= (ref toks).len() {
         return false;
     }
@@ -261,7 +261,7 @@ bool scan_sign_at(ref List<Token> toks, copy int i, copy Punct sign) {
     };
 }
 
-bool scan_kw_at(ref List<Token> toks, copy int i, copy Kw kw) {
+private bool scan_kw_at(ref List<Token> toks, copy int i, copy Kw kw) {
     if i < 0 || i >= (ref toks).len() {
         return false;
     }
@@ -271,7 +271,7 @@ bool scan_kw_at(ref List<Token> toks, copy int i, copy Kw kw) {
     };
 }
 
-bool scan_ident_at(ref List<Token> toks, copy int i) {
+private bool scan_ident_at(ref List<Token> toks, copy int i) {
     if i < 0 || i >= (ref toks).len() {
         return false;
     }
@@ -281,7 +281,7 @@ bool scan_ident_at(ref List<Token> toks, copy int i) {
     };
 }
 
-bool scan_type_ident_at(ref List<Token> toks, copy int i) {
+private bool scan_type_ident_at(ref List<Token> toks, copy int i) {
     if i < 0 || i >= (ref toks).len() {
         return false;
     }
@@ -292,7 +292,7 @@ bool scan_type_ident_at(ref List<Token> toks, copy int i) {
 }
 
 // Whether the token is a name, lowercase or uppercase.
-bool scan_is_name(ref Tok tok) {
+private bool scan_is_name(ref Tok tok) {
     return switch by tok {
         Tok::Ident name => true,
         Tok::TypeIdent name => true,
@@ -301,7 +301,7 @@ bool scan_is_name(ref Tok tok) {
 }
 
 // The text of a name token (`Ident` or `TypeIdent`), or an empty text.
-String scan_name_text(ref Tok tok) {
+private String scan_name_text(ref Tok tok) {
     return switch by tok {
         Tok::Ident name => new String(ref name),
         Tok::TypeIdent name => new String(ref name),
@@ -309,21 +309,21 @@ String scan_name_text(ref Tok tok) {
     };
 }
 
-bool scan_is_ident(ref Tok tok) {
+private bool scan_is_ident(ref Tok tok) {
     return switch by tok {
         Tok::Ident name => true,
         default => false,
     };
 }
 
-bool scan_is_type_ident(ref Tok tok) {
+private bool scan_is_type_ident(ref Tok tok) {
     return switch by tok {
         Tok::TypeIdent name => true,
         default => false,
     };
 }
 
-type ScanState {
+private type ScanState {
     List<ScanDecl> decls;
     // Names of generic parameters declared anywhere in the file.
     Map<String, bool> type_params;
@@ -335,7 +335,7 @@ type ScanState {
     Map<int, int> decl_at;
 }
 
-void scan_declare(ref List<Token> toks, borrow ScanState s, copy int i, ref str name, copy ScanKind kind, move String? container) {
+private void scan_declare(ref List<Token> toks, borrow ScanState s, copy int i, ref str name, copy ScanKind kind, move String? container) {
     int start = copy toks[i].span.start;
     int end = copy toks[i].span.end;
     (borrow s.decl_at).insert(copy i, (ref s.decls).len());
@@ -344,7 +344,7 @@ void scan_declare(ref List<Token> toks, borrow ScanState s, copy int i, ref str 
 
 // Reads `<T: Bound, U, a>` starting at the `<` at `i`. Returns the index after
 // the closing `>`.
-int scan_generic_params(ref List<Token> toks, borrow ScanState s, copy int i) {
+private int scan_generic_params(ref List<Token> toks, borrow ScanState s, copy int i) {
     mut int depth = 0;
     mut bool expecting = false;
     mut int j = copy i;
@@ -380,7 +380,7 @@ int scan_generic_params(ref List<Token> toks, borrow ScanState s, copy int i) {
     return j;
 }
 
-bool scan_is_eof_at(ref List<Token> toks, copy int i) {
+private bool scan_is_eof_at(ref List<Token> toks, copy int i) {
     if i < 0 || i >= (ref toks).len() {
         return true;
     }
@@ -392,7 +392,7 @@ bool scan_is_eof_at(ref List<Token> toks, copy int i) {
 
 // Records the parameters of the function whose name is at `name_at` and whose
 // `(` is at `open`.
-void scan_params(ref List<Token> toks, borrow ScanState s, copy int name_at, copy int open) {
+private void scan_params(ref List<Token> toks, borrow ScanState s, copy int name_at, copy int open) {
     mut Map<String, bool> names = new Map<String, bool>();
     mut int depth = 0;
     mut int j = copy open;
@@ -427,7 +427,7 @@ void scan_params(ref List<Token> toks, borrow ScanState s, copy int name_at, cop
 
 // What is known of the context at one token: the kind of context, and for `Decls` its
 // container and whether functions there are methods; for type and enum bodies the owner.
-type ScanAt {
+private type ScanAt {
     // 0 declarations, 1 type body, 2 enum body, 3 code.
     int shape;
     String? container;
@@ -435,7 +435,7 @@ type ScanAt {
     String owner;
 }
 
-ScanAt scan_at_of(ref List<ScanCtx> nesting) {
+private ScanAt scan_at_of(ref List<ScanCtx> nesting) {
     int n = (ref nesting).len();
     if n == 0 {
         return new ScanAt(0, none, false, new String(""));
@@ -448,7 +448,7 @@ ScanAt scan_at_of(ref List<ScanCtx> nesting) {
     };
 }
 
-void scan_collect(ref List<Token> toks, borrow ScanState s) {
+private void scan_collect(ref List<Token> toks, borrow ScanState s) {
     mut List<ScanCtx> contexts = new List<ScanCtx>();
     mut ScanPending? pending = none;
     // Inside `int limit = ...;` at declaration level, where calls are not declarations.
@@ -575,7 +575,7 @@ void scan_collect(ref List<Token> toks, borrow ScanState s) {
     }
 }
 
-bool scan_pending_none(ref ScanPending? pending) {
+private bool scan_pending_none(ref ScanPending? pending) {
     return switch by pending {
         some found => false,
         none => true,
@@ -583,17 +583,17 @@ bool scan_pending_none(ref ScanPending? pending) {
 }
 
 // The kind of a type name and its modifiers.
-type ScanTypeKind {
+private type ScanTypeKind {
     ScanKind kind;
     int mods;
 }
 
-bool scan_is_type_decl(copy ScanKind kind) {
+private bool scan_is_type_decl(copy ScanKind kind) {
     return kind == ScanKind::Struct || kind == ScanKind::Enum || kind == ScanKind::Interface;
 }
 
 // Whether `name` is a known type with these modifiers being not 0 (`library`) or 0.
-bool scan_type_mods_are(ref Map<String, ScanTypeKind> type_kinds, ref String name, copy bool library) {
+private bool scan_type_mods_are(ref Map<String, ScanTypeKind> type_kinds, ref String name, copy bool library) {
     if !(ref type_kinds).contains(ref name) {
         return false;
     }
@@ -601,7 +601,7 @@ bool scan_type_mods_are(ref Map<String, ScanTypeKind> type_kinds, ref String nam
     return if library { mods != 0; } else { mods == 0; };
 }
 
-List<Highlight> scan_classify(ref List<Token> toks, ref ScanState s, ref List<ScanDecl> builtin, ref List<ScanDecl> imported) {
+private List<Highlight> scan_classify(ref List<Token> toks, ref ScanState s, ref List<ScanDecl> builtin, ref List<ScanDecl> imported) {
     // The kind of every type name, the built-in ones first so the file can shadow it.
     mut Map<String, ScanTypeKind> type_kinds = new Map<String, ScanTypeKind>();
     (borrow type_kinds).insert(new String("Drop"), new ScanTypeKind(ScanKind::Interface, mod_default_library));
@@ -780,7 +780,7 @@ List<Highlight> scan_classify(ref List<Token> toks, ref ScanState s, ref List<Sc
     return out;
 }
 
-bool scan_prim_at(ref List<Token> toks, copy int i) {
+private bool scan_prim_at(ref List<Token> toks, copy int i) {
     if i < 0 || i >= (ref toks).len() {
         return false;
     }
@@ -790,7 +790,7 @@ bool scan_prim_at(ref List<Token> toks, copy int i) {
     };
 }
 
-Scan scan_with(ref str src, ref List<ScanDecl> builtin, ref List<ScanDecl> imported) {
+private Scan scan_with(ref str src, ref List<ScanDecl> builtin, ref List<ScanDecl> imported) {
     List<Token> tokens = lex_resilient(ref src);
     mut ScanState s = new ScanState(new List<ScanDecl>(), new Map<String, bool>(), new Map<int, int>(), new List<Map<String, bool>>(), new Map<int, int>());
     scan_collect(ref tokens, borrow s);
@@ -800,14 +800,14 @@ Scan scan_with(ref str src, ref List<ScanDecl> builtin, ref List<ScanDecl> impor
 }
 
 // Whether the declaration belongs to the type `owner`.
-bool scan_container_is(ref String? container, ref String owner) {
+private bool scan_container_is(ref String? container, ref String owner) {
     return switch by container {
         some found => found == owner,
         none => false,
     };
 }
 
-bool scan_is_local(copy ScanKind kind) {
+private bool scan_is_local(copy ScanKind kind) {
     return kind == ScanKind::Parameter || kind == ScanKind::TypeParameter;
 }
 
@@ -952,7 +952,7 @@ extend Scan {
 }
 
 // A copy of a text that may be missing.
-String? scan_copy_text(ref String? text) {
+private String? scan_copy_text(ref String? text) {
     switch by text {
         some found => { return new String(ref found); }
         none => {}

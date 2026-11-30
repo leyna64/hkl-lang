@@ -46,6 +46,7 @@ int! main() {
 
 public namespace geo {
     int inside() { return 1; }
+    private int hidden() { return 2; }
 }
 `;
 
@@ -144,6 +145,8 @@ async function main() {
     expect('if', 'keyword.control.hkl');
     expect('namespace', 'storage.type.hkl');
     expect('geo', 'entity.name.namespace.hkl');
+    expect('private', 'storage.modifier.hkl');
+    expect('hidden', 'entity.name.function.hkl');
     expect('>=', 'keyword.operator.comparison.hkl');
     expect('&&', 'keyword.operator.logical.hkl');
     expect('true', 'constant.language.hkl');

@@ -1,0 +1,4 @@
+public type Point {
+    private int x;
+    int y;
+}

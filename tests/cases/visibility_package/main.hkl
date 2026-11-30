@@ -1,0 +1,26 @@
+// What a file declares without `private` or `public` is seen by the other files of its
+// package that import it: functions, types with their fields and methods, enums,
+// constants, module-level variables, aliases, interfaces and namespaces. The files of
+// this case are one package: the directory of this file.
+import std::io;
+import std::string;
+import tools;
+
+int main() {
+    Counter c = new Counter(2, 3);
+    int sum = c.first + c.second + (ref c).total();
+    Mood m = Mood::Glad(4);
+    int glad = switch by m {
+        Mood::Glad n => n,
+        Mood::Sad => 0,
+    };
+    Pair p = (limit, tools::limit);
+    int fixed = switch by 9 {
+        limit => 1,
+        default => 0,
+    };
+    calls = calls + 1;
+    println(ref format "{twice(copy sum)} {glad} {p.0 + p.1} {fixed} {calls} {kept::one()} {tools::kept::one()}");
+    println(ref describe(ref c));
+    return 0;
+}

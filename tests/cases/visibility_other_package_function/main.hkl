@@ -1,0 +1,5 @@
+import shapes::area;
+
+int main() {
+    return area(1, 2) + helper();
+}

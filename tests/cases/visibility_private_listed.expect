@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_private_listed/main.hkl:1:1: error: `helper` is private to its file: remove `private` to use it here
+   |
+ 1 | import other::{shown, helper};
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

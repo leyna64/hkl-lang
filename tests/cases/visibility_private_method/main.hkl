@@ -1,0 +1,6 @@
+import other;
+
+int main() {
+    Point p = new Point(2);
+    return (ref p).open() + (ref p).secret();
+}

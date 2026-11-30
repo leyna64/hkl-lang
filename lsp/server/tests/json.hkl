@@ -5,9 +5,9 @@ import std::text;
 import json;
 import text;
 
-mut int failures = 0;
+private mut int failures = 0;
 
-void check(copy bool good, ref str what) {
+private void check(copy bool good, ref str what) {
     if !good {
         println(ref format "FAIL: {what}");
         failures += 1;
@@ -16,7 +16,7 @@ void check(copy bool good, ref str what) {
 
 // Parses `input` and writes it back; `expected` is the text written, or "ERR" if
 // the input must be refused.
-void round(ref str input, ref str expected) {
+private void round(ref str input, ref str expected) {
     switch by json_try_parse(ref input) {
         ok value => {
             String written = json_to_text(ref value);
@@ -47,7 +47,7 @@ void round(ref str input, ref str expected) {
     }
 }
 
-void json_tests() {
+private void json_tests() {
     round("{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}", "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}");
     round(" \t\r\n{ \"x\" : [ 1 , 2 ] , \"y\" :{ } }\n", "{\"x\":[1,2],\"y\":{}}");
     round("[]", "[]");
@@ -135,7 +135,7 @@ void json_tests() {
     check(!json_ok(ref very_deep), "a very deep text is refused without running out of stack");
 }
 
-JsonValue parsed(ref str text) {
+private JsonValue parsed(ref str text) {
     switch by json_parse(ref text) {
         some value => {
             return move value;
@@ -145,21 +145,21 @@ JsonValue parsed(ref str text) {
     return json_null();
 }
 
-int place(ref str text, ref str part) {
+private int place(ref str text, ref str part) {
     return switch by find(ref text, ref part) {
         some at => copy at,
         none => -1,
     };
 }
 
-bool json_ok(ref str text) {
+private bool json_ok(ref str text) {
     return switch by json_parse(ref text) {
         some => true,
         none => false,
     };
 }
 
-void access_tests() {
+private void access_tests() {
     str body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"position\":{\"line\":3,\"character\":5},\"contentChanges\":[{\"text\":\"one\"},{\"text\":\"two\"}]}}";
     mut JsonValue message = parsed(ref body);
     check(json_text(json_get(ref message, "method")) == "textDocument/hover", "method");
@@ -228,7 +228,7 @@ void access_tests() {
     println(ref format "ok   built {written}");
 }
 
-void line_index_tests() {
+private void line_index_tests() {
     // round_trips_ascii_and_wide_characters
     str text = "int a;\n// 😀 x\r\nlast";
     LineIndex index = new LineIndex(ref text);
@@ -257,7 +257,7 @@ void line_index_tests() {
     println("ok   line index");
 }
 
-bool same_pos(ref LinePosition at, copy int line, copy int character) {
+private bool same_pos(ref LinePosition at, copy int line, copy int character) {
     if at.line != line || at.character != character {
         println(ref format "   got ({at.line}, {at.character}), expected ({line}, {character})");
         return false;

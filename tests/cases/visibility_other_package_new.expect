@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/visibility_other_package_new/main.hkl:4:16: error: `Square` has fields that are not `public`, so only its own package can make one with `new`: give it a constructor or make its fields `public`
+   |
+ 4 |     Square s = new Square(2);
+   |                ^^^^^^^^^^^^^
+
