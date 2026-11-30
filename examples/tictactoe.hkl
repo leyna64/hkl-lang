@@ -19,16 +19,22 @@ void show(ref char[9] board) {
     }
 }
 
-// Whether a row, a column or a diagonal is all the player's.
-bool has_won(ref char[9] board, copy char player) {
-    for (int i in 0..3) {
-        bool row = board[i * 3] == player && board[i * 3 + 1] == player && board[i * 3 + 2] == player;
-        bool column = board[i] == player && board[i + 3] == player && board[i + 6] == player;
-        if row || column {
-            return true;
-        }
+// Adds a move to the sums of the lines it is on: three rows, three columns, two
+// diagonals. X counts +1 and O counts -1, so a line is full of one player when its
+// sum is 3 or -3. Says whether this move did that.
+bool wins(borrow int[8] sums, copy int place, copy int value) {
+    int row = place / 3;
+    int column = place % 3;
+    sums[row] += value;
+    sums[3 + column] += value;
+    if row == column {
+        sums[6] += value;
     }
-    return board[4] == player && ((board[0] == player && board[8] == player) || (board[2] == player && board[6] == player));
+    if row + column == 2 {
+        sums[7] += value;
+    }
+    int full = value * 3;
+    return sums[row] == full || sums[3 + column] == full || sums[6] == full || sums[7] == full;
 }
 
 // The number that was typed, or 0 if it was not one.
@@ -49,6 +55,7 @@ int main() {
     mut char[9] board = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
     mut char player = 'X';
     mut int turns = 0;
+    mut int[8] sums = [0; 8];
 
     while turns < 9 {
         show(ref board);
@@ -60,7 +67,7 @@ int main() {
         }
         board[place] = copy player;
         turns += 1;
-        if has_won(ref board, copy player) {
+        if wins(borrow sums, copy place, if player == 'X' { 1; } else { -1; }) {
             show(ref board);
             println(ref format "{player} wins!");
             return 0;
