@@ -1,177 +1,71 @@
-// Tic-tac-toe on the command line: you are X, the computer is O.
+// Tic-tac-toe for two players on the command line.
 //
 //   hklc run examples/tictactoe.hkl
 //
-// The places are numbered 1 to 9, row by row. Type a number and press Enter; `q` ends
-// the game. The computer looks at every way the game can go on, so it never loses.
+// The places are numbered 1 to 9. X and O take turns typing a number.
 
 import std::io;
+import std::process;
 import std::string;
 import std::text;
 
-// The three places of every line that wins.
-const str lines = "012345678036147258048246";
-
 void show(ref char[9] board) {
-    println("");
     for (int row in 0..3) {
-        print(" ");
         for (int column in 0..3) {
-            int place = row * 3 + column;
-            if board[place] == ' ' {
-                // An empty place shows its number.
-                print_int(place + 1);
-            } else {
-                print_char(copy board[place]);
-            }
-            if column < 2 {
-                print(" | ");
-            }
+            print_char(copy board[row * 3 + column]);
+            print(" ");
         }
         println("");
-        if row < 2 {
-            println("---+---+---");
-        }
     }
-    println("");
 }
 
-// Who has three in a line: 'X', 'O', or ' ' for nobody.
-char winner(ref char[9] board) {
-    for (int line in 0..8) {
-        int a = ((ref lines).byte(line * 3) - '0') as int;
-        int b = ((ref lines).byte(line * 3 + 1) - '0') as int;
-        int c = ((ref lines).byte(line * 3 + 2) - '0') as int;
-        if board[a] != ' ' && board[a] == board[b] && board[b] == board[c] {
-            return board[a];
-        }
-    }
-    return ' ';
+bool three(ref char[9] board, copy int a, copy int b, copy int c) {
+    return board[a] == board[b] && board[b] == board[c];
 }
 
-bool is_full(ref char[9] board) {
-    for (int place in 0..9) {
-        if board[place] == ' ' {
-            return false;
-        }
-    }
-    return true;
+bool has_won(ref char[9] board) {
+    return three(ref board, 0, 1, 2) || three(ref board, 3, 4, 5) || three(ref board, 6, 7, 8)
+        || three(ref board, 0, 3, 6) || three(ref board, 1, 4, 7) || three(ref board, 2, 5, 8)
+        || three(ref board, 0, 4, 8) || three(ref board, 2, 4, 6);
 }
 
-// How good the board is for the computer if `turn` moves next and both sides play
-// as well as they can: 1 the computer wins, -1 you win, 0 nobody does.
-int outcome(borrow char[9] board, copy char turn) {
-    char won = winner(ref board);
-    if won == 'O' {
-        return 1;
-    }
-    if won == 'X' {
-        return -1;
-    }
-    if is_full(ref board) {
-        return 0;
-    }
-    mut int best = if turn == 'O' { -2; } else { 2; };
-    for (int place in 0..9) {
-        if board[place] != ' ' {
-            continue;
-        }
-        // Try the move, see how it ends, and take it back.
-        board[place] = copy turn;
-        int result = outcome(borrow board, if turn == 'O' { 'X'; } else { 'O'; });
-        board[place] = ' ';
-        if (turn == 'O' && result > best) || (turn == 'X' && result < best) {
-            best = copy result;
-        }
-    }
-    return best;
-}
-
-// The place the computer takes.
-int computer_move(borrow char[9] board) {
-    mut int best_place = -1;
-    mut int best = -2;
-    for (int place in 0..9) {
-        if board[place] != ' ' {
-            continue;
-        }
-        board[place] = 'O';
-        int result = outcome(borrow board, 'X');
-        board[place] = ' ';
-        if result > best {
-            best = copy result;
-            best_place = copy place;
-        }
-    }
-    return best_place;
-}
-
-// Asks for a place until the answer is a free one. Gives -1 if the player wants to
-// stop, or the input has ended.
-int your_move(ref char[9] board) {
-    while true {
-        print("your move (1-9, q to quit): ");
-        switch by read_line() {
-            some line => {
-                str answer = trim(ref line);
-                if answer == "q" || answer == "Q" {
-                    return -1;
-                }
-                switch by parse_int(ref answer) {
-                    some number => {
-                        if number < 1 || number > 9 {
-                            println("that is not a place: type a number from 1 to 9");
-                        } else if board[number - 1] != ' ' {
-                            println("that place is taken");
-                        } else {
-                            return number - 1;
-                        }
-                    }
-                    none => { println("type a number from 1 to 9"); }
-                }
+// The number that was typed, or 0 if it was not one.
+int ask() {
+    switch by read_line() {
+        some line => {
+            switch by parse_int(trim(ref line)) {
+                some number => { return number; }
+                none => {}
             }
-            none => { return -1; }
         }
+        none => { exit(0); }
     }
-    return -1;
+    return 0;
 }
 
 int main() {
-    mut char[9] board = [' '; 9];
-    println("Tic-tac-toe: you are X, the computer is O.");
-    show(ref board);
+    mut char[9] board = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+    mut char player = 'X';
+    mut int turns = 0;
 
-    while true {
-        int place = your_move(ref board);
-        if place < 0 {
-            println("bye");
-            return 0;
-        }
-        board[place] = 'X';
-        if winner(ref board) == 'X' {
-            show(ref board);
-            println("you win!");
-            return 0;
-        }
-        if is_full(ref board) {
-            show(ref board);
-            println("a draw");
-            return 0;
-        }
-
-        int reply = computer_move(borrow board);
-        board[reply] = 'O';
-        int shown = reply + 1;
-        println(ref format "the computer takes {shown}");
+    while turns < 9 {
         show(ref board);
-        if winner(ref board) == 'O' {
-            println("the computer wins");
+        print(ref format "{player}, your move: ");
+        int place = ask() - 1;
+        if place < 0 || place > 8 || board[place] == 'X' || board[place] == 'O' {
+            println("pick a free place from 1 to 9");
+            continue;
+        }
+        board[place] = copy player;
+        turns += 1;
+        if has_won(ref board) {
+            show(ref board);
+            println(ref format "{player} wins!");
             return 0;
         }
-        if is_full(ref board) {
-            println("a draw");
-            return 0;
-        }
+        player = if player == 'X' { 'O'; } else { 'X'; };
     }
+    show(ref board);
+    println("a draw");
     return 0;
 }
