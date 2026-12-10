@@ -1,0 +1,136 @@
+// A small web server.
+//
+//   hklc run --release examples/http_server.hkl [port] [directory]
+//
+// It serves the files of a directory (this one, if none is named) on a port (8080),
+// and two pages of its own: `/time` and `/roll`. Every connection is a task. A
+// connection stays open for more requests, and each answer goes out in one piece.
+
+import std::io;
+import std::list;
+import std::string;
+import std::text;
+import std::fs;
+import std::net;
+import std::time;
+import std::random;
+
+// What kind of content a file has, by its extension.
+str kind_of(ref str path) {
+    return switch by path_extension(ref path) {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css",
+        "js" => "text/javascript",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "svg" => "image/svg+xml",
+        "wasm" => "application/wasm",
+        default => "text/plain; charset=utf-8",
+    };
+}
+
+// A whole answer: the status line, the headers, and the body right behind them.
+String answer(ref str status, ref str kind, ref str body, copy bool stays) {
+    str then = if stays { "keep-alive"; } else { "close"; };
+    mut String out = format "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {(ref body).len()}\r\nConnection: {then}\r\n\r\n";
+    (borrow out).push_str(ref body);
+    return out;
+}
+
+// The answer to a request for `path`.
+String respond(ref str method, ref str path, ref str directory, borrow Random dice, copy bool stays) {
+    if method != "GET" {
+        return answer("405 Method Not Allowed", "text/plain", "only GET is answered\n", copy stays);
+    }
+    if path == "/time" {
+        return answer("200 OK", "text/plain", ref format "{DateTime::now_utc()}\n", copy stays);
+    }
+    if path == "/roll" {
+        return answer("200 OK", "text/plain", ref format "{(borrow dice).next_int(1, 7)}\n", copy stays);
+    }
+    // A file below the directory. Normalizing takes `.` and `..` out of the path;
+    // what still starts with `..` would leave the directory.
+    String inside = path_normalize(path[1..(ref path).len()]);
+    if starts_with(ref inside, "..") || path_is_absolute(ref inside) {
+        return answer("403 Forbidden", "text/plain", "not below the directory\n", copy stays);
+    }
+    mut String file = path_join(ref directory, ref inside);
+    if is_dir(ref file) {
+        file = path_join(ref file, "index.html");
+    }
+    return switch by read_file(ref file) {
+        ok body => answer("200 OK", kind_of(ref file), ref body, copy stays),
+        error why => answer("404 Not Found", "text/plain", "there is no such file\n", copy stays),
+    };
+}
+
+// One connection: reads requests and answers them until the other side is done or
+// has been quiet for 15 seconds.
+routine void serve(move mut Connection connection, deep String directory) {
+    (borrow connection).set_read_limit(15000);
+    mut Random dice = switch by Random::from_system() {
+        ok made => made,
+        error why => new Random(now_ns() as uint64),
+    };
+    mut String waiting = new String("");
+    mut uint8[4096] chunk = [0; 4096];
+    while true {
+        // A request ends with an empty line. More than one may have come at once.
+        switch by find(ref waiting, "\r\n\r\n") {
+            some end => {
+                str head = (ref waiting).as_str()[0..end];
+                int line = switch by find(ref head, "\r\n") {
+                    some at => at,
+                    none => end,
+                };
+                List<str> first = split(head[0..line], ' ');
+                bool stays = !contains(ref head, "Connection: close");
+                String out = if (ref first).len() == 3 {
+                    respond(ref first[0], ref first[1], ref directory, borrow dice, copy stays);
+                } else {
+                    answer("400 Bad Request", "text/plain", "that is not a request\n", false);
+                };
+                bool sent = switch by (ref connection).write_text(ref out) {
+                    ok => true,
+                    error why => false,
+                };
+                if !sent || !stays || (ref first).len() != 3 {
+                    return;
+                }
+                waiting = new String((ref waiting).as_str()[end + 4..(ref waiting).len()]);
+            }
+            none => {
+                int count = switch by (ref connection).read(borrow chunk) {
+                    ok got => got,
+                    error why => 0,
+                };
+                if count == 0 || (ref waiting).len() > 65536 {
+                    return;
+                }
+                for (int i in 0..count) {
+                    (borrow waiting).push_byte(copy chunk[i]);
+                }
+            }
+        }
+    }
+}
+
+int! main(copy str[] args) {
+    mut int port = 8080;
+    if (ref args).len() > 1 {
+        port = switch by parse_int(ref args[1]) {
+            some given => given,
+            none => 8080,
+        };
+    }
+    String directory = new String(if (ref args).len() > 2 { args[2]; } else { "."; });
+    mut Listener listener = new Listener(copy port)?;
+    println(ref format "serving `{directory}` at http://localhost:{(ref listener).port()?}/");
+    flush();
+    group connections;
+    for (Connection connection in borrow listener) {
+        invoke serve(move connection, deep directory) in connections;
+    }
+    return 0;
+}

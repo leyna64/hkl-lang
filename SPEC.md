@@ -1867,6 +1867,10 @@ int! main() {
   program, or as a module-level variable. There are no tasks that belong to nothing.
 - A group is never moved. It is passed by `ref`, also to routines, so a task can put
   more tasks into the group it is in.
+- A group holds on to the tasks that still run. A task that is done is let go of
+  when the next one is started in the group, so a group that gets a task for every
+  connection of a server does not grow with the connections it has had.
+  `examples/http_server.hkl` is such a server.
 - An `invoke` into a group that came in by `ref` takes only what the task can keep:
   arguments passed with `move`, `copy` or `deep`, or a `ref` to a module-level value.
   The function cannot know how much longer than its own variables the group lives.

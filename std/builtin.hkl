@@ -1341,6 +1341,8 @@ void hkl_sys_wake(copy ptr<uint8> room) {
 private type HklTask {
     ptr<uint8> thread;
     ptr<HklTask> next;
+    // Not 0 once the task has done all its work: waiting for its thread is then short.
+    int done;
 }
 
 private type HklGroup {
@@ -1361,6 +1363,8 @@ private type HklLaunch {
     function<void(copy ptr<uint8>)> work;
     ptr<uint8> record;
     ptr<HklGroup> owner;
+    // Where the task says that it is done.
+    ptr<HklTask> task;
 }
 
 // Tasks that were started together. `group tasks;` declares one. It waits for its
@@ -1419,18 +1423,7 @@ extend Group {
             if (task as int) == 0 {
                 break;
             }
-            ptr<uint8> thread = unsafe { copy task[0].thread; };
-            if on_windows() {
-                unsafe {
-                    win_wait_for(copy thread, 4294967295);
-                    win_close_handle(copy thread);
-                }
-            } else {
-                unsafe {
-                    pthread_join(thread as uint64, 0 as ptr<uint8>);
-                }
-            }
-            hkl_dealloc(task as ptr<uint8>);
+            hkl_task_join(copy task);
         }
         // Every task that was asked to stop is done: the group is as good as new.
         unsafe {
@@ -1461,6 +1454,22 @@ extend Group with Send {
 extend Group with Share {
 }
 
+// Waits until the thread of a task has ended, and lets go of what the group kept of it.
+private void hkl_task_join(copy ptr<HklTask> task) {
+    ptr<uint8> thread = unsafe { copy task[0].thread; };
+    if on_windows() {
+        unsafe {
+            win_wait_for(copy thread, 4294967295);
+            win_close_handle(copy thread);
+        }
+    } else {
+        unsafe {
+            pthread_join(thread as uint64, 0 as ptr<uint8>);
+        }
+    }
+    hkl_dealloc(task as ptr<uint8>);
+}
+
 // Where a new thread starts.
 private ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
     ptr<HklLaunch> launch = given as ptr<HklLaunch>;
@@ -1468,11 +1477,13 @@ private ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
         hkl_current_group = copy launch[0].owner;
         function<void(copy ptr<uint8>)> work = copy launch[0].work;
         ptr<uint8> record = copy launch[0].record;
+        ptr<HklTask> task = copy launch[0].task;
         hkl_dealloc(copy given);
         work(copy record);
+        // Nothing of this task touches a count after this.
+        atomic_add(hkl_at(ref hkl_many), -1);
+        atomic_store((ref task[0].done) as ptr<int>, 1);
     }
-    // Nothing of this task touches a count after this.
-    atomic_add(hkl_at(ref hkl_many), -1);
     return 0 as ptr<uint8>;
 }
 
@@ -1480,23 +1491,47 @@ private ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
 // `stack_kb` kilobytes; 0 asks for the usual size.
 void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work, copy ptr<uint8> record, copy int stack_kb) {
     ptr<HklGroup> state = copy tasks.state;
+    ptr<HklTask> task = hkl_alloc(size_of::<HklTask>()) as ptr<HklTask>;
     ptr<HklLaunch> launch = hkl_alloc(size_of::<HklLaunch>()) as ptr<HklLaunch>;
     unsafe {
+        task[0].done = 0;
         launch[0].work = copy work;
         launch[0].record = copy record;
         launch[0].owner = copy state;
+        launch[0].task = copy task;
     }
     uint64 stack_bytes = (stack_kb * 1024) as uint64;
     // From here on things happen at the same time, until the task is done.
     atomic_add(hkl_at(ref hkl_many), 1);
     ptr<uint8> thread = hkl_thread_start(false, launch as ptr<uint8>, copy stack_bytes);
-    ptr<HklTask> task = hkl_alloc(size_of::<HklTask>()) as ptr<HklTask>;
+    // The tasks of the group that are done are let go of here, so a group that lives
+    // long and keeps getting tasks, like the connections of a server, holds on to
+    // those that still run and to no others.
+    mut ptr<HklTask> finished = 0 as ptr<HklTask>;
     unsafe {
         task[0].thread = copy thread;
         hkl_sys_lock(copy state[0].sys);
-        task[0].next = copy state[0].first;
+        mut ptr<HklTask> kept = 0 as ptr<HklTask>;
+        mut ptr<HklTask> at = copy state[0].first;
+        while (at as int) != 0 {
+            ptr<HklTask> next = copy at[0].next;
+            if atomic_load((ref at[0].done) as ptr<int>) != 0 {
+                at[0].next = copy finished;
+                finished = copy at;
+            } else {
+                at[0].next = copy kept;
+                kept = copy at;
+            }
+            at = copy next;
+        }
+        task[0].next = copy kept;
         state[0].first = copy task;
         hkl_sys_unlock(copy state[0].sys);
+    }
+    while (finished as int) != 0 {
+        ptr<HklTask> next = unsafe { copy finished[0].next; };
+        hkl_task_join(copy finished);
+        finished = copy next;
     }
 }
 
