@@ -14,8 +14,6 @@ in step.
 lsp/
   server/         the language server (hkl, speaks LSP over stdin/stdout)
   server/tests/   its tests: real sessions with the built server
-  server_legacy/  the earlier server written in Rust, kept for reference; it links the
-                  frozen Rust compiler in src_legacy/ and is not built any more
   vscode/         the VS Code extension: grammar, language settings, and the client
   build.ps1       builds and tests the server, and packages the extension
 ```
@@ -117,7 +115,7 @@ Limits, so nothing surprises:
 ## How it is built
 
 `server/` is a package of hkl modules, each a port of the file of the same name in
-`server_legacy/src/`:
+the earlier server, which was written in Rust:
 
 - `analysis.hkl` is the only file that calls the compiler's parser, resolver, type
   checker, borrow checker and code generator. If their API changes, this is the place

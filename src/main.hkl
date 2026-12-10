@@ -13,9 +13,9 @@
 // `--target <system>` with any of them makes it the program for another system than
 // the one the compiler runs on: `hklc build --target x86_64-linux-gnu file.hkl`.
 //
-// What it prints is the same, line for line, as what the same command of the compiler
-// written in Rust prints, which is how the two are kept in step. The standard library
-// is read from the directory that `HKL_STD` names, or from `std`.
+// What they print has a fixed form, line for line, which the tests compare with what
+// is expected. The standard library is part of the compiler; it is read from the
+// directory that `HKL_STD` names if there is one.
 
 import driver;
 import std::env;

@@ -1,4 +1,4 @@
-// Scratch tests for scan.hkl: the `mod tests` of lsp/server_legacy/src/scan.rs.
+// Scratch tests for scan.hkl.
 
 import std::io;
 import std::list;

@@ -1,6 +1,6 @@
 // Prints a syntax tree in a fixed form: one line per node, children indented below
-// it. The compiler written in Rust prints the same (`hklc tree`), which is how the
-// two parsers are kept in step.
+// it (`hklc tree`). The form is fixed, so that what the parser makes of a file can
+// be compared with what is expected.
 
 import std::list;
 import std::string;

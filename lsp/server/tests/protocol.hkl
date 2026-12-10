@@ -1,6 +1,6 @@
-// The tests of the language server: the port of `lsp/server_legacy/tests/protocol.rs`,
-// which starts the real server and talks to it the way an editor does, and of the unit
-// tests at the end of `lsp/server_legacy/src/main.rs`.
+// The tests of the language server: they start the real server and talk to it the
+// way an editor does. The unit tests of the earlier server, which was written in
+// Rust, are here too.
 //
 //   build/hklc.exe run lsp/server/tests/protocol.hkl [server] [part of a test name]
 //

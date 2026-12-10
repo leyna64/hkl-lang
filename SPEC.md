@@ -1619,7 +1619,7 @@ The compiler is written in hkl. Its source is the package in `src/`.
 - **History.** The first compiler was written in Rust: it first emitted C, then LLVM IR.
   The compiler in hkl was ported from it stage by stage and compared with it on every
   test program until both wrote the same LLVM IR, text for text. The Rust compiler is
-  kept in `src_legacy/`, frozen, to look things up in; nothing is built from it.
+  no longer in the repository; it is in its history.
 
 ## Open questions
 

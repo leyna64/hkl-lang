@@ -1,4 +1,4 @@
-// The tests of `lsp/server_legacy/src/analysis.rs`, for `lsp/server/analysis.hkl`.
+// The tests of `lsp/server/analysis.hkl`.
 // Run from the root of the repository: `build/hklc.exe run lsp/server/tests/analysis.hkl`.
 
 import std::env;
