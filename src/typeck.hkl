@@ -4469,9 +4469,9 @@ private Method find_method(borrow Checker c, ref Module module, ref Ty given, re
                 uses_self = true;
             }
         }
-        bool elsewhere = !(ref interface_at(ref module, copy found.item).name).equals(ref interface_name);
-        if sig.own > 0 || uses_self || elsewhere {
-            fail(borrow c, ref format "`{name}` cannot be called on a value of the interface `{interface_name}`: it has generic parameters, uses `Self`, or comes from another interface", copy span);
+        if sig.own > 0 || uses_self {
+            str why = if sig.own > 0 { "it has generic parameters, so its code depends on the type behind the value"; } else { "it uses `Self`, which is the type behind the value"; };
+            fail(borrow c, ref format "`{name}` cannot be called on a value of the interface `{interface_name}`: {why}", copy span);
             return Method::Opaque;
         }
         return Method::Found(move sig, no_types());
@@ -4658,6 +4658,27 @@ private str outcome_word(copy Outcome outcome) {
 
 // Checks a pattern against the type of the value it is matched with, and declares
 // the names it gives to the parts of that value.
+// The interface a type is, or an empty text.
+private String interface_behind(ref Checker c, ref Ty value) {
+    switch by value {
+        Ty::Named (found, args) => {
+            if index_of(ref c.interfaces, ref found) >= 0 {
+                return new String(ref found);
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+// Whether an arm names a type: `Square square => ...`.
+private bool is_type_arm(ref Pattern pattern) {
+    return switch by pattern.kind {
+        PatternKind::Variant (path, parts) => (ref path.segments).len() == 1,
+        default => false,
+    };
+}
+
 private void check_pattern(borrow Checker c, ref Module module, ref Pattern pattern, ref Ty expected) {
     Ty value = matched_value(ref expected);
     switch by pattern.kind {
@@ -4688,6 +4709,32 @@ private void check_pattern(borrow Checker c, ref Module module, ref Pattern patt
             }
         }
         PatternKind::Variant (path, parts) => {
+            if (ref path.segments).len() == 1 {
+                // The arm names a type: it asks whether the value behind a value
+                // of an interface is one.
+                Type written = new Type(TypeKind::Path(deep path), copy pattern.span);
+                Ty named = lower_here(ref c, ref written);
+                String interface_name = interface_behind(ref c, ref value);
+                if (ref interface_name).len() == 0 {
+                    if !is_unknown(ref value) {
+                        fail(borrow c, ref format "an arm that names a type, like `{named}`, asks what is behind a value of an interface, but the value is a `{value}`", copy pattern.span);
+                    }
+                } else if !implements(ref c, ref module, ref named, ref interface_name) {
+                    bool generic = switch by named {
+                        Ty::Param param => true,
+                        default => false,
+                    };
+                    if generic {
+                        fail(borrow c, ref format "`{named}` is not known to implement `{interface_name}`: declare it `{named}: {interface_name}` to ask whether the value is one", copy pattern.span);
+                    } else {
+                        fail(borrow c, ref format "`{named}` does not implement `{interface_name}`, so the value is never one", copy pattern.span);
+                    }
+                }
+                if (ref parts).len() == 1 {
+                    check_pattern(borrow c, ref module, ref parts[0], ref named);
+                }
+                return;
+            }
             String enum_name = type_name(ref c, ref path.segments[0]);
             mut String variant_name = new String("");
             if (ref path.segments).len() > 1 {
@@ -5069,6 +5116,20 @@ private Ty check_switch(borrow Checker c, ref Module module, ref Expr subject, r
     } else if is_temporary(ref subject) && !is_referred && !whole {
         naming = Naming::Own;
     }
+    // Arms that name a type look at what is behind a value of an interface. The
+    // value stays where it is, and every arm sees it as a value of the interface.
+    mut bool type_arms = false;
+    for (int i in 0..(ref arms).len()) {
+        if is_type_arm(ref arms[i].pattern) {
+            type_arms = true;
+        }
+    }
+    bool behind = type_arms && (ref interface_behind(ref c, ref value)).len() > 0;
+    if behind && naming == Naming::Own {
+        fail(borrow c, ref format "the arms ask what is behind a `{subject_ty}`, and the value cannot be taken out of it: switch over `ref` or `borrow` of it", copy subject.span);
+        naming = Naming::View;
+    }
+    Ty arm_ty = if behind { deep value; } else { deep subject_ty; };
     if naming != Naming::View {
         (borrow c.info.switches).insert(copy subject.span, copy naming);
     }
@@ -5102,7 +5163,7 @@ private Ty check_switch(borrow Checker c, ref Module module, ref Expr subject, r
                 if (ref path.segments).len() > 1 {
                     variant_name = new String(ref path.segments[1]);
                 }
-                if cases_item >= 0 && (ref enum_at(ref module, copy cases_item).name).equals(ref enum_name) {
+                if cases_item >= 0 && (ref path.segments).len() > 1 && (ref enum_at(ref module, copy cases_item).name).equals(ref enum_name) {
                     mut bool all_taken = true;
                     for (int k in 0..(ref parts).len()) {
                         if !takes_all(ref parts[k]) {
@@ -5139,7 +5200,7 @@ private Ty check_switch(borrow Checker c, ref Module module, ref Expr subject, r
             }
         }
         c.naming = copy naming;
-        check_pattern(borrow c, ref module, ref pattern, ref subject_ty);
+        check_pattern(borrow c, ref module, ref pattern, ref arm_ty);
         c.naming = copy outer_naming;
         Ty body = infer(borrow c, ref module, ref arms[i].body);
         // Arms of different types are fine as long as the value is not used.

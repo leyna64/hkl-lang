@@ -1,0 +1,36 @@
+import std::list;
+
+public interface Part {
+    str label(ref self) { return "part"; }
+}
+
+public type Wheel {
+    public int size;
+}
+
+extend Wheel with Part {
+    str label(ref self) { return "wheel"; }
+}
+
+// Two types that look the same and do the same: they are still two types.
+public type Twin {
+    public int size;
+}
+
+extend Twin with Part {
+}
+
+public type Other {
+    public int size;
+}
+
+extend Other with Part {
+}
+
+public List<heap<Part>> make() {
+    mut List<heap<Part>> made = new List<heap<Part>>();
+    (borrow made).push(heap new Wheel(16));
+    (borrow made).push(heap new Twin(1));
+    (borrow made).push(heap new Other(2));
+    return made;
+}

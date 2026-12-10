@@ -1,0 +1,119 @@
+// `Weak` beside `Shared`, `Checked` from `std::memory`, `Cell.get`, and the angles of
+// `std::math`.
+
+import std::io;
+import std::list;
+import std::math;
+import std::memory;
+import std::string;
+import std::sync;
+
+// A node of a tree: it owns its children and looks back at its parent.
+type Node {
+    String name;
+    Checked<List<Shared<Node>>> children;
+    Checked<Weak<Node>?> parent;
+    Cell<int> visits;
+}
+
+Shared<Node> make(ref str name) {
+    return new Shared<Node>(new Node(new String(ref name), new Checked<List<Shared<Node>>>(new List<Shared<Node>>()), new Checked<Weak<Node>?>(none), new Cell<int>(0)));
+}
+
+void adopt(ref Shared<Node> parent, ref Shared<Node> child) {
+    (ref (ref child).get().parent).set((ref parent).weak());
+    (ref (ref parent).get().children).change(function void(borrow List<Shared<Node>> list) with (ref child) {
+        (borrow list).push((ref child).share());
+    });
+}
+
+String parent_name(ref Shared<Node> node) {
+    mut String name = new String("nobody");
+    (ref (ref node).get().parent).read(function void(ref Weak<Node>? parent) with (borrow name) {
+        switch by parent {
+            some weak => {
+                switch by (ref weak).share() {
+                    some owner => { name = new String(ref (ref owner).get().name); }
+                    none => { name = new String("gone"); }
+                }
+            }
+            none => {}
+        }
+    });
+    return name;
+}
+
+// Something that says when it is released.
+type Loud {
+    int id;
+}
+
+extend Loud with Drop {
+    void drop(borrow self) {
+        println(ref format "released {self.id}");
+    }
+}
+
+// Something that looks at a value whose only owner is gone.
+Weak<Loud> orphan() {
+    Shared<Loud> owner = new Shared<Loud>(new Loud(1));
+    return (ref owner).weak();
+}
+
+int main() {
+    Shared<Node> leaf = make("leaf");
+    println(ref format "parent of leaf: {parent_name(ref leaf)}");
+    {
+        Shared<Node> root = make("root");
+        adopt(ref root, ref leaf);
+        mut int count = 0;
+        (ref (ref root).get().children).read(function void(ref List<Shared<Node>> list) with (borrow count) {
+            count = (ref list).len();
+        });
+        println(ref format "children of root: {count}, owners of leaf: {(ref leaf).owners()}");
+        println(ref format "parent of leaf: {parent_name(ref leaf)}");
+        println(ref format "same: {(ref root).same(ref root)} {(ref root).same(ref leaf)}");
+    }
+    // The root went with its last owner; the leaf only looked at it.
+    println(ref format "parent of leaf: {parent_name(ref leaf)}, owners of leaf: {(ref leaf).owners()}");
+
+    // A `Weak` does not keep the value, and can be asked.
+    Weak<Loud> watcher = orphan();
+    println(ref format "alive: {(ref watcher).alive()}");
+    switch by (ref watcher).share() {
+        some owner => { println("an owner"); }
+        none => { println("no owner left"); }
+    }
+    Shared<Loud> kept = new Shared<Loud>(new Loud(2));
+    Weak<Loud> other = (ref kept).weak();
+    Weak<Loud> again = (ref other).another();
+    println(ref format "alive: {(ref again).alive()}, watches: {(ref again).watches(ref kept)}");
+    switch by (ref again).share() {
+        some owner => { println(ref format "owner of {(ref owner).get().id}, owners: {(ref kept).owners()}"); }
+        none => { println("nothing"); }
+    }
+    println(ref format "owners: {(ref kept).owners()}");
+
+    // A cell of something that can be copied.
+    ref Cell<int> visits = ref (ref leaf).get().visits;
+    (ref visits).set((ref visits).get() + 5);
+    println(ref format "visits: {(ref visits).get()}");
+
+    // `Checked`: swap, set, get, and whether it is in use.
+    Checked<String> text = new Checked<String>(new String("one"));
+    String before = (ref text).swap(new String("two"));
+    (ref text).change(function void(borrow String inside) {
+        (borrow inside).push_str("!");
+    });
+    println(ref format "{before} {(ref text).get()} {(ref text).in_use()}");
+    (ref text).read(function void(ref String inside) with (ref text) {
+        // Readers can be at it together.
+        (ref text).read(function void(ref String same) {
+            println(ref format "read twice: {same}");
+        });
+        println(ref format "in use: {(ref text).in_use()}");
+    });
+
+    println(ref format "{round(sin(pi / 2.0) * 1000.0)} {round(cos(pi) * 1000.0)} {round(tan(pi / 4.0) * 1000.0)}");
+    return 0;
+}

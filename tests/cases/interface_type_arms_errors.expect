@@ -1,0 +1,68 @@
+check: 1
+--- messages
+tests/cases/interface_type_arms_errors.hkl:42:9: error: `Stranger` does not implement `Component`, so the value is never one
+    |
+ 42 |         Stranger found => { return 1; }
+    |         ^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:49:5: error: a `switch by` over a `Component` cannot list every value: add a `default` arm
+    |
+ 49 |     switch by part {
+    |     ^^^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:56:15: error: the arms ask what is behind a `heap<Component>`, and the value cannot be taken out of it: switch over `ref` or `borrow` of it
+    |
+ 56 |     switch by make() {
+    |               ^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:60:15: error: the arms ask what is behind a `heap<Component>`, and the value cannot be taken out of it: switch over `ref` or `borrow` of it
+    |
+ 60 |     switch by move part {
+    |               ^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:69:9: error: `C` is not known to implement `Component`: declare it `C: Component` to ask whether the value is one
+    |
+ 69 |         C found => { return 1; }
+    |         ^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:77:9: error: `C` is not known to implement `Component`: declare it `C: Component` to ask whether the value is one
+    |
+ 77 |         C found => { return 1; }
+    |         ^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:85:9: error: an arm that names a type, like `Shape`, asks what is behind a value of an interface, but the value is a `Shape`
+    |
+ 85 |         Shape found => { return 1; }
+    |         ^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:89:9: error: an arm that names a type, like `Spinner`, asks what is behind a value of an interface, but the value is a `int`
+    |
+ 89 |         Spinner spinner => { return 1; }
+    |         ^^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:97:9: error: a `Component` is not an enum, so it has no variants to match
+    |
+ 97 |         Shape::Circle r => { return r; }
+    |         ^^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:105:30: error: `spinner` is a `ref`, so nothing can be changed through it: it would have to be a `borrow`
+     |
+ 105 |         Spinner spinner => { spinner.turns = 0; }
+     |                              ^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:123:33: error: a `Label` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on
+     |
+ 123 |         Label label => { return label; }
+     |                                 ^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:130:5: error: `twin` cannot be called on a value of the interface `Component`: it uses `Self`, which is the type behind the value
+     |
+ 130 |     (ref part).twin();
+     |     ^^^^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_errors.hkl:131:5: error: `pick` cannot be called on a value of the interface `Component`: it has generic parameters, so its code depends on the type behind the value
+     |
+ 131 |     (ref part).pick(1);
+     |     ^^^^^^^^^^^^^^^^^^
+
+13 errors

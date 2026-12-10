@@ -1,0 +1,28 @@
+check: 1
+--- messages
+tests/cases/interface_type_arms_names.hkl:25:9: error: an arm that names a type takes one name for the value, as in `Spinner value`
+    |
+ 25 |         Spinner (a, b) => { return 1; }
+    |         ^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_names.hkl:26:9: error: an arm that names a type takes one name for the value, as in `Spinner value`
+    |
+ 26 |         Spinner 4 => { return 2; }
+    |         ^^^^^^^^^
+
+tests/cases/interface_type_arms_names.hkl:27:9: error: `Box` takes 1 generic argument, but 0 were given
+    |
+ 27 |         Box box => { return 3; }
+    |         ^^^^^^^
+
+tests/cases/interface_type_arms_names.hkl:28:9: error: `Component` is an interface: an arm names a type that implements it
+    |
+ 28 |         Component other => { return 4; }
+    |         ^^^^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_names.hkl:29:9: error: cannot find the type `Missing`
+    |
+ 29 |         Missing gone => { return 5; }
+    |         ^^^^^^^^^^^^
+
+5 errors

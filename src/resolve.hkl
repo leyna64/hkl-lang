@@ -1953,6 +1953,26 @@ private int value_path(borrow Resolver r, ref List<PathSegment> segments, copy S
     return method;
 }
 
+// An arm that names a type, `Square square => ...`: it takes one name for the value,
+// or none, and a generic type is written with its arguments.
+private void type_arm(borrow Resolver r, ref TypePath path, ref List<Pattern> parts, copy int type_params, copy Span span) {
+    ref String name = ref path.segments[0];
+    mut bool plain = (ref parts).len() <= 1;
+    if (ref parts).len() == 1 {
+        plain = switch by parts[0].kind {
+            PatternKind::Binding part => true,
+            default => false,
+        };
+    }
+    if !plain {
+        fail(borrow r, ref format "an arm that names a type takes one name for the value, as in `{name} value`", copy span);
+    }
+    if type_params > 0 && (ref path.generics).len() == 0 {
+        String wanted = plural(copy type_params, "generic argument");
+        fail(borrow r, ref format "`{name}` takes {wanted}, but 0 were given", copy span);
+    }
+}
+
 private void resolve_pattern(borrow Resolver r, ref Pattern pattern) {
     switch by pattern.kind {
         PatternKind::Default => {}
@@ -1985,7 +2005,21 @@ private void resolve_pattern(borrow Resolver r, ref Pattern pattern) {
                         fail(borrow r, ref format "`{whole}` carries {carries}, but {named} were named", copy pattern.span);
                     }
                 }
-                Found::Opaque => {}
+                // A type: the arm asks whether the value behind a value of an
+                // interface is one. The type checker looks at the rest.
+                Found::Struct index => {
+                    type_arm(borrow r, ref path, ref parts, copy r.infos[index].type_params, copy pattern.span);
+                }
+                Found::Enum => {
+                    int index = type_of(ref r, ref path.segments[0]);
+                    int wanted = if index >= 0 { copy r.infos[index].type_params; } else { 0; };
+                    type_arm(borrow r, ref path, ref parts, copy wanted, copy pattern.span);
+                }
+                Found::Opaque => { type_arm(borrow r, ref path, ref parts, 0, copy pattern.span); }
+                Found::Interface => {
+                    ref String name = ref path.segments[0];
+                    fail(borrow r, ref format "`{name}` is an interface: an arm names a type that implements it", copy pattern.span);
+                }
                 Found::Missing => {}
                 default => { fail(borrow r, "a pattern must name an enum variant, like `Shape::Circle`", copy pattern.span); }
             }

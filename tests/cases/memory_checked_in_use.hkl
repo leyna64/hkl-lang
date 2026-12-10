@@ -1,0 +1,16 @@
+// A `Checked` value that is changed while it is being read stops the program.
+
+import std::io;
+import std::memory;
+
+int main() {
+    Checked<int> count = new Checked<int>(1);
+    (ref count).read(function void(ref int seen) with (ref count) {
+        println("reading");
+        (ref count).change(function void(borrow int inside) {
+            inside += 1;
+        });
+        println("not reached");
+    });
+    return 0;
+}

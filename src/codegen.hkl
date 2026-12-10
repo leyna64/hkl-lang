@@ -3263,10 +3263,63 @@ private String glue_eq_fn(borrow Gen g, ref Module module, ref Ty given, copy Sp
 
 // ----- values of interfaces -----
 
+// One method in the table of an interface: the interface that declares it, and
+// which of its methods it is.
+private type TableSlot {
+    int item;
+    int index;
+}
+
+// The methods a value of an interface can be asked for, in the order of its table:
+// the interface's own, then those of each interface it requires, the ones those
+// require right behind them, every interface once.
+private void table_slots(ref Gen g, ref Module module, ref str interface_name, borrow List<String> seen, borrow List<TableSlot> out) {
+    for (int i in 0..(ref seen).len()) {
+        if (ref seen[i]).equals(ref interface_name) {
+            return;
+        }
+    }
+    (borrow seen).push(new String(ref interface_name));
+    int item = gen_index(ref g.interfaces, ref interface_name);
+    if item < 0 {
+        return;
+    }
+    ref InterfaceDecl decl = gen_interface_at(ref module, copy item);
+    for (int k in 0..(ref decl.methods).len()) {
+        (borrow out).push(new TableSlot(copy item, copy k));
+    }
+    for (int i in 0..(ref decl.supers).len()) {
+        switch by decl.supers[i].kind {
+            TypeKind::Path path => { table_slots(ref g, ref module, ref path.segments[0], borrow seen, borrow out); }
+            default => {}
+        }
+    }
+}
+
+// How many places of a table come before the methods: what releases the value, and
+// what says which type it is.
+private const int table_head = 2;
+
+// What says which type a value of an interface is: a constant with the name of the
+// type in it, kept once by the linker. Every table of the type points to it. The
+// name makes it differ from the one of every other type, so that a linker which
+// puts equal constants together still keeps the types apart. Returns a pointer to it.
+private String type_identity(borrow Gen g, ref Ty ty) {
+    String mangled = mangle(ref ty);
+    String name = format "hkl_type_{mangled}";
+    int size = (ref mangled).len() + 1;
+    String identity_ll = format "[{size} x i8]";
+    if mark_emitted(borrow g, ref name) {
+        add_piece(borrow g, ref name, PieceKind::Table, -1, "", ref format "constant {identity_ll} c\"{mangled}\\00\"");
+    }
+    return global_pointer(ref g, ref name, ref identity_ll);
+}
+
 // The table that goes with a value of type `ty` when it is used as a value of
-// `interface`: first what releases a `heap` value of that type, then the type's
-// method for every method of the interface, in the order the interface declares
-// them. Returns a pointer to it.
+// `interface`: first what releases a `heap` value of that type, then what says
+// which type it is, then the type's method for every method of the interface and
+// of the interfaces it requires, in the order of `table_slots`. Returns a pointer
+// to it.
 private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str interface_name, copy Span span) {
     String pt = p(ref g);
     String mangled = mangle(ref ty);
@@ -3277,8 +3330,10 @@ private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str 
         unsupported(borrow g, ref format "a value of the interface `{interface_name}`", copy span);
         return new String("null");
     }
-    ref InterfaceDecl decl = gen_interface_at(ref module, copy item);
-    int entries = (ref decl.methods).len() + 1;
+    mut List<TableSlot> slots = new List<TableSlot>();
+    mut List<String> seen_interfaces = new List<String>();
+    table_slots(ref g, ref module, ref interface_name, borrow seen_interfaces, borrow slots);
+    int entries = (ref slots).len() + table_head;
     String table_ll = format "[{entries} x {pt}]";
     if !mark_emitted(borrow g, ref name) {
         return global_pointer(ref g, ref name, ref table_ll);
@@ -3302,9 +3357,12 @@ private String method_table(borrow Gen g, ref Module module, ref Ty ty, ref str 
     String release_pointer = fn_pointer(ref g, ref release, "void", ref release_params);
     mut List<String> pointers = new List<String>();
     (borrow pointers).push(format "{pt} {release_pointer}");
-    for (int k in 0..(ref decl.methods).len()) {
+    String identity = type_identity(borrow g, ref ty);
+    (borrow pointers).push(format "{pt} {identity}");
+    for (int k in 0..(ref slots).len()) {
         mut String pointer = new String("null");
-        switch by find_method(borrow g, ref module, ref ty, ref decl.methods[k].name, ref no_types(), copy span) {
+        String slot_name = new String(ref gen_interface_at(ref module, copy slots[k].item).methods[slots[k].index].name);
+        switch by find_method(borrow g, ref module, ref ty, ref slot_name, ref no_types(), copy span) {
             some method => {
                 ref FnDecl method_decl = gen_fn_at(ref module, copy method.item, copy method.index);
                 if (ref type_param_names(ref method_decl.generics)).len() == 0 {
@@ -4430,7 +4488,25 @@ private int stmt_platform_test(ref Gen g, ref Expr cond) {
 
 private void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref List<Arm> arms, ref Dest dest) {
     Val subject_val = gen_expr(borrow g, ref module, ref subject, true);
-    Ty subject_ty = stripped(ref subject_val.ty);
+    mut Ty subject_ty = stripped(ref subject_val.ty);
+    // Arms that name a type ask what is behind a value of an interface: the value
+    // is then looked at as one, also where it is a `heap` of the interface.
+    mut bool type_arms = false;
+    for (int i in 0..(ref arms).len()) {
+        if stmt_type_arm(ref arms[i].pattern) {
+            type_arms = true;
+        }
+    }
+    if type_arms {
+        mut Ty behind = deep subject_ty;
+        switch by subject_ty {
+            Ty::Heap inner => { behind = stripped(ref inner); }
+            default => {}
+        }
+        if is_interface(ref g, ref behind) {
+            subject_ty = move behind;
+        }
+    }
     // The value is looked at through a pointer, so matching copies nothing.
     Ty handle_ty = ty_ref(ref subject_ty);
     String handle = coerce(borrow g, ref module, move subject_val, ref handle_ty, copy subject.span);
@@ -4517,6 +4593,14 @@ private void stmt_switch(borrow Gen g, ref Module module, ref Expr subject, ref 
         start(borrow g, ref next);
     }
     start(borrow g, ref end);
+}
+
+// Whether an arm names a type: `Square square => ...`.
+private bool stmt_type_arm(ref Pattern pattern) {
+    return switch by pattern.kind {
+        PatternKind::Variant (path, parts) => (ref path.segments).len() == 1,
+        default => false,
+    };
 }
 
 // Whether the last segment of a path is `name`.
@@ -4641,6 +4725,30 @@ private void stmt_pattern(borrow Gen g, ref Module module, ref Pattern pattern, 
             stmt_need(borrow g, ref same_op, ref miss);
         }
         PatternKind::Variant (path, parts) => {
+            if (ref path.segments).len() == 1 {
+                // The arm names a type. A value of an interface is the value and
+                // the table of its type's methods for that interface, and the
+                // table says which type it is.
+                if !is_interface(ref g, ref ty) {
+                    unsupported(borrow g, "this pattern", copy pattern.span);
+                    return;
+                }
+                Type written = new Type(TypeKind::Path(deep path), copy pattern.span);
+                Ty concrete = lower_here(ref g, ref written);
+                String pointer = p(ref g);
+                String pair = format "{{ {pointer}, {pointer} }}";
+                String held = def(borrow g, ref format "extractvalue {pair} {at}, 0");
+                String table = def(borrow g, ref format "extractvalue {pair} {at}, 1");
+                String identity_at = element(borrow g, ref pointer, ref table, "1");
+                String identity = load(borrow g, ref pointer, ref identity_at);
+                String wanted = type_identity(borrow g, ref concrete);
+                String is_one = def(borrow g, ref format "icmp eq {pointer} {identity}, {wanted}");
+                stmt_need(borrow g, ref is_one, ref miss);
+                if (ref parts).len() == 1 {
+                    stmt_pattern(borrow g, ref module, ref parts[0], ref held, ref concrete, ref miss, borrow names);
+                }
+                return;
+            }
             // A value behind a `heap<T>` is matched as the `T` it holds.
             mut String inner_at = new String(ref at);
             mut Ty inner_ty = deep ty;
@@ -5430,10 +5538,12 @@ private Val expr1_method_call(borrow Gen g, ref Module module, ref Expr recv, re
         if item < 0 {
             return nothing();
         }
-        ref InterfaceDecl decl = gen_interface_at(ref module, copy item);
+        mut List<TableSlot> slots = new List<TableSlot>();
+        mut List<String> seen_interfaces = new List<String>();
+        table_slots(ref g, ref module, ref iface, borrow seen_interfaces, borrow slots);
         mut int index = -1;
-        for (int k in 0..(ref decl.methods).len()) {
-            if (ref decl.methods[k].name).equals(ref name) {
+        for (int k in 0..(ref slots).len()) {
+            if (ref gen_interface_at(ref module, copy slots[k].item).methods[slots[k].index].name).equals(ref name) {
                 index = copy k;
                 break;
             }
@@ -5442,13 +5552,13 @@ private Val expr1_method_call(borrow Gen g, ref Module module, ref Expr recv, re
             unsupported(borrow g, ref format "the method `{name}` on a value of the interface `{iface}`", copy span);
             return nothing();
         }
-        GenSig sig = signature(ref decl.methods[index], ref behind, no_types());
+        GenSig sig = signature(ref gen_interface_at(ref module, copy slots[index].item).methods[slots[index].index], ref behind, no_types());
         String value = coerce(borrow g, ref module, move recv_val, ty_ref(ref behind), copy recv.span);
         String pointer = p(ref g);
         String pair = format "{{ {pointer}, {pointer} }}";
         String held = def(borrow g, ref format "extractvalue {pair} {value}, 0");
         String table = def(borrow g, ref format "extractvalue {pair} {value}, 1");
-        int slot_index = index + 1;
+        int slot_index = index + table_head;
         String slot = element(borrow g, ref pointer, ref table, ref format "{slot_index}");
         String code = load(borrow g, ref pointer, ref slot);
         mut List<String> ops = new List<String>();

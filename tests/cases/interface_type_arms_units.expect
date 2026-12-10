@@ -1,0 +1,13 @@
+check: 0
+tests/cases/interface_type_arms_units/main.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+wheel: a wheel of 16, wheel size 16
+part: a twin of 1, wheel size 0
+part: another of 2, wheel size 0
+part: a twin of 3, wheel size 0
+a wheel of 17
+a twin of 101
+another of 2
+a twin of 103
+--- messages

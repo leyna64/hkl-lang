@@ -6,6 +6,9 @@ private extern "C" {
     float c_floor(copy float value) as "floor";
     float c_ceil(copy float value) as "ceil";
     float c_round(copy float value) as "round";
+    float c_sin(copy float value) as "sin";
+    float c_cos(copy float value) as "cos";
+    float c_tan(copy float value) as "tan";
 }
 
 // The smaller of two values. Works for everything that has an order.
@@ -53,4 +56,19 @@ public float ceil(copy float value) {
 // The nearest whole number; halves go away from zero.
 public float round(copy float value) {
     return unsafe { c_round(copy value); };
+}
+
+// The sine, cosine and tangent of an angle. The angle is in radians: half a turn is `pi`.
+public const float pi = 3.14159265358979323846;
+
+public float sin(copy float angle) {
+    return unsafe { c_sin(copy angle); };
+}
+
+public float cos(copy float angle) {
+    return unsafe { c_cos(copy angle); };
+}
+
+public float tan(copy float angle) {
+    return unsafe { c_tan(copy angle); };
 }

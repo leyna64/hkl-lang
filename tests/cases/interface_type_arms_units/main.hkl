@@ -1,0 +1,30 @@
+// A value of an interface made in one file and asked for its type in another, and
+// in a namespace: each is compiled on its own, and they agree on which type is which.
+
+import std::io;
+import std::list;
+import std::string;
+import parts;
+import looks;
+
+namespace inside {
+    public int wheels(ref parts::Part part) {
+        return switch by part {
+            parts::Wheel wheel => copy wheel.size,
+            default => 0,
+        };
+    }
+}
+
+int main() {
+    mut List<heap<Part>> made = parts::make();
+    (borrow made).push(heap new Twin(3));
+    for (int i in 0..(ref made).len()) {
+        println(ref format "{(ref made[i]).label()}: {looks::look(ref made[i])}, wheel size {inside::wheels(ref made[i])}");
+    }
+    looks::grow(borrow made);
+    for (int i in 0..(ref made).len()) {
+        println(ref looks::look(ref made[i]));
+    }
+    return 0;
+}

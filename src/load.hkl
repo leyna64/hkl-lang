@@ -13,7 +13,7 @@ import stdlib;
 import token;
 
 // The modules of the standard library: the name of each after `std::`.
-private const int std_count = 11;
+private const int std_count = 12;
 
 public str std_name(copy int index) {
     return switch by index {
@@ -28,6 +28,7 @@ public str std_name(copy int index) {
         8 => "math",
         9 => "time",
         10 => "sync",
+        11 => "memory",
         default => "",
     };
 }
@@ -52,6 +53,9 @@ public type Link {
     public List<String> sources;
     // Directories in which libraries are looked for: `search = ["libs"]`.
     public List<String> search;
+    // Directories in which the C files find what they `#include`:
+    // `include = ["native/include"]`.
+    public List<String> include;
 }
 
 // A program read from disk. Positions run through all files in order.
@@ -221,7 +225,7 @@ private void quoted_entries(ref str value, ref str root, copy bool below_root, b
 
 private Package open_package(move String root) {
     mut List<Dependency> dependencies = new List<Dependency>();
-    mut Link link = new Link(new List<String>(), new List<String>(), new List<String>());
+    mut Link link = no_link();
     mut String package_name = new String("");
     mut String text = new String("");
     if read_into(ref join_path(ref root, manifest), borrow text) {
@@ -260,6 +264,8 @@ private Package open_package(move String root) {
                     quoted_entries(ref value, ref root, true, borrow link.sources);
                 } else if name == "search" {
                     quoted_entries(ref value, ref root, true, borrow link.search);
+                } else if name == "include" {
+                    quoted_entries(ref value, ref root, true, borrow link.include);
                 }
                 continue;
             }
@@ -527,7 +533,7 @@ private void move_diags(borrow List<Diag> from, borrow List<Diag> into) {
 }
 
 private Link no_link() {
-    return new Link(new List<String>(), new List<String>(), new List<String>());
+    return new Link(new List<String>(), new List<String>(), new List<String>(), new List<String>());
 }
 
 // Loads a program from disk: the main file, every module it imports, and the
@@ -651,6 +657,9 @@ public Loaded load(ref str main_file) {
         }
         for (int k in 0..(ref asked.search).len()) {
             (borrow asked_link.search).push(new String(ref asked.search[k]));
+        }
+        for (int k in 0..(ref asked.include).len()) {
+            (borrow asked_link.include).push(new String(ref asked.include[k]));
         }
     }
     mut int builtin_file = -1;

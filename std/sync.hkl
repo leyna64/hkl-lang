@@ -368,12 +368,23 @@ extend<T: Send> Receiver<T> with Share {
 
 private type Counted<T> {
     Cell<int> owners;
+    // The `Weak` values that look at the block, and one more for all owners together.
+    // The block is freed when this reaches zero; the value goes with the last owner.
+    Cell<int> watchers;
     T value;
+}
+
+// One watcher less. The block goes with the last one.
+private void counted_unwatch<T>(copy ptr<Counted<T>> block) {
+    bool last = unsafe { atomic_add((ref block[0].watchers).place(), -1) == 1; };
+    if last {
+        hkl_mem_free(block as ptr<uint8>);
+    }
 }
 
 // A value on the heap with several owners, also in different tasks. It is released
 // when the last owner dies. The owners can read it; to change it, put a `Lock` or an
-// `Atomic` inside.
+// `Atomic` inside, or a `Checked` from `std::memory` where one task has it all.
 public type Shared<T> {
     private ptr<Counted<T>> block;
 }
@@ -383,8 +394,14 @@ extend<T> Shared<T> {
         ptr<Counted<T>> block = hkl_mem_alloc(size_of::<Counted<T>>()) as ptr<Counted<T>>;
         unsafe {
             atomic_store((ref block[0].owners).place(), 1);
+            atomic_store((ref block[0].watchers).place(), 1);
             block[0].value = move value;
         }
+        return Shared<T> { block = copy block; };
+    }
+
+    // An owner for a block whose count already includes it.
+    Shared<T> counted(copy ptr<Counted<T>> block) {
         return Shared<T> { block = copy block; };
     }
 
@@ -394,6 +411,14 @@ extend<T> Shared<T> {
             atomic_add((ref self.block[0].owners).place(), 1);
         }
         return Shared<T> { block = copy self.block; };
+    }
+
+    // Something that looks at the value without owning it.
+    public Weak<T> weak(ref self) {
+        unsafe {
+            atomic_add((ref self.block[0].watchers).place(), 1);
+        }
+        return new Weak<T>(copy self.block);
     }
 
     // The value.
@@ -407,6 +432,11 @@ extend<T> Shared<T> {
     public int owners(ref self) {
         return unsafe { atomic_load((ref self.block[0].owners).place()); };
     }
+
+    // Whether both own the very same value, not only equal ones.
+    public bool same(ref self, ref Shared<T> other) {
+        return self.block as int == other.block as int;
+    }
 }
 
 extend<T> Shared<T> with Drop {
@@ -417,7 +447,7 @@ extend<T> Shared<T> with Drop {
             }
             T last = move self.block[0].value;
         }
-        hkl_mem_free(self.block as ptr<uint8>);
+        counted_unwatch::<T>(copy self.block);
     }
 }
 
@@ -425,4 +455,59 @@ extend<T: Send + Share> Shared<T> with Send {
 }
 
 extend<T: Send + Share> Shared<T> with Share {
+}
+
+// Looks at the value of a `Shared` without owning it: it does not keep the value
+// there. This is what points back from a part to the whole it belongs to, where two
+// owners that own each other would never be released. To use the value, ask for an
+// owner with `share`.
+public type Weak<T> {
+    private ptr<Counted<T>> block;
+}
+
+extend<T> Weak<T> {
+    // One more owner of the value, or `none` if the last owner is gone.
+    public Shared<T>? share(ref self) {
+        ptr<int> owners = unsafe { (ref self.block[0].owners).place(); };
+        while true {
+            int now = atomic_load(copy owners);
+            if now == 0 {
+                return none;
+            }
+            if atomic_replace(copy owners, copy now, now + 1) {
+                return Shared<T>::counted(copy self.block);
+            }
+        }
+        return none;
+    }
+
+    // Whether the value still has an owner.
+    public bool alive(ref self) {
+        return unsafe { atomic_load((ref self.block[0].owners).place()) > 0; };
+    }
+
+    // Another one that looks at the same value.
+    public Weak<T> another(ref self) {
+        unsafe {
+            atomic_add((ref self.block[0].watchers).place(), 1);
+        }
+        return new Weak<T>(copy self.block);
+    }
+
+    // Whether this looks at the very value that `other` owns.
+    public bool watches(ref self, ref Shared<T> other) {
+        return self.block as int == other.block as int;
+    }
+}
+
+extend<T> Weak<T> with Drop {
+    void drop(borrow self) {
+        counted_unwatch::<T>(copy self.block);
+    }
+}
+
+extend<T: Send + Share> Weak<T> with Send {
+}
+
+extend<T: Send + Share> Weak<T> with Share {
 }

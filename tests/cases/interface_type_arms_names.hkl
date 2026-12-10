@@ -1,0 +1,32 @@
+// What name resolution says about arms that name a type.
+
+interface Component {
+    str name(ref self);
+}
+
+type Spinner {
+    int turns;
+}
+
+extend Spinner with Component {
+    str name(ref self) { return "spinner"; }
+}
+
+type Box<T> {
+    T held;
+}
+
+extend<T> Box<T> with Component {
+    str name(ref self) { return "box"; }
+}
+
+int f(ref Component part) {
+    switch by part {
+        Spinner (a, b) => { return 1; }
+        Spinner 4 => { return 2; }
+        Box box => { return 3; }
+        Component other => { return 4; }
+        Missing gone => { return 5; }
+        default => { return 0; }
+    }
+}

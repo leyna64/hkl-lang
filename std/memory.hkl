@@ -1,0 +1,80 @@
+// `std::memory`: values that are reached from several places in one task.
+//
+// A `Shared` (`std::sync`) gives a value several owners, and a `Weak` looks at it
+// without owning it; both only let the value be read. `Checked` is what goes inside
+// when the owners also change it.
+
+// A value that can be changed through a `ref`, for a value that has several owners.
+// The rule that a value is changed from one place at a time still holds: it is
+// checked while the program runs instead of when it is compiled, and the program
+// stops where it is broken. One task has all of a `Checked`: it cannot be shared
+// between tasks, which is what a `Lock` is for.
+public type Checked<T> {
+    // How it is in use right now: 0 not at all, -1 being changed, otherwise by that
+    // many readers.
+    private Cell<int> users;
+    private Cell<T> value;
+}
+
+extend<T> Checked<T> {
+    public Checked<T> new(move T value) {
+        return Checked<T> { users = new Cell<int>(0); value = new Cell<T>(move value); };
+    }
+
+    // Lets `work` read the value. Any number of readers can be at it at once, but
+    // not while it is being changed.
+    public void read(ref self, copy function<void(ref T)> work) {
+        int users = (ref self.users).get();
+        if users < 0 {
+            panic("a `Checked` value is read while it is being changed");
+        }
+        (ref self.users).set(users + 1);
+        ptr<T> at = (ref self.value).place();
+        unsafe {
+            work(ref at[0]);
+        }
+        (ref self.users).set((ref self.users).get() - 1);
+    }
+
+    // Lets `work` change the value. Nothing else can use the value meanwhile.
+    public void change(ref self, copy function<void(borrow T)> work) {
+        if (ref self.users).get() != 0 {
+            panic("a `Checked` value is changed while it is in use");
+        }
+        (ref self.users).set(-1);
+        mut ptr<T> at = (ref self.value).place();
+        unsafe {
+            work(borrow at[0]);
+        }
+        (ref self.users).set(0);
+    }
+
+    // Whether the value is being read or changed right now, so that `change` would
+    // stop the program.
+    public bool in_use(ref self) {
+        return (ref self.users).get() != 0;
+    }
+
+    // Puts a new value in and gives the one that was there.
+    public T swap(ref self, move T value) {
+        if (ref self.users).get() != 0 {
+            panic("a `Checked` value is replaced while it is in use");
+        }
+        return (ref self.value).swap(move value);
+    }
+
+    public void set(ref self, move T value) {
+        (ref self).swap(move value);
+    }
+}
+
+extend<T: Deepcopy> Checked<T> {
+    // A copy of the value as it is now.
+    public T get(ref self) {
+        if (ref self.users).get() < 0 {
+            panic("a `Checked` value is read while it is being changed");
+        }
+        ptr<T> at = (ref self.value).place();
+        return unsafe { deep at[0]; };
+    }
+}

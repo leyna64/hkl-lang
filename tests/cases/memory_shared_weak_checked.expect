@@ -1,0 +1,22 @@
+check: 0
+tests/cases/memory_shared_weak_checked.hkl: ok, 8 declarations
+--- messages
+--- run: 0
+parent of leaf: nobody
+children of root: 1, owners of leaf: 2
+parent of leaf: root
+same: true false
+parent of leaf: gone, owners of leaf: 1
+released 1
+alive: false
+no owner left
+alive: true, watches: true
+owner of 2, owners: 2
+owners: 1
+visits: 5
+one two! false
+read twice: two!
+in use: true
+1000 -1000 1000
+released 2
+--- messages

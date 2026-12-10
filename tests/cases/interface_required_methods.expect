@@ -1,0 +1,13 @@
+check: 0
+tests/cases/interface_required_methods.hkl: ok, 15 declarations
+--- messages
+--- run: 0
+spinner: 1
+granite: 10
+spinner is a thing: weight 3, twice 6, updates 3
+granite is a stone: weight 50, twice 99, updates 30
+spinner is a thing: weight 3, twice 6, updates 7
+spinner after a poke: 8
+started: true
+flint after a poke: 11
+--- messages

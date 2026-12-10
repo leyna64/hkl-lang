@@ -909,6 +909,13 @@ private void push_linking(borrow List<String> words, ref Loaded loaded, copy boo
     for (int i in 0..(ref loaded.link.sources).len()) {
         (borrow words).push(new String(ref loaded.link.sources[i]));
     }
+    // Only the C files look at these.
+    if (ref loaded.link.sources).len() > 0 {
+        for (int i in 0..(ref loaded.link.include).len()) {
+            ref String where = ref loaded.link.include[i];
+            (borrow words).push(format "-I{where}");
+        }
+    }
     for (int i in 0..(ref loaded.link.search).len()) {
         ref String where = ref loaded.link.search[i];
         (borrow words).push(format "-L{where}");

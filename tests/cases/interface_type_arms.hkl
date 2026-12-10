@@ -1,0 +1,186 @@
+// Arms of a `switch by` that name a type: what is behind a value of an interface.
+
+import std::io;
+import std::list;
+import std::string;
+
+interface Component {
+    str name(ref self);
+}
+
+type Spinner {
+    int turns;
+}
+
+extend Spinner with Component {
+    str name(ref self) { return "spinner"; }
+}
+
+type Label {
+    String text;
+}
+
+extend Label with Component {
+    str name(ref self) { return "label"; }
+}
+
+type Quiet {
+    int nothing;
+}
+
+extend Quiet with Component {
+    str name(ref self) { return "quiet"; }
+}
+
+type Box<T> {
+    T held;
+}
+
+extend<T> Box<T> with Component {
+    str name(ref self) { return "box"; }
+}
+
+enum Light {
+    Off,
+    int On,
+}
+
+extend Light with Component {
+    str name(ref self) { return "light"; }
+}
+
+type Boxed = Box<int>;
+
+namespace shelf {
+    public type Jar {
+        public int beans;
+    }
+}
+
+extend shelf::Jar with Component {
+    str name(ref self) { return "jar"; }
+}
+
+// Through a `ref` of the interface: the names are references.
+String describe(ref Component part) {
+    switch by part {
+        Spinner spinner => { return format "a spinner after {spinner.turns} turns"; }
+        Label label => { return format "a label that says {label.text}"; }
+        Box<int> box => { return format "a box with the number {box.held}"; }
+        Box<String> box => { return format "a box with the text {box.held}"; }
+        Light light => {
+            return switch by light {
+                Light::Off => new String("a light that is off"),
+                Light::On level => format "a light at {level}",
+            };
+        }
+        shelf::Jar jar => { return format "a jar of {jar.beans} beans"; }
+        Quiet => { return new String("something quiet"); }
+        default => { return new String("something else"); }
+    }
+}
+
+// Through a `borrow`: the names can change what they name.
+void wind(borrow Component part, copy int turns) {
+    switch by borrow part {
+        Spinner spinner => { spinner.turns += turns; }
+        Label label => { (borrow label.text).push_str("!"); }
+        Boxed box => { box.held += turns; }
+        default => {}
+    }
+}
+
+// A generic parameter: one copy of the function per type that is asked for.
+int count<C: Component>(ref List<heap<Component>> parts) {
+    mut int found = 0;
+    for (int i in 0..(ref parts).len()) {
+        switch by parts[i] {
+            C one => { found += 1; }
+            default => {}
+        }
+    }
+    return found;
+}
+
+// The first part that is a `C`, changed by `work`.
+bool first<C: Component>(borrow List<heap<Component>> parts, copy function<void(borrow C)> work) {
+    for (int i in 0..(ref parts).len()) {
+        switch by borrow parts[i] {
+            C one => {
+                work(borrow one);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    return false;
+}
+
+// A lone name takes everything else, as a value of the interface.
+str other_name(ref heap<Component> part) {
+    return switch by part {
+        Spinner => "the spinner itself",
+        rest => (ref rest).name(),
+    };
+}
+
+type Holder {
+    heap<Component> part;
+}
+
+int main() {
+    mut List<heap<Component>> parts = new List<heap<Component>>();
+    (borrow parts).push(heap new Spinner(1));
+    (borrow parts).push(heap new Label(new String("hello")));
+    (borrow parts).push(heap new Quiet(0));
+    (borrow parts).push(heap new Box<int>(7));
+    (borrow parts).push(heap new Box<String>(new String("seven")));
+    (borrow parts).push(heap Light::On(4));
+    (borrow parts).push(heap Light::Off);
+    (borrow parts).push(heap new shelf::Jar(12));
+    (borrow parts).push(heap new Spinner(20));
+    (borrow parts).push(heap new Box<bool>(true));
+
+    for (int i in 0..(ref parts).len()) {
+        println(ref describe(ref parts[i]));
+    }
+    for (int i in 0..(ref parts).len()) {
+        wind(borrow parts[i], 5);
+    }
+    println("-- after winding");
+    for (int i in 0..(ref parts).len()) {
+        println(ref describe(ref parts[i]));
+    }
+
+    // An element of a list, switched over right here.
+    switch by borrow parts[0] {
+        Spinner spinner => { spinner.turns = 100; }
+        default => {}
+    }
+    switch by parts[0] {
+        Spinner spinner => { println(ref format "set to {spinner.turns}"); }
+        default => { println("not a spinner"); }
+    }
+
+    println(ref format "spinners: {count::<Spinner>(ref parts)}");
+    println(ref format "labels: {count::<Label>(ref parts)}");
+    println(ref format "boxes of numbers: {count::<Box<int>>(ref parts)}");
+    println(ref format "lights: {count::<Light>(ref parts)}");
+
+    bool changed = first::<Label>(borrow parts, function void(borrow Label label) { label.text = new String("changed"); });
+    println(ref format "{changed}: {describe(ref parts[1])}");
+
+    println(other_name(ref parts[0]));
+    println(other_name(ref parts[2]));
+
+    // A value of its own type, seen as a value of the interface.
+    mut Spinner own = new Spinner(2);
+    wind(borrow own, 2);
+    println(ref describe(ref own));
+
+    // A field.
+    mut Holder holder = new Holder(heap new Label(new String("held")));
+    wind(borrow holder.part, 0);
+    println(ref describe(ref holder.part));
+    return 0;
+}

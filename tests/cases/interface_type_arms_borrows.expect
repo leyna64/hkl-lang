@@ -1,0 +1,18 @@
+check: 1
+--- messages
+tests/cases/interface_type_arms_borrows.hkl:29:14: error: `parts` cannot be borrowed for changing: `spinner` still refers to it
+    |
+ 29 |             (borrow parts).push(heap new Spinner(1));
+    |              ^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_borrows.hkl:41:14: error: `parts` cannot be borrowed for changing: `spinner` still refers to it
+    |
+ 41 |             (borrow parts).clear();
+    |              ^^^^^^^^^^^^
+
+tests/cases/interface_type_arms_borrows.hkl:52:25: error: `part` cannot be used here: `spinner` has borrowed it for changing and is still in use
+    |
+ 52 |             str name = (ref part).name();
+    |                         ^^^^^^^^
+
+3 errors

@@ -1,0 +1,101 @@
+// Methods of the interfaces an interface requires, called on a value of the
+// interface: through `heap`, `ref` and `borrow`, with bodies written in the
+// interfaces, and through two levels.
+
+import std::io;
+import std::list;
+import std::string;
+
+interface Named {
+    str name(ref self);
+    str kind(ref self) { return "thing"; }
+}
+
+interface EventHandler: Named {
+    void on_start(borrow self) {}
+    void on_update(borrow self);
+    int updates(ref self);
+}
+
+interface Component: EventHandler {
+    int weight(ref self);
+    int twice(ref self) { return (ref self).weight() * 2; }
+}
+
+type Spinner {
+    int turns;
+    bool started;
+}
+
+extend Spinner with Named {
+    str name(ref self) { return "spinner"; }
+}
+
+extend Spinner with EventHandler {
+    void on_start(borrow self) { self.started = true; }
+    void on_update(borrow self) { self.turns += 1; }
+    int updates(ref self) { return self.turns; }
+}
+
+extend Spinner with Component {
+    int weight(ref self) { return 3; }
+}
+
+type Rock {
+    String label;
+    int seen;
+}
+
+extend Rock with Named {
+    str name(ref self) { return (ref self.label).as_str(); }
+    str kind(ref self) { return "stone"; }
+}
+
+extend Rock with EventHandler {
+    void on_update(borrow self) { self.seen += 10; }
+    int updates(ref self) { return self.seen; }
+}
+
+extend Rock with Component {
+    int weight(ref self) { return 50; }
+    int twice(ref self) { return 99; }
+}
+
+void describe(ref Component part) {
+    println(ref format "{(ref part).name()} is a {(ref part).kind()}: weight {(ref part).weight()}, twice {(ref part).twice()}, updates {(ref part).updates()}");
+}
+
+void run(borrow Component part) {
+    (borrow part).on_start();
+    (borrow part).on_update();
+    (borrow part).on_update();
+}
+
+// A value of the middle interface has the methods of the one it requires.
+void poke(borrow EventHandler handler) {
+    (borrow handler).on_update();
+    println(ref format "{(ref handler).name()} after a poke: {(ref handler).updates()}");
+}
+
+int main() {
+    mut List<heap<Component>> parts = new List<heap<Component>>();
+    (borrow parts).push(heap new Spinner(0, false));
+    (borrow parts).push(heap new Rock(new String("granite"), 0));
+    for (int i in 0..(ref parts).len()) {
+        (borrow parts[i]).on_start();
+        (borrow parts[i]).on_update();
+        println(ref format "{(ref parts[i]).name()}: {(ref parts[i]).updates()}");
+    }
+    for (int i in 0..(ref parts).len()) {
+        run(borrow parts[i]);
+        describe(ref parts[i]);
+    }
+    mut Spinner own = new Spinner(5, false);
+    run(borrow own);
+    describe(ref own);
+    poke(borrow own);
+    println(ref format "started: {own.started}");
+    mut heap<EventHandler> handler = heap new Rock(new String("flint"), 1);
+    poke(borrow handler);
+    return 0;
+}

@@ -1,6 +1,6 @@
 check: 1
 --- messages
-tests/cases/d6491502b9be79a2.hkl:9:59: error: `pick` cannot be called on a value of the interface `Shape`: it has generic parameters, uses `Self`, or comes from another interface
+tests/cases/d6491502b9be79a2.hkl:9:59: error: `pick` cannot be called on a value of the interface `Shape`: it has generic parameters, so its code depends on the type behind the value
    |
  9 |         type Other { int x; } int f(ref Shape a) { return (ref a).pick(1); }
    |                                                           ^^^^^^^^^^^^^^^

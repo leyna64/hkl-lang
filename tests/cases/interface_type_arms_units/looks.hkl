@@ -1,0 +1,22 @@
+import std::list;
+import std::string;
+import parts;
+
+public String look(ref Part part) {
+    switch by part {
+        Wheel wheel => { return format "a wheel of {wheel.size}"; }
+        Twin twin => { return format "a twin of {twin.size}"; }
+        Other other => { return format "another of {other.size}"; }
+        default => { return new String("unknown"); }
+    }
+}
+
+public void grow(borrow List<heap<Part>> made) {
+    for (int i in 0..(ref made).len()) {
+        switch by borrow made[i] {
+            Twin twin => { twin.size += 100; }
+            Wheel wheel => { wheel.size += 1; }
+            default => {}
+        }
+    }
+}

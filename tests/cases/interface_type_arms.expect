@@ -1,0 +1,36 @@
+check: 0
+tests/cases/interface_type_arms.hkl: ok, 20 declarations
+--- messages
+--- run: 0
+a spinner after 1 turns
+a label that says hello
+something quiet
+a box with the number 7
+a box with the text seven
+a light at 4
+a light that is off
+a jar of 12 beans
+a spinner after 20 turns
+something else
+-- after winding
+a spinner after 6 turns
+a label that says hello!
+something quiet
+a box with the number 12
+a box with the text seven
+a light at 4
+a light that is off
+a jar of 12 beans
+a spinner after 25 turns
+something else
+set to 100
+spinners: 2
+labels: 1
+boxes of numbers: 1
+lights: 2
+true: a label that says changed
+the spinner itself
+quiet
+a spinner after 4 turns
+a label that says held!
+--- messages

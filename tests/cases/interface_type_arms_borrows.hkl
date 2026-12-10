@@ -1,0 +1,76 @@
+// The name in an arm that names a type keeps the value borrowed while it is in use.
+
+import std::list;
+import std::string;
+
+interface Component {
+    str name(ref self);
+}
+
+type Spinner {
+    int turns;
+}
+
+extend Spinner with Component {
+    str name(ref self) { return "spinner"; }
+}
+
+type Label {
+    String text;
+}
+
+extend Label with Component {
+    str name(ref self) { return "label"; }
+}
+
+void changed(borrow List<heap<Component>> parts) {
+    switch by borrow parts[0] {
+        Spinner spinner => {
+            (borrow parts).push(heap new Spinner(1));
+            spinner.turns = 2;
+        }
+        default => {}
+    }
+}
+
+void read() {
+    mut List<heap<Component>> parts = new List<heap<Component>>();
+    (borrow parts).push(heap new Spinner(1));
+    switch by parts[0] {
+        Spinner spinner => {
+            (borrow parts).clear();
+            int turns = copy spinner.turns;
+        }
+        default => {}
+    }
+}
+
+void both() {
+    mut heap<Component> part = heap new Spinner(1);
+    switch by borrow part {
+        Spinner spinner => {
+            str name = (ref part).name();
+            spinner.turns = 3;
+        }
+        default => {}
+    }
+}
+
+// A value that owns nothing is simply copied out.
+Spinner copied(ref Component part) {
+    switch by part {
+        Spinner spinner => { return spinner; }
+        default => { return new Spinner(0); }
+    }
+}
+
+// This is fine: the borrow ends with the last use of the name.
+void fine(borrow List<heap<Component>> parts) {
+    switch by borrow parts[0] {
+        Spinner spinner => {
+            spinner.turns = 2;
+            (borrow parts).push(heap new Spinner(1));
+        }
+        default => {}
+    }
+}

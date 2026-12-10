@@ -1,0 +1,7 @@
+check: 0
+tests/cases/memory_checked_in_use.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+reading
+--- messages
+hkl: a `Checked` value is changed while it is in use

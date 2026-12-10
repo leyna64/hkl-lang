@@ -601,9 +601,44 @@ measure(ref some_square);
   is a `ref Shape` or `borrow Shape`. Nothing is allocated by this; `heap<Shape>`
   needs a `heap` value to start from.
 - The methods of the interface can be called on it, also the ones whose body is
-  written in the interface. A method cannot be called this way if it has generic
-  parameters or uses `Self` besides `self`, because that depends on the type behind
-  the value. Use a generic parameter `<T: Shape>` where those are needed.
+  written in the interface, and the methods of the interfaces it requires: with
+  `interface Component: EventHandler`, a `heap<Component>` has the methods of
+  `EventHandler` too, and of what that requires in turn. A method cannot be called
+  this way if it has generic parameters or uses `Self` besides `self`, because that
+  depends on the type behind the value. Use a generic parameter `<T: Shape>` where
+  those are needed.
+- A `switch by` over a value of an interface asks which type is behind it. An arm
+  names a type that implements the interface, and may give the value a name:
+
+  ```
+  switch by borrow shapes[0] {
+      Square square => { square.side = 4; }     // a `borrow Square`
+      Label => { println("a label"); }           // no name: only the question
+      default => {}
+  }
+  ```
+
+  - The name is a `ref` to the value as its own type under `switch by x` and
+    `switch by ref x`, and a `borrow` under `switch by borrow x`. The value stays
+    where it is: it cannot be taken out, so a `switch by` over `move` of a
+    `heap<Shape>`, or over one that nothing keeps, is an error that says to switch
+    over `ref` or `borrow` of it.
+  - The type is written like any type: `Square`, `geo::Point`, `Box<int>` (a generic
+    type with its arguments; `Box<int>` and `Box<bool>` are two types), an alias, or
+    a generic parameter of the function, which needs the interface as a bound:
+    `int count<C: Shape>(ref List<heap<Shape>> shapes)` with an arm `C found => ...`.
+  - A type that does not implement the interface is an error: "`Stranger` does not
+    implement `Shape`, so the value is never one".
+  - No list of types is ever complete, since any file can add one: the `switch by`
+    needs a `default` arm, or a lone name, which takes everything else as a value of
+    the interface.
+  - The arms are tried in the order written, and an arm matches only the type it
+    names, not one that holds or wraps it.
+- In the generated code, the table that travels with the value starts with what
+  releases a `heap` value and with a mark of the type, a constant that holds the
+  type's name and exists once in the program. An arm that names a type compares that
+  mark. Then come the methods: the interface's own, then those of each interface it
+  requires.
 - A `heap<Shape>` owns its value: when it dies the value is released the way its real
   type says, and the allocation is freed.
 - This is the choice between the two ways to write code for many types: a generic
@@ -692,6 +727,7 @@ tools = { path = "../tools" }
   sources = ["native/glue.c"]     # C files compiled together with the program
   libraries = ["sqlite3"]         # libraries to link with
   search = ["libs"]               # directories where libraries are looked for
+  include = ["native/include"]    # directories where the C files find their headers
   ```
 
   Paths are relative to the package. What the packages a program imports from ask for
@@ -729,9 +765,11 @@ The standard library:
 | `std::fs` | `read_file`, `write_file`, `file_exists` |
 | `std::env` | `args`, `env_var` |
 | `std::process` | `exit`, `run` |
-| `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round` |
+| `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan` (angles in radians), `pi` |
 | `std::time` | `now_ms`, `cpu_ms` |
 | `std::map` | `Map<K, V>` with `insert`, `remove`, `contains`, `map[key]`, `clear`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
+| `std::sync` | `Atomic`, `Lock<T>`, `Channel<T>`, `Shared<T>` and `Weak<T>`, `cancelled`; see "Concurrency" and "Values with several owners" |
+| `std::memory` | `Checked<T>`; see "Values with several owners" |
 - `List<T>` has `push`, `pop`, `insert`, `remove`, `swap`, `reverse`, `contains`, `clear`,
   `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `sort` (for an ordered `T`) and
   `sort_by` (with a function that says which element comes first).
@@ -747,6 +785,59 @@ The standard library:
 - All of it is written in hkl, the runtime included. There is no C code in the
   compiler or in a program: where something needs the operating system, it calls the
   C library (`malloc`, `putchar`, `fopen`, ...) through `extern "C"`.
+
+## Values with several owners
+
+```
+import std::sync;
+import std::memory;
+
+type Node {
+    String name;
+    Checked<List<Shared<Node>>> children;    // a node owns its children
+    Checked<Weak<Node>?> parent;             // and looks back at its parent
+}
+
+Shared<Node> root = new Shared<Node>(...);
+Shared<Node> also = (ref root).share();      // one more owner of the same node
+Weak<Node> back = (ref root).weak();         // looks at it without owning it
+
+(ref (ref root).get().children).change(function void(borrow List<Shared<Node>> list) with (ref child) {
+    (borrow list).push((ref child).share());
+});
+
+switch by (ref back).share() {
+    some owner => { println(ref (ref owner).get().name); }
+    none => { println("the node is gone"); }
+}
+```
+
+A value has one owner, and that is enough for most programs. Where a value is
+reached from several places that all keep it, like the objects of a game that their
+manager, their parent and the code of the game all hold, these types are for it.
+
+- A `Shared<T>` (`std::sync`) is a value on the heap with several owners. `share()`
+  gives one more owner, and the value is released when the last owner dies. `get()`
+  is a `ref` to the value: the owners read it. `owners()` says how many there are,
+  and `same(ref other)` whether two own the very same value.
+- A `Weak<T>` (`std::sync`) looks at the value of a `Shared` without owning it, so it
+  does not keep the value there. `(ref shared).weak()` makes one, `another()` one
+  more. `share()` gives an owner, as a `Shared<T>?`: `none` if the last owner is
+  gone. `alive()` says whether there still is an owner, `watches(ref shared)` whether
+  it looks at the value that `shared` owns. Two values that own each other are never
+  released; the way back from a part to its whole is a `Weak`.
+- A `Checked<T>` (`std::memory`) is a value that can be changed through a `ref`, which
+  is all that the owners of a `Shared` have. `read(work)` lets the function `work`
+  read the value, `change(work)` lets it change the value. The rule that a value is
+  changed from one place at a time still holds: it is checked while the program runs,
+  and a `change` of a value that is being read or changed stops the program, as does
+  a `read` of one that is being changed. `in_use()` asks beforehand. `swap` and `set`
+  put a new value in, and `get()` gives a deep copy.
+- One task has all of a `Checked`; it cannot be shared between tasks. What tasks
+  change together goes into a `Lock`.
+- A `Cell<T>` holds a value that can be copied, like a number: `get()` gives a copy
+  and `set` puts a new value in, without any check, because nothing can refer into
+  it. It is the type everything above is built on.
 
 ## Namespaces
 
@@ -1123,7 +1214,8 @@ These are in the standard library, written in hkl.
   closed when the last sending end dies. Receiving gives a `T?`, so a `for` loop takes
   values until the channel is closed.
 - A pointer that counts its owners across tasks: `Shared<T>`. Making one is written
-  out, like `heap`.
+  out, like `heap`. A `Weak<T>` looks at its value without owning it. Both are
+  described under "Values with several owners".
 - A loop that splits a range into parts and runs them at once, on a fixed number
   of threads: `invoke for`, below. One task per element would be too many.
 

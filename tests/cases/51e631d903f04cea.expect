@@ -1,6 +1,6 @@
 check: 1
 --- messages
-tests/cases/51e631d903f04cea.hkl:9:73: error: `same` cannot be called on a value of the interface `Shape`: it has generic parameters, uses `Self`, or comes from another interface
+tests/cases/51e631d903f04cea.hkl:9:73: error: `same` cannot be called on a value of the interface `Shape`: it uses `Self`, which is the type behind the value
    |
  9 |         type Other { int x; } bool f(ref Shape a, ref Shape b) { return (ref a).same(ref b); }
    |                                                                         ^^^^^^^^^^^^^^^^^^^

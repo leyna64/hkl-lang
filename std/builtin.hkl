@@ -1124,6 +1124,14 @@ extend<T> Cell<T> {
     public void set(ref self, move T value) {
         (ref self).swap(move value);
     }
+
+    // A copy of the value as it is now, for a type that can be copied.
+    public copy T get(ref self) {
+        ptr<T> at = (ref self.value) as ptr<T>;
+        unsafe {
+            return at[0];
+        }
+    }
 }
 
 // A lock of the system with a place to wait at: a task that holds the lock can wait

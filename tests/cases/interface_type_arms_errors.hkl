@@ -1,0 +1,132 @@
+// What the type checker says about arms that name a type.
+
+import std::io;
+import std::list;
+
+interface Component {
+    str name(ref self);
+    Self twin(ref self);
+    T pick<T>(ref self, copy T value);
+}
+
+interface Other {
+    int size(ref self);
+}
+
+type Spinner {
+    int turns;
+}
+
+extend Spinner with Component {
+    str name(ref self) { return "spinner"; }
+    Spinner twin(ref self) { return new Spinner(copy self.turns); }
+    T pick<T>(ref self, copy T value) { return value; }
+}
+
+type Stranger {
+    int nothing;
+}
+
+enum Shape {
+    int Circle,
+    Empty,
+}
+
+heap<Component> make() {
+    return heap new Spinner(1);
+}
+
+// A type that does not implement the interface.
+int stranger(ref Component part) {
+    switch by part {
+        Stranger found => { return 1; }
+        default => { return 0; }
+    }
+}
+
+// No `default`.
+int open(ref Component part) {
+    switch by part {
+        Spinner spinner => { return copy spinner.turns; }
+    }
+}
+
+// The value is taken: a temporary, and `move`.
+int taken(move heap<Component> part) {
+    switch by make() {
+        Spinner spinner => {}
+        default => {}
+    }
+    switch by move part {
+        Spinner spinner => { return 1; }
+        default => { return 0; }
+    }
+}
+
+// A generic parameter without the bound.
+int unbound<C>(ref Component part) {
+    switch by part {
+        C found => { return 1; }
+        default => { return 0; }
+    }
+}
+
+// A bound that says nothing about this interface.
+int elsewhere<C: Other>(ref Component part) {
+    switch by part {
+        C found => { return 1; }
+        default => { return 0; }
+    }
+}
+
+// A value that is not of an interface.
+int plain(ref Shape shape, copy int number) {
+    switch by shape {
+        Shape found => { return 1; }
+        default => {}
+    }
+    switch by number {
+        Spinner spinner => { return 1; }
+        default => { return 0; }
+    }
+}
+
+// An enum variant on a value of an interface.
+int variant(ref Component part) {
+    switch by part {
+        Shape::Circle r => { return r; }
+        default => { return 0; }
+    }
+}
+
+// Nothing can be changed through a `ref`.
+void frozen(ref Component part) {
+    switch by part {
+        Spinner spinner => { spinner.turns = 0; }
+        default => {}
+    }
+}
+
+type Label {
+    List<int> letters;
+}
+
+extend Label with Component {
+    str name(ref self) { return "label"; }
+    Label twin(ref self) { return new Label(new List<int>()); }
+    T pick<T>(ref self, copy T value) { return value; }
+}
+
+// A value that owns something cannot be taken out: it stays behind the interface.
+Label carried(ref Component part) {
+    switch by part {
+        Label label => { return label; }
+        default => { return new Label(new List<int>()); }
+    }
+}
+
+// The other two limits of a value of an interface stay.
+void limits(ref Component part) {
+    (ref part).twin();
+    (ref part).pick(1);
+}
