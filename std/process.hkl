@@ -17,5 +17,16 @@ public int run(ref str command) {
     hkl_flush();
     int32 result = unsafe { system(copy line); };
     hkl_c_string_free(copy line);
-    return result as int;
+    int status = result as int;
+    // Windows answers with the exit code itself. Elsewhere the answer holds it in
+    // its second byte, and in the first the signal that ended the command, if one
+    // did: that is given as 128 plus the signal, the way a shell says it.
+    if on_windows() || status < 0 {
+        return status;
+    }
+    int signal = status % 128;
+    if signal != 0 {
+        return 128 + signal;
+    }
+    return (status / 256) % 256;
 }

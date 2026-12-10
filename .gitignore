@@ -3,6 +3,8 @@
 *.pdb
 /examples/*.ll
 build/
+# The archives that dist.ps1 and dist.sh make.
+/dist
 /src_legacy/target
 # A test case writes this file where the tests are run.
 /note.txt

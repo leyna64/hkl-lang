@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the tests of the compiler.
 #
-#   ./test.sh                  all cases in tests/cases and the examples
+#   ./test.sh                  all cases in tests/cases, the examples, and the bootstrap
 #   ./test.sh --accept         write what the compiler does now to the .expect files
 #   ./test.sh switch           only the cases whose name contains "switch"
 #
@@ -37,5 +37,26 @@ for example in $(find examples -name "*.hkl" -not -path "*/build/*"); do
     fi
 done
 echo "$((count - bad)) of $count examples are accepted"
+
+# The code in bootstrap/ is what the compiler writes for its own source.
+stale=0
+for system in windows linux macos; do
+    for kind in ir ir-typed; do
+        name="hklc-$system.ll"
+        [ $kind = ir-typed ] && name="hklc-$system-typed.ll"
+        if [ ! -f "bootstrap/$name" ]; then
+            stale=1
+            continue
+        fi
+        "$hklc" $kind --target $system src/main.hkl > "build/$name"
+        cmp -s "build/$name" "bootstrap/$name" || stale=1
+        rm -f "build/$name"
+    done
+done
+if [ $stale -eq 1 ]; then
+    echo "bootstrap/ is behind src/: run ./bootstrap.sh update and commit it"
+else
+    echo "bootstrap/ is up to date"
+fi
 
 [ $failed -eq 0 ] && [ $bad -eq 0 ]

@@ -17,6 +17,7 @@ import digest;
 import expand;
 import load;
 import resolve;
+import target;
 import token;
 import typeck;
 import types;
@@ -293,12 +294,7 @@ private int shell(ref str line) {
         int code = run(ref format "\"{line}\"");
         return code;
     }
-    // Elsewhere the answer of the C library holds the exit code in its second byte.
-    int status = run(ref line);
-    if status >= 256 {
-        return (status / 256) % 256;
-    }
-    return status;
+    return run(ref line);
 }
 
 // A command line: the words, each quoted if it needs it, and `tail` after them as it
@@ -858,7 +854,7 @@ private PathParts path_parts(ref str path) {
 }
 
 // The name of the program built from a source file: the same path, ending the way
-// programs do on this machine.
+// programs do on the system it is built for.
 private String program_path(ref str file) {
     PathParts parts = path_parts(ref file);
     mut int slash = -1;
@@ -869,7 +865,7 @@ private String program_path(ref str file) {
     }
     str before = file[0..(slash + 1)];
     ref String stem = ref parts.stem;
-    if on_windows() {
+    if target_windows() {
         return format "{before}{stem}.exe";
     }
     return format "{before}{stem}";
@@ -889,6 +885,24 @@ private void push_optimising(borrow List<String> words, copy BuildKind kind) {
     }
 }
 
+// What the C compiler is told to build for another system than its own: the text
+// after `--target`, as it is.
+private void push_target(borrow List<String> words) {
+    if has_target() {
+        (borrow words).push(new String("-target"));
+        (borrow words).push(target_triple());
+    }
+}
+
+// The libraries that are part of the C library on Windows and separate elsewhere:
+// the math functions, and threads on Linux systems that are not new.
+private void push_system_libraries(borrow List<String> words) {
+    if !target_windows() {
+        (borrow words).push(new String("-lm"));
+        (borrow words).push(new String("-pthread"));
+    }
+}
+
 // What the program is linked with: what `[link]` in `hkl.toml` asks for, and the C
 // library.
 private void push_linking(borrow List<String> words, ref Loaded loaded, copy bool shared_libc) {
@@ -903,7 +917,7 @@ private void push_linking(borrow List<String> words, ref Loaded loaded, copy boo
         ref String library = ref loaded.link.libraries[i];
         (borrow words).push(format "-l{library}");
     }
-    if shared_libc && on_windows() {
+    if shared_libc && target_windows() {
         // What tells Microsoft's linker to use the C library of the machine instead of
         // putting a copy into the program.
         add_linker_word(borrow words, "/NODEFAULTLIB:libcmt");
@@ -937,15 +951,13 @@ private bool build_whole(ref Loaded loaded, ref str ir, ref str exe, ref BuildSe
     }
     mut List<String> words = deep clang.words;
     (borrow words).push(new String("-w"));
+    push_target(borrow words);
     push_optimising(borrow words, copy setup.kind);
     (borrow words).push(new String(ref ir_path));
     push_linking(borrow words, ref loaded, copy setup.shared_libc);
     (borrow words).push(new String("-o"));
     (borrow words).push(new String(ref exe));
-    // The math functions are a separate library everywhere but on Windows.
-    if !on_windows() {
-        (borrow words).push(new String("-lm"));
-    }
+    push_system_libraries(borrow words);
     int code = run_words(ref words, "");
     // Kept after a failure too: it is what the message is about.
     if code == 0 {
@@ -1033,6 +1045,7 @@ private bool build_units(ref Loaded loaded, ref List<GenUnit> units, ref str exe
     mut List<String> options = new List<String>();
     (borrow options).push(new String("-c"));
     (borrow options).push(new String("-w"));
+    push_target(borrow options);
     push_optimising(borrow options, copy setup.kind);
     // So that the linker leaves out what nothing uses.
     (borrow options).push(new String("-ffunction-sections"));
@@ -1159,17 +1172,15 @@ private bool build_units(ref Loaded loaded, ref List<GenUnit> units, ref str exe
     // What clang is told besides the objects and the program.
     mut List<String> extra = new List<String>();
     (borrow extra).push(new String("-w"));
+    push_target(borrow extra);
     push_optimising(borrow extra, copy setup.kind);
     push_linking(borrow extra, ref loaded, copy setup.shared_libc);
-    if on_macos() {
+    if target_macos() {
         (borrow extra).push(new String("-Wl,-dead_strip"));
-    } else if !on_windows() {
+    } else if !target_windows() {
         (borrow extra).push(new String("-Wl,--gc-sections"));
     }
-    // The math functions are a separate library everywhere but on Windows.
-    if !on_windows() {
-        (borrow extra).push(new String("-lm"));
-    }
+    push_system_libraries(borrow extra);
     int linking = now_ms();
     mut int code = -1;
     // clang takes a while to find out how to link on some machines; the linker it
@@ -1523,6 +1534,10 @@ public int build_command(ref str file, ref str exe, ref BuildSetup setup) {
 
 // `run`: compiles the program, runs it, and gives its exit code.
 public int run_command(ref str file, ref BuildSetup setup) {
+    if has_target() {
+        eprintln("`run` builds a program for this machine and starts it: leave out `--target`, or use `build`");
+        return 2;
+    }
     str ending = if on_windows() { "program.exe"; } else { "program"; };
     String exe = temp_path(ref ending);
     if !build(ref file, ref exe, ref setup) {

@@ -107,13 +107,32 @@ private type Tree {
     String root;
 }
 
-private Tree tree_new(ref str name, ref List<String> files) {
-    mut String temp = new String(".");
-    switch by env_var("TEMP") {
-        some found => { temp = move found; }
+// What stands between the parts of a path on this system.
+private str slash() {
+    return if on_windows() { "\\"; } else { "/"; };
+}
+
+// Where temporary files go on this system.
+private String temp_dir() {
+    str asked = if on_windows() { "TEMP"; } else { "TMPDIR"; };
+    switch by env_var(ref asked) {
+        some found => {
+            if (ref found).len() > 0 {
+                return found;
+            }
+        }
         none => {}
     }
-    String root = format "{temp}\\hkl-lsp-test-{name}";
+    if on_windows() {
+        return new String(".");
+    }
+    return new String("/tmp");
+}
+
+private Tree tree_new(ref str name, ref List<String> files) {
+    String temp = temp_dir();
+    str between = slash();
+    String root = format "{temp}{between}hkl-lsp-test-{name}";
     if on_windows() {
         run(ref format "if exist \"{root}\" rmdir /s /q \"{root}\"");
     } else {
@@ -122,7 +141,7 @@ private Tree tree_new(ref str name, ref List<String> files) {
     mut int i = 0;
     while i + 1 < (ref files).len() {
         ref String file = ref files[i];
-        String path = format "{root}\\{file}";
+        String path = format "{root}{between}{file}";
         String dir_part = new String(ref path);
         mut int slash = -1;
         str p = (ref dir_part).as_str();
@@ -131,8 +150,9 @@ private Tree tree_new(ref str name, ref List<String> files) {
                 slash = copy k;
             }
         }
-        String dir = backslashes(ref p[0..slash]);
+        mut String dir = new String(ref p[0..slash]);
         if on_windows() {
+            dir = backslashes(ref p[0..slash]);
             run(ref format "if not exist \"{dir}\" mkdir \"{dir}\"");
         } else {
             run(ref format "mkdir -p '{dir}'");
@@ -148,7 +168,8 @@ private Tree tree_new(ref str name, ref List<String> files) {
 
 private String tree_path(ref Tree tree, ref str file) {
     ref String root = ref tree.root;
-    return format "{root}\\{file}";
+    str between = slash();
+    return format "{root}{between}{file}";
 }
 
 private LspAnalysis tree_check(ref Tree tree, ref str file) {
@@ -575,7 +596,8 @@ private void half_typed_text_never_takes_the_server_down(borrow Tally t) {
 // line that does not start with a space. `errors_only` keeps the errors alone.
 private List<String> compiler_messages(ref str command, copy bool errors_only) {
     String answer = new String("build/lsp-analysis-answer.txt");
-    run(ref format "{command} > nul 2> {answer}");
+    str nowhere = if on_windows() { "nul"; } else { "/dev/null"; };
+    run(ref format "{command} > {nowhere} 2> {answer}");
     mut List<String> out = new List<String>();
     mut String said = new String("");
     switch by read_file(ref answer) {
@@ -620,10 +642,14 @@ private bool same_set(ref List<String> a, ref List<String> b) {
 
 private void every_example_checks_like_the_compiler_says(borrow Tally t) {
     // Every file below `examples/`, each taken as the main file of a program.
-    run("dir /s /b examples\\*.hkl > build\\lsp-analysis-examples.txt");
     // Not in Rust: a few programs with errors and warnings, so that the comparison
     // has messages to compare.
-    run("dir /s /b lsp\\server\\tests\\cases\\*.hkl >> build\\lsp-analysis-examples.txt");
+    if on_windows() {
+        run("dir /s /b examples\\*.hkl > build\\lsp-analysis-examples.txt");
+        run("dir /s /b lsp\\server\\tests\\cases\\*.hkl >> build\\lsp-analysis-examples.txt");
+    } else {
+        run("find examples lsp/server/tests/cases -name '*.hkl' > build/lsp-analysis-examples.txt");
+    }
     mut String listing = new String("");
     switch by read_file("build/lsp-analysis-examples.txt") {
         ok found => { listing = move found; }
@@ -654,8 +680,9 @@ private void every_example_checks_like_the_compiler_says(borrow Tally t) {
         }
         // The same messages as `hklc build` prints; the server only drops exact
         // repeats at one place. Errors are exactly those of `hklc check`.
-        List<String> all = compiler_messages(ref format "build\\hklc.exe emit-llvm \"{line}\"", false);
-        List<String> check_errors = compiler_messages(ref format "build\\hklc.exe check \"{line}\"", true);
+        str hklc = if on_windows() { "build\\hklc.exe"; } else { "build/hklc"; };
+        List<String> all = compiler_messages(ref format "{hklc} emit-llvm \"{line}\"", false);
+        List<String> check_errors = compiler_messages(ref format "{hklc} check \"{line}\"", true);
         bool same_all = same_set(ref all_problems, ref all);
         bool same_errors = same_set(ref error_problems, ref check_errors);
         int p = (ref all_problems).len();

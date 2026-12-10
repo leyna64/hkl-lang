@@ -41,6 +41,7 @@ import ast;
 import expand;
 import resolve;
 import digest;
+import target;
 import token;
 import typeck;
 import types;
@@ -1604,7 +1605,7 @@ private String metadata(borrow Gen g) {
     }
     String version = node(borrow g, "!{i32 2, !\"Debug Info Version\", i32 3}");
     // Windows debuggers read CodeView, the others read DWARF.
-    str flavour = if on_windows() { "!{i32 2, !\"CodeView\", i32 1}"; } else { "!{i32 2, !\"Dwarf Version\", i32 4}"; };
+    str flavour = if target_codeview() { "!{i32 2, !\"CodeView\", i32 1}"; } else { "!{i32 2, !\"Dwarf Version\", i32 4}"; };
     String kind = node(borrow g, ref flavour);
     mut String out = format "!llvm.dbg.cu = !{{!0}}\n!llvm.module.flags = !{{{version}, {kind}}}\n";
     for (int i in 0..(ref g.meta).len()) {
@@ -4411,10 +4412,10 @@ private int stmt_platform_test(ref Gen g, ref Expr cond) {
                             return -1;
                         }
                         if (ref segments[0].name).equals("on_windows") {
-                            return if on_windows() { 1; } else { 0; };
+                            return if target_windows() { 1; } else { 0; };
                         }
                         if (ref segments[0].name).equals("on_macos") {
-                            return if on_macos() { 1; } else { 0; };
+                            return if target_macos() { 1; } else { 0; };
                         }
                         return -1;
                     }
@@ -7048,11 +7049,11 @@ private Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> seg
                 return immediate("zeroinitializer", deep map.types[k]);
             }
             if (ref first).equals("on_windows") && count == 0 {
-                str answer = if on_windows() { "true"; } else { "false"; };
+                str answer = if target_windows() { "true"; } else { "false"; };
                 return immediate(ref answer, bool_ty());
             }
             if (ref first).equals("on_macos") && count == 0 {
-                str answer = if on_macos() { "true"; } else { "false"; };
+                str answer = if target_macos() { "true"; } else { "false"; };
                 return immediate(ref answer, bool_ty());
             }
         }
@@ -8153,7 +8154,7 @@ private int number_after_space(ref str text) {
 // Whether linking keeps one of several copies through a comdat: not on macOS,
 // whose object files have none and keep one copy anyway.
 private bool uses_comdats() {
-    return !on_macos();
+    return !target_macos();
 }
 
 // The text of a unit: what `marks` says it has, each part in order of the names.

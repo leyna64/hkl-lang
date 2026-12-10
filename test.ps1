@@ -52,12 +52,16 @@ try {
 
     # The code in bootstrap\ is what the compiler writes for its own source.
     $stale = $false
-    foreach ($pair in @(@('ir', 'hklc-windows.ll'), @('ir-typed', 'hklc-windows-typed.ll'))) {
-        $now = Join-Path $root "build\$($pair[1])"
-        cmd /c "`"$hklc`" $($pair[0]) src\main.hkl > `"$now`""
-        $same = (Get-FileHash $now).Hash -eq (Get-FileHash (Join-Path $root "bootstrap\$($pair[1])")).Hash
-        Remove-Item $now -Force
-        if (-not $same) { $stale = $true }
+    foreach ($system in @('windows', 'linux', 'macos')) {
+        foreach ($pair in @(@('ir', "hklc-$system.ll"), @('ir-typed', "hklc-$system-typed.ll"))) {
+            $kept = Join-Path $root "bootstrap\$($pair[1])"
+            if (-not (Test-Path $kept)) { $stale = $true; continue }
+            $now = Join-Path $root "build\$($pair[1])"
+            cmd /c "`"$hklc`" $($pair[0]) --target $system src\main.hkl > `"$now`""
+            $same = (Get-FileHash $now).Hash -eq (Get-FileHash $kept).Hash
+            Remove-Item $now -Force
+            if (-not $same) { $stale = $true }
+        }
     }
     if ($stale) {
         Write-Host 'bootstrap\ is behind src\: run .\bootstrap.ps1 -Update and commit it' -ForegroundColor Yellow

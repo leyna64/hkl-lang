@@ -1,0 +1,82 @@
+// The system a program is built for: the one the compiler runs on, or what
+// `--target` names. The parser asks which C name a system has for a function, the
+// code generator what `on_windows()` and `on_macos()` are in the program, and the
+// driver how such a program is linked.
+
+import std::string;
+import std::text;
+
+// 0 for the system the compiler runs on, 1 for Windows, 2 for Linux, 3 for macOS.
+private mut int target_number = 0;
+
+// What `--target` named, as the C compiler is told it. Empty for this machine.
+private mut String target_text = new String("");
+
+// Sets what the program is built for from the text after `--target`, such as
+// `x86_64-linux-gnu` or `aarch64-macos`. False if the text names no system that is
+// known.
+bool set_target(ref str triple) {
+    String lower = to_lower(ref triple);
+    str text = (ref lower).as_str();
+    mut int number = 0;
+    if contains(ref text, "windows") || contains(ref text, "mingw") || contains(ref text, "win32") {
+        number = 1;
+    } else if contains(ref text, "linux") {
+        number = 2;
+    } else if contains(ref text, "macos") || contains(ref text, "darwin") || contains(ref text, "apple") {
+        number = 3;
+    }
+    if number == 0 {
+        return false;
+    }
+    target_number = copy number;
+    target_text = new String(ref triple);
+    return true;
+}
+
+// Whether `--target` was given.
+bool has_target() {
+    return target_number != 0;
+}
+
+// The text after `--target`; empty without one.
+String target_triple() {
+    return new String(ref target_text);
+}
+
+// Whether the program is built for Windows.
+bool target_windows() {
+    if target_number == 0 {
+        return on_windows();
+    }
+    return target_number == 1;
+}
+
+// Whether the program is built for macOS.
+bool target_macos() {
+    if target_number == 0 {
+        return on_macos();
+    }
+    return target_number == 3;
+}
+
+// The system the program is built for, as it is written after `as "name"`.
+str target_system() {
+    if target_windows() {
+        return "windows";
+    }
+    if target_macos() {
+        return "macos";
+    }
+    return "linux";
+}
+
+// Whether the debugger of the program reads CodeView: on Windows, unless the program
+// is built with the GNU tools there, which write DWARF like every other system.
+bool target_codeview() {
+    if !target_windows() {
+        return false;
+    }
+    String lower = to_lower(ref target_text);
+    return !contains(ref lower, "gnu") && !contains(ref lower, "mingw");
+}

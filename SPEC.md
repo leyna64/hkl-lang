@@ -6,6 +6,8 @@ to LLVM IR, builds it with clang and runs it. See "The compiler" near the end.
 
 ## Purpose
 
+hkl stands for Hyper Kepler Language. The name is written `hkl`.
+
 hkl should feel like C, with the memory model and ideas that made Rust
 successful. It is a compiled, statically typed systems programming language.
 
@@ -807,9 +809,9 @@ the cell type, the checks for what can be sent and shared (`Send`, `Share`),
 `Shared`), live values with `update()`, routines as function values, also with
 live values (`routine<float> function<...>`), and loops that run at once
 (`invoke for`, only in the compiler written in hkl). Not done yet: many tasks that
-share a few threads. The code for systems other than Windows (threads and locks
-through `pthread`, the number of processors through `sysconf`) is written but has
-not been run yet.
+share a few threads. On systems other than Windows, threads and locks go through
+`pthread` and the number of processors through `sysconf`: the tests pass on Linux
+(x64, and arm64 under emulation); on macOS this has not been run yet.
 
 How the implementation differs from the text below so far:
 
@@ -1346,7 +1348,21 @@ The compiler generates LLVM IR and has clang turn it into a program:
   `HKL_LLVM_POINTERS=opaque` or `=typed` decides by hand.
 - `HKL_CC` names another compiler that reads LLVM IR and C, for example
   `HKL_CC="zig cc"`.
-- Targets are 64-bit. No target is written into the IR; clang builds for its own.
+- Targets are 64-bit. No target is written into the IR; clang builds for its own,
+  or for what `--target` names:
+  `hklc build --target x86_64-linux-musl file.hkl -o program`. The text after
+  `--target` goes to the C compiler as it is (`-target ...`), so it is written the
+  way that compiler wants it; it has to say `windows`, `linux` or `macos` (or
+  `darwin`, `apple`, `mingw`) somewhere, which is how hkl knows the system. With it,
+  `on_windows()` and `on_macos()` in the program, the C names given for one system
+  (`as "write" windows "_write"`), the ending of the program and what it is linked
+  with are those of that system, not of the machine the compiler runs on. The C
+  compiler has to be able to build for it: `HKL_CC="zig cc"` can for every system
+  from any one; clang alone needs the C library of the other system. `run` takes no
+  `--target`. For the commands that only print code (`ir`, `emit-llvm`), the name of
+  the system is enough: `hklc ir --target linux file.hkl`.
+- The generated code is the same for every processor of a system. A Linux program
+  for x64 and one for arm64 come from the same IR.
 - On Windows a program carries its own copy of the C library, so it runs on any
   machine; that copy is about 108 KB, also for a program that does nothing. What the
   hkl code itself adds is small: about 1 KB for a program that prints one line, since
@@ -1520,7 +1536,17 @@ The compiler is written in hkl. Its source is the package in `src/`.
   from `src/` into `build/hklc`. Nothing but clang is needed. With `-Update` (`update`)
   the script writes `bootstrap/` anew; that is done, and committed, when `src/` starts
   to use something the compiler in `bootstrap/` does not know. The IR is written for
-  one system: so far there is the one for Windows, in both ways LLVM writes pointers.
+  one system, so `bootstrap/` holds it three times, for Windows, Linux and macOS, each
+  in both ways LLVM writes pointers. Any machine writes all of them (`ir --target`),
+  and writes the same bytes as any other.
+- **For other machines.** `dist.ps1` (or `dist.sh`) builds the compiler and the
+  language server for Windows, Linux and macOS, each for x64 and arm64, and packs
+  each pair into an archive in `dist/` (`hkl-linux-x64.tar.gz`, `hkl-windows-arm64.zip`,
+  ...). It uses `zig cc` for that. The programs for Linux carry their C library
+  (musl) and run on every Linux. What is in an archive needs nothing installed to run,
+  and clang to build programs. Run so far, with all tests: Windows x64, Linux x64,
+  and Linux arm64 under emulation. The programs for macOS and for Windows on arm64
+  are built but have not been run.
 - **Stages.** Reading the files of a program and linking them into one module (which
   gives every declaration in a namespace, and every name that more than one file
   declares, a name of its own that ends in the file and the namespaces, such as
@@ -1569,7 +1595,7 @@ The compiler is written in hkl. Its source is the package in `src/`.
   instead, and it is asked again the next time.
   Nothing is ever removed from the cache by itself: `hklc cache clear` empties it.
 - **Commands.** `check`, `emit-llvm`, `build [-o exe]`, `run`, with `--release`,
-  `--debug`, `--shared-libc` and `--keep-llvm`. `--no-cache` compiles every unit and
+  `--debug`, `--shared-libc`, `--keep-llvm` and `--target <system>`. `--no-cache` compiles every unit and
   leaves the cache alone, and so does the environment variable `HKL_NO_CACHE` set to
   anything but `0`; `--verbose` says of every unit whether it was compiled or came
   from the cache, and how long the steps took. `hklc cache` says where the cache is,
@@ -1586,7 +1612,8 @@ The compiler is written in hkl. Its source is the package in `src/`.
 - **Tests.** `tests/cases` holds programs, each with a `.expect` file that says what
   `hklc check` prints for it and, for a program that is run, what it prints and how it
   ends. `tests/runner.hkl` does all of them; `test.ps1` (`test.sh`) builds and runs it,
-  checks the examples, and says whether `bootstrap/` is up to date.
+  checks the examples, and says whether `bootstrap/` is up to date for all three
+  systems.
 - **The language server** for editors is written in hkl too, in `lsp/server`, on top
   of the compiler's own stages.
 - **History.** The first compiler was written in Rust: it first emitted C, then LLVM IR.

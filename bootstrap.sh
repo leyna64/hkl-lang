@@ -7,6 +7,7 @@
 # The compiler is written in hkl (src/), so it takes a compiler to build it. bootstrap/
 # holds the LLVM IR that the compiler writes for its own source, once per system:
 # clang turns that into a first compiler, which then builds the real one from src/.
+# `update` writes the code for every system, not only for this one.
 set -e
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -25,8 +26,8 @@ major=$($clang --version | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -n
 if [ "${major:-15}" -ge 15 ]; then ir="hklc-$system.ll"; else ir="hklc-$system-typed.ll"; fi
 
 if [ ! -f "$root/bootstrap/$ir" ]; then
-    echo "bootstrap/$ir is not there yet: the compiler's code for this system has to be" >&2
-    echo "written once by a compiler that runs on it ('./bootstrap.sh update' there)." >&2
+    echo "bootstrap/$ir is not there: './bootstrap.sh update' on a machine that has" >&2
+    echo "the compiler writes it." >&2
     exit 2
 fi
 
@@ -44,8 +45,12 @@ echo "== stage 2: the compiler builds itself"
 rm -f "$root/build/hklc0$suffix" "$root/build/hklc1$suffix"
 
 if [ "$1" = update ]; then
-    "$root/build/hklc$suffix" ir "$root/src/main.hkl" > "$root/bootstrap/hklc-$system.ll"
-    "$root/build/hklc$suffix" ir-typed "$root/src/main.hkl" > "$root/bootstrap/hklc-$system-typed.ll"
+    for other in windows linux macos; do
+        echo "== writing bootstrap/hklc-$other.ll"
+        "$root/build/hklc$suffix" ir --target $other "$root/src/main.hkl" > "$root/bootstrap/hklc-$other.ll"
+        echo "== writing bootstrap/hklc-$other-typed.ll"
+        "$root/build/hklc$suffix" ir-typed --target $other "$root/src/main.hkl" > "$root/bootstrap/hklc-$other-typed.ll"
+    done
     echo "bootstrap/ is up to date: commit it."
 fi
 echo "Built $root/build/hklc$suffix"

@@ -8,6 +8,7 @@ import std::list;
 import std::string;
 import ast;
 import lexer;
+import target;
 import token;
 
 // What could be read of a file, and every syntax error in it. The module is only
@@ -926,17 +927,6 @@ private RetSpec!Diag parse_ret_spec(borrow Parser p) {
     return new RetSpec(copy passing, move lifetime, move ty, true);
 }
 
-// The system the compiler runs on, as it is written after `as "name"`.
-private str this_system() {
-    if on_windows() {
-        return "windows";
-    }
-    if on_macos() {
-        return "macos";
-    }
-    return "linux";
-}
-
 // Everything after the return type and name of a function.
 private FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy Visibility visibility, move RetSpec ret, move String name, copy bool allow_no_body) {
     List<GenericParam> generics = parse_generic_params(borrow p)?;
@@ -975,7 +965,7 @@ private FnDecl!Diag fn_rest(borrow Parser p, copy Span start, copy Visibility vi
             }
             String special = take_str(borrow p);
             if (ref system).equals("windows") || (ref system).equals("linux") || (ref system).equals("macos") {
-                if (ref system).equals(this_system()) {
+                if (ref system).equals(target_system()) {
                     c_name = move special;
                 }
             } else {

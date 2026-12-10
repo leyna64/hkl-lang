@@ -95,11 +95,7 @@ private int shell(ref str line) {
         // The shell of Windows takes the outermost quotes away.
         return run(ref format "\"{line}\"");
     }
-    int status = run(ref line);
-    if status >= 256 {
-        return (status / 256) % 256;
-    }
-    return status;
+    return run(ref line);
 }
 
 // A path written the way the system's shell wants it.

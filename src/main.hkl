@@ -10,6 +10,9 @@
 //   hklc ir <file.hkl>        print the LLVM IR of a program (also ir-all, ir-typed, ir-release, ir-debug)
 //   hklc ir --units <dir> <file.hkl>   write the LLVM IR of every unit into <dir>
 //
+// `--target <system>` with any of them makes it the program for another system than
+// the one the compiler runs on: `hklc build --target x86_64-linux-gnu file.hkl`.
+//
 // What it prints is the same, line for line, as what the same command of the compiler
 // written in Rust prints, which is how the two are kept in step. The standard library
 // is read from the directory that `HKL_STD` names, or from `std`.
@@ -26,6 +29,7 @@ import hex;
 import lexer;
 import load;
 import parser;
+import target;
 import token;
 import tree;
 
@@ -118,8 +122,19 @@ int! main(copy str[] args) {
     mut bool keep = false;
     mut bool no_cache = false;
     mut bool verbose = false;
+    // The text after `--target`, and whether one is still to come.
+    mut bool wants_target = false;
     for (int i in 1..(ref args).len()) {
-        if args[i] == "--debug" {
+        if wants_target {
+            wants_target = false;
+            if !set_target(ref args[i]) {
+                str given = copy args[i];
+                eprintln(ref format "`--target {given}` names no system this knows: the text has to say `windows`, `linux` or `macos`, as in `x86_64-linux-gnu`");
+                return 2;
+            }
+        } else if args[i] == "--target" {
+            wants_target = true;
+        } else if args[i] == "--debug" {
             debug = true;
         } else if args[i] == "--release" {
             release = true;
@@ -134,6 +149,10 @@ int! main(copy str[] args) {
         } else {
             (borrow words).push(new String(ref args[i]));
         }
+    }
+    if wants_target {
+        eprintln("`--target` needs the system to build for after it, as in `--target x86_64-linux-gnu`");
+        return 2;
     }
     if debug {
         kind = BuildKind::Debug;
@@ -170,8 +189,15 @@ int! main(copy str[] args) {
     if (ref words).len() == 4 && (ref words[0]).equals("ir") && (ref words[1]).equals("--units") {
         return units_command(ref words[3], ref words[2], ref setup);
     }
-    bool is_ir = (ref args).len() == 3 && (args[1] == "ir" || args[1] == "ir-all" || args[1] == "ir-typed" || args[1] == "ir-release" || args[1] == "ir-debug");
-    if (ref args).len() != 3 || (args[1] != "tokens" && args[1] != "tree" && args[1] != "linked" && args[1] != "resolved" && args[1] != "expanded" && args[1] != "typed" && args[1] != "borrowed" && !is_ir) {
+    // The commands that print what one stage made: the command and the file.
+    mut str command = "";
+    mut str file = "";
+    if (ref words).len() == 2 {
+        command = (ref words[0]).as_str();
+        file = (ref words[1]).as_str();
+    }
+    bool is_ir = command == "ir" || command == "ir-all" || command == "ir-typed" || command == "ir-release" || command == "ir-debug";
+    if command != "tokens" && command != "tree" && command != "linked" && command != "resolved" && command != "expanded" && command != "typed" && command != "borrowed" && !is_ir {
         eprintln("usage: hklc check <file.hkl>");
         eprintln("       hklc emit-llvm <file.hkl>");
         eprintln("       hklc build <file.hkl> [-o <exe>]   (also --release, --debug, --shared-libc, --keep-llvm, --no-cache, --verbose)");
@@ -186,54 +212,58 @@ int! main(copy str[] args) {
         eprintln("       hklc borrowed <file.hkl>");
         eprintln("       hklc ir <file.hkl>");
         eprintln("       hklc ir --units <dir> <file.hkl>");
+        eprintln("       --target <system> builds for another system, as in --target x86_64-linux-gnu");
         return 2;
     }
     if is_ir {
-        mut Loaded loaded = load(ref args[2]);
+        mut Loaded loaded = load(ref file);
         mut String text = new String("");
-        ir(borrow loaded, ref args[1], borrow text);
+        ir(borrow loaded, ref command, borrow text);
+        // Byte for byte, so the text is the same whichever system writes it: that is
+        // what `bootstrap/` is compared with.
+        output_as_bytes();
         print(ref text);
         return 0;
     }
-    if args[1] == "borrowed" {
-        mut Loaded loaded = load(ref args[2]);
+    if command == "borrowed" {
+        mut Loaded loaded = load(ref file);
         mut String text = new String("");
         borrowed(borrow loaded, borrow text);
         print(ref text);
         return 0;
     }
-    if args[1] == "typed" {
-        mut Loaded loaded = load(ref args[2]);
+    if command == "typed" {
+        mut Loaded loaded = load(ref file);
         mut String text = new String("");
         typed(borrow loaded, borrow text);
         print(ref text);
         return 0;
     }
-    if args[1] == "expanded" {
-        mut Loaded loaded = load(ref args[2]);
+    if command == "expanded" {
+        mut Loaded loaded = load(ref file);
         mut String text = new String("");
         expanded(borrow loaded, borrow text);
         print(ref text);
         return 0;
     }
-    if args[1] == "resolved" {
-        Loaded loaded = load(ref args[2]);
+    if command == "resolved" {
+        Loaded loaded = load(ref file);
         mut String text = new String("");
         resolved(ref loaded, borrow text);
         print(ref text);
         return 0;
     }
-    if args[1] == "linked" {
-        Loaded loaded = load(ref args[2]);
+    if command == "linked" {
+        Loaded loaded = load(ref file);
         mut String text = new String("");
         linked(ref loaded, borrow text);
         print(ref text);
         return 0;
     }
-    String source = read_file(ref args[2])?;
+    String source = read_file(ref file)?;
     mut String out = new String("");
-    String dir = dir_of(ref args[2]);
-    if args[1] == "tree" {
+    String dir = dir_of(ref file);
+    if command == "tree" {
         mut List<Item> items = new List<Item>();
         mut List<Diag> diags = new List<Diag>();
         parse_in(ref source, 0, ref dir, true, borrow items, borrow diags);

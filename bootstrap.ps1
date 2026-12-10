@@ -4,10 +4,11 @@
 #   .\bootstrap.ps1 -Update    ... and write the compiler's own code to bootstrap\ anew
 #
 # The compiler is written in hkl (src\), so it takes a compiler to build it. bootstrap\
-# holds the LLVM IR that the compiler writes for its own source: clang turns that into
-# a first compiler, which then builds the real one from src\. Run it with -Update and
-# commit bootstrap\ whenever src\ uses something the compiler in bootstrap\ does not
-# know yet.
+# holds the LLVM IR that the compiler writes for its own source, once per system: clang
+# turns that into a first compiler, which then builds the real one from src\. Run it
+# with -Update and commit bootstrap\ whenever src\ uses something the compiler in
+# bootstrap\ does not know yet. -Update writes the code for every system, not only
+# for this one.
 
 param(
     [switch]$Update
@@ -44,8 +45,10 @@ Remove-Item $stage0, $stage1 -Force
 
 if ($Update) {
     $bootstrap = Join-Path $root 'bootstrap'
-    Invoke-Step 'writing bootstrap\hklc-windows.ll' { cmd /c "`"$final`" ir `"$main`" > `"$(Join-Path $bootstrap 'hklc-windows.ll')`"" }
-    Invoke-Step 'writing bootstrap\hklc-windows-typed.ll' { cmd /c "`"$final`" ir-typed `"$main`" > `"$(Join-Path $bootstrap 'hklc-windows-typed.ll')`"" }
+    foreach ($system in @('windows', 'linux', 'macos')) {
+        Invoke-Step "writing bootstrap\hklc-$system.ll" { cmd /c "`"$final`" ir --target $system `"$main`" > `"$(Join-Path $bootstrap "hklc-$system.ll")`"" }
+        Invoke-Step "writing bootstrap\hklc-$system-typed.ll" { cmd /c "`"$final`" ir-typed --target $system `"$main`" > `"$(Join-Path $bootstrap "hklc-$system-typed.ll")`"" }
+    }
     Write-Host 'bootstrap\ is up to date: commit it.' -ForegroundColor Green
 }
 Write-Host "Built $final" -ForegroundColor Green
