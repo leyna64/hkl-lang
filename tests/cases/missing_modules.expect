@@ -5,12 +5,12 @@ tests/cases/missing_modules/main.hkl:1:1: error: cannot find module `nowhere`: t
  1 | import nowhere; import std::nothing; import std; import a::b::c; import helper;
    | ^^^^^^^^^^^^^^^
 
-tests/cases/missing_modules/main.hkl:1:17: error: cannot find module `std::nothing`: the standard library has `std::io`, `std::list`, `std::string`, `std::text`, `std::fs`, `std::env`, `std::process`, `std::map`, `std::math`, `std::time`, `std::sync`, `std::memory`
+tests/cases/missing_modules/main.hkl:1:17: error: cannot find module `std::nothing`: the standard library has `std::io`, `std::list`, `std::string`, `std::text`, `std::fs`, `std::env`, `std::process`, `std::map`, `std::math`, `std::time`, `std::sync`, `std::memory`, `std::json`
    |
  1 | import nowhere; import std::nothing; import std; import a::b::c; import helper;
    |                 ^^^^^^^^^^^^^^^^^^^^
 
-tests/cases/missing_modules/main.hkl:1:38: error: cannot find module `std`: the standard library has `std::io`, `std::list`, `std::string`, `std::text`, `std::fs`, `std::env`, `std::process`, `std::map`, `std::math`, `std::time`, `std::sync`, `std::memory`
+tests/cases/missing_modules/main.hkl:1:38: error: cannot find module `std`: the standard library has `std::io`, `std::list`, `std::string`, `std::text`, `std::fs`, `std::env`, `std::process`, `std::map`, `std::math`, `std::time`, `std::sync`, `std::memory`, `std::json`
    |
  1 | import nowhere; import std::nothing; import std; import a::b::c; import helper;
    |                                      ^^^^^^^^^^^

@@ -21,7 +21,7 @@ import std::process;
 import std::string;
 import std::text;
 import std::time;
-import json;
+import std::json;
 import scan;
 import uri;
 

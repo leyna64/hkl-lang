@@ -762,7 +762,7 @@ The standard library:
 | `std::list` | `List<T>` |
 | `std::string` | `String` with `push_str`, `push_byte`, `push_char`, `push_int`, `push_uint`, `push_float`; the interface `Show` behind `format` |
 | `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
-| `std::fs` | `read_file`, `write_file`, `file_exists` |
+| `std::fs` | `read_file`, `write_file`, `file_exists`, `remove_file`, `is_dir`, `list_dir` (the names in a directory, sorted), `set_current_dir` |
 | `std::env` | `args`, `env_var` |
 | `std::process` | `exit`, `run` |
 | `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan` (angles in radians), `pi` |
@@ -770,6 +770,7 @@ The standard library:
 | `std::map` | `Map<K, V>` with `insert`, `remove`, `contains`, `map[key]`, `clear`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
 | `std::sync` | `Atomic`, `Lock<T>`, `Channel<T>`, `Shared<T>` and `Weak<T>`, `cancelled`; see "Concurrency" and "Values with several owners" |
 | `std::memory` | `Checked<T>`; see "Values with several owners" |
+| `std::json` | `JsonValue`; `json_parse` and `json_try_parse` read a text; `json_get`, `json_item`, `json_path`, `json_len`, `json_text`, `json_int`, `json_float`, `json_bool` look into a value, and give a null value, "", 0 or false for what is not there; `json_object`, `json_array`, `json_of_...`, `json_set`, `json_push` build one; `json_to_text` writes it |
 - `List<T>` has `push`, `pop`, `insert`, `remove`, `swap`, `reverse`, `contains`, `clear`,
   `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `sort` (for an ordered `T`) and
   `sort_by` (with a function that says which element comes first).

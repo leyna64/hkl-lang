@@ -1,5 +1,6 @@
 // `std::fs`: reading and writing files.
 
+import std::list;
 import std::string;
 
 private extern "C" {
@@ -11,6 +12,18 @@ private extern "C" {
     uint64 fwrite(copy ptr<uint8> data, copy uint64 size, copy uint64 count, copy ptr<uint8> file);
     int32 ferror(copy ptr<uint8> file);
     int32 remove(copy ptr<uint8> name);
+    int32 fs_chdir(copy ptr<uint8> name) as "chdir" windows "_chdir";
+    // Windows: what a path is, as bits; all bits set if there is nothing.
+    uint32 fs_attributes(copy ptr<uint8> name) as "GetFileAttributesA";
+    // Windows: the entries of a directory that fit a pattern, one after the other.
+    int fs_find_first(copy ptr<uint8> pattern, copy ptr<uint8> entry) as "_findfirst64";
+    int32 fs_find_next(copy int search, copy ptr<uint8> entry) as "_findnext64";
+    int32 fs_find_close(copy int search) as "_findclose";
+    // The others: a directory that is open, and its entries one after the other.
+    ptr<uint8> fs_opendir(copy ptr<uint8> name) as "opendir";
+    ptr<uint8> fs_readdir(copy ptr<uint8> directory) as "readdir";
+    int32 fs_closedir(copy ptr<uint8> directory) as "closedir";
+    uint64 fs_text_length(copy ptr<uint8> text) as "strlen";
 }
 
 // Opens a file the way the C library does. `how` is a text written in the program,
@@ -91,4 +104,93 @@ public bool remove_file(ref str path) {
     int32 result = unsafe { remove(copy name); };
     hkl_c_string_free(copy name);
     return result == 0;
+}
+
+// Whether `path` is a directory.
+public bool is_dir(ref str path) {
+    ptr<uint8> name = hkl_c_string(ref path);
+    mut bool found = false;
+    if on_windows() {
+        uint32 bits = unsafe { fs_attributes(copy name); };
+        // 16 is "a directory".
+        found = bits != 4294967295 && (bits & 16) != 0;
+    } else {
+        ptr<uint8> directory = unsafe { fs_opendir(copy name); };
+        if (directory as int) != 0 {
+            found = true;
+            unsafe {
+                fs_closedir(copy directory);
+            }
+        }
+    }
+    hkl_c_string_free(copy name);
+    return found;
+}
+
+// A name the system gives for an entry of a directory, unless it is `.` or `..`.
+private void push_entry(borrow List<String> names, copy ptr<uint8> start) {
+    int length = unsafe { fs_text_length(copy start) as int; };
+    str name = str_from(copy start, copy length);
+    if name == "." || name == ".." {
+        return;
+    }
+    (borrow names).push(new String(ref name));
+}
+
+// The names of what is in a directory, files and directories alike, sorted. Fails
+// with `Error::NotFound` if there is no such directory.
+public List<String>! list_dir(ref str path) {
+    mut List<String> names = new List<String>();
+    if on_windows() {
+        // An entry as the C library of Windows fills it in: the name starts at byte 40.
+        ptr<uint8> entry = hkl_mem_alloc(320);
+        ptr<uint8> pattern = hkl_c_string(ref format "{path}/*");
+        int search = unsafe { fs_find_first(copy pattern, copy entry); };
+        hkl_c_string_free(copy pattern);
+        if search == -1 {
+            hkl_mem_free(copy entry);
+            // An empty directory still has `.`, so nothing found means no directory.
+            return Error::NotFound;
+        }
+        while true {
+            push_entry(borrow names, ((entry as int) + 40) as ptr<uint8>);
+            if unsafe { fs_find_next(copy search, copy entry); } != 0 {
+                break;
+            }
+        }
+        unsafe {
+            fs_find_close(copy search);
+        }
+        hkl_mem_free(copy entry);
+    } else {
+        ptr<uint8> name = hkl_c_string(ref path);
+        ptr<uint8> directory = unsafe { fs_opendir(copy name); };
+        hkl_c_string_free(copy name);
+        if (directory as int) == 0 {
+            return Error::NotFound;
+        }
+        // Where the name starts in an entry.
+        int offset = if on_macos() { 21; } else { 19; };
+        while true {
+            ptr<uint8> entry = unsafe { fs_readdir(copy directory); };
+            if (entry as int) == 0 {
+                break;
+            }
+            push_entry(borrow names, ((entry as int) + offset) as ptr<uint8>);
+        }
+        unsafe {
+            fs_closedir(copy directory);
+        }
+    }
+    (borrow names).sort();
+    return names;
+}
+
+// Makes `path` the directory that names without a directory are looked up in. Says
+// whether that worked.
+public bool set_current_dir(ref str path) {
+    ptr<uint8> name = hkl_c_string(ref path);
+    bool done = unsafe { fs_chdir(copy name) == 0; };
+    hkl_c_string_free(copy name);
+    return done;
 }

@@ -1,0 +1,15 @@
+check: 0
+tests/cases/fs_directories_json.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+true true false false
+entry: looks.hkl
+entry: main.hkl
+entry: parts.hkl
+no such directory: true
+id: cockpit_1, mass: 2.5, crewed: true
+node 0: 1 2 3, accepts ["connector_1"]
+missing: true
+not JSON at 8: a value cannot start here
+true true false
+--- messages

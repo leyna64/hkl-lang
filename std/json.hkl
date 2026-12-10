@@ -1,5 +1,4 @@
-// JSON: the values the Language Server Protocol is made of, read from text and
-// written back as text. The Rust server had this from `serde_json`.
+// `std::json`: JSON values, read from text and written back as text.
 //
 // Reading:  `json_parse(ref body)` gives a `JsonValue?`; `json_try_parse` says what
 //           is wrong and where.

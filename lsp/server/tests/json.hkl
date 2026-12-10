@@ -2,7 +2,7 @@ import std::io;
 import std::list;
 import std::string;
 import std::text;
-import json;
+import std::json;
 import text;
 
 private mut int failures = 0;

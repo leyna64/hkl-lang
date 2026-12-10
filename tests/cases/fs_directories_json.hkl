@@ -1,0 +1,45 @@
+// Directories in `std::fs`, and `std::json`.
+
+import std::fs;
+import std::io;
+import std::json;
+import std::list;
+import std::string;
+
+const str part = "{ \"id\": \"cockpit_1\", \"mass\": 2.5, \"nodes\": [ { \"position\": [1, 2, 3], \"accepts\": [\"connector_1\"] } ], \"crewed\": true }";
+
+int main() {
+    println(ref format "{is_dir("tests")} {is_dir("tests/cases/missing_modules")} {is_dir("SPEC.md")} {is_dir("nowhere")}");
+    switch by list_dir("tests/cases/interface_type_arms_units") {
+        ok names => {
+            for (String name in ref names) {
+                println(ref format "entry: {name}");
+            }
+        }
+        error why => { println("cannot list"); }
+    }
+    switch by list_dir("nowhere") {
+        ok names => { println("listed nothing"); }
+        error why => { println(ref format "no such directory: {why == Error::NotFound}"); }
+    }
+
+    switch by json_try_parse(ref part) {
+        ok value => {
+            println(ref format "id: {json_text(json_get(ref value, "id"))}, mass: {json_float(json_get(ref value, "mass"))}, crewed: {json_bool(json_get(ref value, "crewed"))}");
+            ref JsonValue nodes = json_get(ref value, "nodes");
+            for (int i in 0..json_len(ref nodes)) {
+                ref JsonValue position = json_get(json_item(ref nodes, copy i), "position");
+                println(ref format "node {i}: {json_int(json_item(ref position, 0))} {json_int(json_item(ref position, 1))} {json_int(json_item(ref position, 2))}, accepts {json_path(json_item(ref nodes, copy i), "accepts")}");
+            }
+            println(ref format "missing: {json_is_null(json_get(ref value, "nothing"))}");
+        }
+        error why => { println(ref format "not JSON: {why.message}"); }
+    }
+    switch by json_try_parse("{ \"id\": }") {
+        ok value => { println("parsed"); }
+        error why => { println(ref format "not JSON at {why.offset}: {why.message}"); }
+    }
+
+    println(ref format "{set_current_dir("tests")} {file_exists("runner.hkl")} {set_current_dir("nowhere")}");
+    return 0;
+}
