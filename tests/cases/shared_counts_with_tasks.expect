@@ -1,0 +1,9 @@
+check: 0
+tests/cases/shared_counts_with_tasks.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+owners: 2, alive: true
+owners: 1, churned alone: 1000
+churned by eight tasks: 800000, owners: 1
+done
+--- messages

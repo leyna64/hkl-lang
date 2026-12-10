@@ -1,0 +1,55 @@
+// The owners of a `Shared` are counted the plain way while the program has one task,
+// and as a whole once it has more. Both give the right numbers, also where many
+// tasks take and drop owners of one value at the same time.
+
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+
+routine int churn(ref Shared<Atomic> shared, copy int times) {
+    mut int seen = 0;
+    for (int i in 0..times) {
+        Shared<Atomic> mine = (ref shared).share();
+        Weak<Atomic> watcher = (ref mine).weak();
+        switch by (ref watcher).share() {
+            some owner => { seen += 1; }
+            none => {}
+        }
+    }
+    return seen;
+}
+
+int main() {
+    Shared<Atomic> shared = new Shared<Atomic>(new Atomic(0));
+    // One task so far.
+    {
+        Shared<Atomic> other = (ref shared).share();
+        Weak<Atomic> watcher = (ref other).weak();
+        println(ref format "owners: {(ref shared).owners()}, alive: {(ref watcher).alive()}");
+    }
+    println(ref format "owners: {(ref shared).owners()}, churned alone: {churn(ref shared, 1000)}");
+
+    group tasks;
+    mut int[8] results = [0; 8];
+    for (uint8 i in 0..8) {
+        results[i] = invoke churn(ref shared, 100000) in tasks;
+    }
+    wait tasks;
+    mut int total = 0;
+    for (int i in 0..8) {
+        total += results[i];
+    }
+    println(ref format "churned by eight tasks: {total}, owners: {(ref shared).owners()}");
+
+    // Lists and texts made and freed by many tasks: the count of what is allocated
+    // comes out even, or the leak check says so.
+    invoke for (int i in 0..64) {
+        mut List<String> texts = new List<String>();
+        for (int k in 0..200) {
+            (borrow texts).push(format "{i} {k}");
+        }
+    }
+    println("done");
+    return 0;
+}

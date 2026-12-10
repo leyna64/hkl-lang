@@ -836,6 +836,12 @@ manager, their parent and the code of the game all hold, these types are for it.
   put a new value in, and `get()` gives a deep copy.
 - One task has all of a `Checked`; it cannot be shared between tasks. What tasks
   change together goes into a `Lock`.
+- Counting the owners costs next to nothing in a program that never starts a task:
+  the counts of `Shared` and `Weak`, and the count of what is allocated, are kept the
+  plain way until the first `invoke`, and as a whole (like an `Atomic`) from then on.
+  The built-in `count_add`, `count_load` and `count_claim` do this, for types that
+  keep such a count themselves. A thread that C code starts on its own is not known
+  to hkl: what it calls must not touch a `Shared` of the program.
 - A `Cell<T>` holds a value that can be copied, like a number: `get()` gives a copy
   and `set` puts a new value in, without any check, because nothing can refer into
   it. It is the type everything above is built on.

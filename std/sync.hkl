@@ -376,7 +376,7 @@ private type Counted<T> {
 
 // One watcher less. The block goes with the last one.
 private void counted_unwatch<T>(copy ptr<Counted<T>> block) {
-    bool last = unsafe { atomic_add((ref block[0].watchers).place(), -1) == 1; };
+    bool last = unsafe { count_add((ref block[0].watchers).place(), -1) == 1; };
     if last {
         hkl_mem_free(block as ptr<uint8>);
     }
@@ -408,7 +408,7 @@ extend<T> Shared<T> {
     // One more owner of the same value.
     public Shared<T> share(ref self) {
         unsafe {
-            atomic_add((ref self.block[0].owners).place(), 1);
+            count_add((ref self.block[0].owners).place(), 1);
         }
         return Shared<T> { block = copy self.block; };
     }
@@ -416,7 +416,7 @@ extend<T> Shared<T> {
     // Something that looks at the value without owning it.
     public Weak<T> weak(ref self) {
         unsafe {
-            atomic_add((ref self.block[0].watchers).place(), 1);
+            count_add((ref self.block[0].watchers).place(), 1);
         }
         return new Weak<T>(copy self.block);
     }
@@ -430,7 +430,7 @@ extend<T> Shared<T> {
 
     // How many owners there are right now.
     public int owners(ref self) {
-        return unsafe { atomic_load((ref self.block[0].owners).place()); };
+        return unsafe { count_load((ref self.block[0].owners).place()); };
     }
 
     // Whether both own the very same value, not only equal ones.
@@ -442,7 +442,7 @@ extend<T> Shared<T> {
 extend<T> Shared<T> with Drop {
     void drop(borrow self) {
         unsafe {
-            if atomic_add((ref self.block[0].owners).place(), -1) != 1 {
+            if count_add((ref self.block[0].owners).place(), -1) != 1 {
                 return;
             }
             T last = move self.block[0].value;
@@ -469,27 +469,21 @@ extend<T> Weak<T> {
     // One more owner of the value, or `none` if the last owner is gone.
     public Shared<T>? share(ref self) {
         ptr<int> owners = unsafe { (ref self.block[0].owners).place(); };
-        while true {
-            int now = atomic_load(copy owners);
-            if now == 0 {
-                return none;
-            }
-            if atomic_replace(copy owners, copy now, now + 1) {
-                return Shared<T>::counted(copy self.block);
-            }
+        if count_claim(copy owners) {
+            return Shared<T>::counted(copy self.block);
         }
         return none;
     }
 
     // Whether the value still has an owner.
     public bool alive(ref self) {
-        return unsafe { atomic_load((ref self.block[0].owners).place()) > 0; };
+        return unsafe { count_load((ref self.block[0].owners).place()) > 0; };
     }
 
     // Another one that looks at the same value.
     public Weak<T> another(ref self) {
         unsafe {
-            atomic_add((ref self.block[0].watchers).place(), 1);
+            count_add((ref self.block[0].watchers).place(), 1);
         }
         return new Weak<T>(copy self.block);
     }

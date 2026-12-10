@@ -684,6 +684,9 @@ public bool on_macos() {
 private Cell<int> hkl_live;
 private Cell<int> hkl_stopped;
 private Cell<int> hkl_reporting;
+// Whether the program ever started a second task. Until then nothing happens at the
+// same time, and the counts below are kept without the cost of doing it as a whole.
+private Cell<int> hkl_many;
 
 // The command line. The last one is the list of the arguments as texts, once it is made.
 private Cell<int> hkl_argc;
@@ -701,6 +704,60 @@ private Cell<int> hkl_out_lock;
 // The number in a cell of the runtime, as a place.
 private ptr<int> hkl_at(ref Cell<int> cell) {
     return (ref cell.value) as ptr<int>;
+}
+
+// Whether a second task was ever started.
+private bool hkl_many_tasks() {
+    ptr<int> at = hkl_at(ref hkl_many);
+    return unsafe { at[0] != 0; };
+}
+
+// A count that tasks may share, like the owners of a `Shared`: `count_add` adds to it
+// and gives what was there before, `count_load` reads it, and `count_claim` adds one
+// unless it is zero, and says whether it did. Each happens as a whole, like the
+// `atomic_...` functions, but costs next to nothing in a program that never started a
+// second task: then nothing else can be at the count. A thread that C code starts on
+// its own is not known here and must not touch such a count.
+public int count_add(copy ptr<int> place, copy int value) {
+    if hkl_many_tasks() {
+        return atomic_add(copy place, copy value);
+    }
+    mut ptr<int> at = copy place;
+    unsafe {
+        int before = copy at[0];
+        at[0] = before + value;
+        return before;
+    }
+}
+
+public int count_load(copy ptr<int> place) {
+    if hkl_many_tasks() {
+        return atomic_load(copy place);
+    }
+    return unsafe { copy place[0]; };
+}
+
+public bool count_claim(copy ptr<int> place) {
+    if !hkl_many_tasks() {
+        mut ptr<int> at = copy place;
+        unsafe {
+            if at[0] == 0 {
+                return false;
+            }
+            at[0] = at[0] + 1;
+        }
+        return true;
+    }
+    while true {
+        int now = atomic_load(copy place);
+        if now == 0 {
+            return false;
+        }
+        if atomic_replace(copy place, copy now, now + 1) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // A lock for a moment: a task that finds it taken lets others run and tries again.
@@ -939,18 +996,18 @@ private ptr<uint8> hkl_alloc(copy int size) {
     if (room as int) == 0 {
         hkl_stop("out of memory");
     }
-    if atomic_swap(hkl_at(ref hkl_reporting), 1) == 0 {
+    if count_load(hkl_at(ref hkl_reporting)) == 0 && atomic_swap(hkl_at(ref hkl_reporting), 1) == 0 {
         unsafe {
             atexit(hkl_report_leaks);
         }
     }
-    atomic_add(hkl_at(ref hkl_live), 1);
+    count_add(hkl_at(ref hkl_live), 1);
     return room;
 }
 
 private void hkl_dealloc(copy ptr<uint8> room) {
     if (room as int) != 0 {
-        atomic_add(hkl_at(ref hkl_live), -1);
+        count_add(hkl_at(ref hkl_live), -1);
     }
     unsafe {
         free(copy room);
@@ -1395,6 +1452,8 @@ void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work,
         launch[0].owner = copy state;
     }
     uint64 stack_bytes = (stack_kb * 1024) as uint64;
+    // From here on things happen at the same time.
+    atomic_store(hkl_at(ref hkl_many), 1);
     mut ptr<uint8> thread = 0 as ptr<uint8>;
     if on_windows() {
         // With this flag the size is how far the stack can grow, not what it starts with.
