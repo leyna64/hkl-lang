@@ -1,0 +1,14 @@
+// A lowercase generic argument that is neither a constant nor a lifetime, and a
+// variable where a constant is wanted.
+
+type Lanes<T, const int count> {
+    T value;
+}
+
+int count = 4;
+
+int main() {
+    Lanes<int, missing> a = new Lanes<int, 4>(1);
+    Lanes<int, count> b = new Lanes<int, 4>(1);
+    return 0;
+}

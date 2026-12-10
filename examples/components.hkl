@@ -1,0 +1,159 @@
+// Two ways to make a thing out of parts.
+//
+// A list of parts is decided while the program runs: parts can be added at any time,
+// and every call goes through the table of the interface.
+//
+// A type whose fields are the parts is decided when the program is compiled: the
+// compiler knows every part and calls it directly. `auto` writes the methods that go
+// through all of them, so the type itself is three lines.
+//
+//   build\hklc run examples/components.hkl
+
+import std::io;
+import std::list;
+import std::string;
+
+// A part of a vehicle.
+interface Part {
+    // Every frame. A part that does nothing leaves it out.
+    void update(borrow self) {}
+    int weight(ref self);
+}
+
+type Wheel {
+    int turns;
+}
+
+extend Wheel with Part {
+    void update(borrow self) {
+        self.turns += 1;
+    }
+
+    int weight(ref self) {
+        return 3;
+    }
+}
+
+type Seat {
+    int places;
+}
+
+extend Seat with Part {
+    int weight(ref self) {
+        return 10;
+    }
+}
+
+// ----- parts in a list -----
+
+type Wagon {
+    List<heap<Part>> parts;
+}
+
+extend Wagon {
+    void update(borrow self) {
+        for (int i in 0..(ref self.parts).len()) {
+            (borrow self.parts[i]).update();
+        }
+    }
+
+    int weight(ref self) {
+        mut int total = 0;
+        for (int i in 0..(ref self.parts).len()) {
+            total += (ref self.parts[i]).weight();
+        }
+        return total;
+    }
+
+    // How often the wheels have turned, all together: what is behind each part is
+    // asked while the program runs.
+    int turns(ref self) {
+        mut int total = 0;
+        for (int i in 0..(ref self.parts).len()) {
+            switch by ref self.parts[i] {
+                Wheel wheel => { total += wheel.turns; }
+                default => {}
+            }
+        }
+        return total;
+    }
+}
+
+// ----- parts as fields -----
+
+// A set of parts: a type whose fields are all parts. `extend ... with Parts auto;`
+// writes these methods for it, one line of the loop for every field.
+interface Parts {
+    void update(borrow self);
+    int weight(ref self);
+    // Hands every part to `visit` as a value of the interface, for code that does
+    // not know the type.
+    void each(borrow self, copy function<void(borrow Part)> visit);
+
+    auto void update(borrow self) {
+        for field in self {
+            (borrow field.value).update();
+        }
+    }
+
+    auto int weight(ref self) {
+        mut int total = 0;
+        for field in self {
+            total += (ref field.value).weight();
+        }
+        return total;
+    }
+
+    auto void each(borrow self, copy function<void(borrow Part)> visit) {
+        for field in self {
+            visit(borrow field.value);
+        }
+    }
+}
+
+type Cart {
+    Wheel left;
+    Wheel right;
+    Seat seat;
+}
+
+extend Cart with Parts auto;
+
+// Anything with a number and a set of parts. It is compiled once for every set it is
+// used with.
+type Vehicle<P: Parts> {
+    int number;
+    P parts;
+}
+
+extend<P: Parts> Vehicle<P> {
+    void drive(borrow self, copy int frames) {
+        for (int i in 0..frames) {
+            (borrow self.parts).update();
+        }
+    }
+}
+
+int main() {
+    mut Wagon wagon = new Wagon(new List<heap<Part>>());
+    (borrow wagon.parts).push(heap new Wheel(0));
+    (borrow wagon.parts).push(heap new Wheel(0));
+    (borrow wagon.parts).push(heap new Seat(4));
+    (borrow wagon).update();
+    // A list takes another part whenever one is wanted.
+    (borrow wagon.parts).push(heap new Wheel(0));
+    (borrow wagon).update();
+    println(ref format "wagon: weight {(ref wagon).weight()}, turns {(ref wagon).turns()}");
+
+    mut Vehicle<Cart> cart = new Vehicle<Cart>(7, new Cart(new Wheel(0), new Wheel(0), new Seat(2)));
+    (borrow cart).drive(2);
+    // A part is a field: its type is known, and nothing has to be asked.
+    println(ref format "cart {cart.number}: weight {(ref cart.parts).weight()}, turns {cart.parts.left.turns + cart.parts.right.turns}, places {cart.parts.seat.places}");
+
+    mut int parts = 0;
+    (borrow cart.parts).each(function void(borrow Part part) with (borrow parts) {
+        parts += 1;
+    });
+    println(ref format "cart {cart.number} has {parts} parts");
+    return 0;
+}

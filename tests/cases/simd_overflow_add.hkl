@@ -1,0 +1,9 @@
+// A lane that does not fit its type stops the program, as for single numbers.
+
+import std::simd;
+
+int main() {
+    Vector<int8, 4> a = [100, 1, 2, 3] as Vector<int8, 4>;
+    Vector<int8, 4> b = a + a;
+    return 0;
+}

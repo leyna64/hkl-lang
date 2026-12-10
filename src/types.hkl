@@ -22,6 +22,9 @@ public enum Ty {
     List<Ty> Dynamic,
     List<Ty> Tuple,
     (heap<Ty>, uint64) Array,
+    // An array whose length is a number parameter of the generic code around it:
+    // `T[lanes]`. Every instance has a number there instead, and so a plain `Array`.
+    (heap<Ty>, String) ArrayOf,
     heap<Ty> Slice,
     heap<Ty> Ref,
     heap<Ty> Borrow,
@@ -36,6 +39,8 @@ public enum Ty {
     NoneLit,
     // The type of `return`, `break` and `continue`: control never arrives.
     Never,
+    // A whole number given as a generic argument: `4` in `Vector<float32, 4>`.
+    uint64 Number,
     // Not known: after an error. It fits everywhere, so one mistake is reported once.
     Unknown,
 }
@@ -94,6 +99,95 @@ public void map_set(borrow TyMap map, ref str name, move Ty ty) {
     }
     (borrow map.names).push(new String(ref name));
     (borrow map.types).push(move ty);
+}
+
+// ----- SIMD vectors -----
+
+// The name of `Vector` of `std::simd` inside the compiler (linking may have given it
+// another one), or an empty text if the program does not import `std::simd`.
+public String simd_vector_name(ref Module module) {
+    mut int file = -1;
+    for (int i in 0..(ref module.file_names).len()) {
+        bool in_std = i < (ref module.file_packages).len() && module.file_packages[i] == -1;
+        if in_std && (ref module.file_names[i]).equals("std/simd.hkl") {
+            file = copy i;
+        }
+    }
+    if file < 0 {
+        return new String("");
+    }
+    int start = copy module.file_starts[file];
+    int end = if file + 1 < (ref module.file_starts).len() { copy module.file_starts[file + 1]; } else { 2147483647; };
+    for (int i in 0..(ref module.items).len()) {
+        ref Item item = ref module.items[i];
+        if item.span.start < start || item.span.start >= end {
+            continue;
+        }
+        switch by item.kind {
+            ItemKind::Type decl => {
+                str name = (ref decl.name).as_str();
+                if name == "Vector" || ((ref name).len() > 8 && name[0..8] == "Vector__") {
+                    return new String(ref decl.name);
+                }
+            }
+            default => {}
+        }
+    }
+    return new String("");
+}
+
+// Whether a type is a `Vector` of `std::simd`; `vector_name` is its name inside the
+// compiler.
+public bool is_vector(ref Ty ty, ref str vector_name) {
+    return switch by ty {
+        Ty::Named (name, args) => (ref vector_name).len() > 0 && (ref name).equals(ref vector_name) && (ref args).len() == 2,
+        default => false,
+    };
+}
+
+// The type of the lanes of a `Vector`.
+public Ty lane_type(ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref args).len() == 2 {
+                return deep args[0];
+            }
+        }
+        default => {}
+    }
+    return Ty::Unknown;
+}
+
+// The number of lanes of a `Vector`, or 0 if it is not known here.
+public uint64 lane_count(ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref args).len() == 2 {
+                switch by args[1] {
+                    Ty::Number count => { return copy count; }
+                    default => {}
+                }
+            }
+        }
+        default => {}
+    }
+    return 0;
+}
+
+// The `Vector` with the same number of lanes as `ty`, and lanes of type `lane`.
+public Ty with_lanes(ref Ty ty, move Ty lane) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref args).len() == 2 {
+                mut List<Ty> changed = new List<Ty>();
+                (borrow changed).push(move lane);
+                (borrow changed).push(deep args[1]);
+                return Ty::Named(new String(ref name), move changed);
+            }
+        }
+        default => {}
+    }
+    return Ty::Unknown;
 }
 
 // ----- how a type is written -----
@@ -255,6 +349,12 @@ public void show_type(ref Ty ty, borrow String out) {
             (borrow out).push_uint(copy length);
             (borrow out).push_str("]");
         }
+        Ty::ArrayOf (inner, length) => {
+            show_type(ref inner, borrow out);
+            (borrow out).push_str("[");
+            (borrow out).push_str(ref length);
+            (borrow out).push_str("]");
+        }
         Ty::Slice inner => {
             show_type(ref inner, borrow out);
             (borrow out).push_str("[]");
@@ -282,6 +382,7 @@ public void show_type(ref Ty ty, borrow String out) {
         Ty::FloatLit => { (borrow out).push_str("decimal number"); }
         Ty::NoneLit => { (borrow out).push_str("none"); }
         Ty::Never => { (borrow out).push_str("never"); }
+        Ty::Number number => { (borrow out).push_uint(copy number); }
         Ty::Unknown => { (borrow out).push_str("_"); }
     }
 }
@@ -628,10 +729,17 @@ public bool assignable(ref Ty expected, ref Ty actual) {
                 default => {}
             }
         }
+        Ty::ArrayOf (x, length) => {
+            switch by a {
+                Ty::ArrayOf (y, other_length) => { return length == other_length && assignable(ref x, ref y); }
+                default => {}
+            }
+        }
         Ty::Slice x => {
             switch by a {
                 Ty::Slice y => { return assignable(ref x, ref y); }
                 Ty::Array (y, length) => { return assignable(ref x, ref y); }
+                Ty::ArrayOf (y, length) => { return assignable(ref x, ref y); }
                 default => {}
             }
         }
@@ -686,6 +794,7 @@ public bool settled(ref Ty ty) {
         Ty::Borrow inner => { return settled(ref inner); }
         Ty::Range inner => { return settled(ref inner); }
         Ty::Array (inner, length) => { return settled(ref inner); }
+        Ty::ArrayOf (inner, length) => { return settled(ref inner); }
         Ty::Errorable (value, wrong) => { return settled(ref value) && settled(ref wrong); }
         default => {}
     }
@@ -733,6 +842,7 @@ public Ty subst(ref Ty ty, ref TyMap map) {
         Ty::Dynamic items => Ty::Dynamic(subst_each(ref items, ref map)),
         Ty::Tuple items => Ty::Tuple(subst_each(ref items, ref map)),
         Ty::Array (inner, length) => Ty::Array(heap subst(ref inner, ref map), copy length),
+        Ty::ArrayOf (inner, length) => subst_array_of(ref inner, ref length, ref map),
         Ty::Slice inner => Ty::Slice(heap subst(ref inner, ref map)),
         Ty::Ref inner => Ty::Ref(heap subst(ref inner, ref map)),
         Ty::Borrow inner => Ty::Borrow(heap subst(ref inner, ref map)),
@@ -740,6 +850,21 @@ public Ty subst(ref Ty ty, ref TyMap map) {
         Ty::Function (params, ret) => Ty::Function(subst_each(ref params, ref map), heap subst(ref ret, ref map)),
         default => deep ty,
     };
+}
+
+// `T[lanes]` where `lanes` is known: a plain array. Where it stands for another number
+// parameter, the array takes that one's name.
+private Ty subst_array_of(ref Ty inner, ref str length, ref TyMap map) {
+    Ty element = subst(ref inner, ref map);
+    int at = map_index(ref map, ref length);
+    if at >= 0 {
+        switch by map.types[at] {
+            Ty::Number count => { return Ty::Array(heap move element, copy count); }
+            Ty::Param other => { return Ty::ArrayOf(heap move element, new String(ref other)); }
+            default => {}
+        }
+    }
+    return Ty::ArrayOf(heap move element, new String(ref length));
 }
 
 private Ty subst_param(ref Ty ty, ref str name, ref TyMap map) {
@@ -835,6 +960,22 @@ public void bind(ref Ty pattern, ref Ty given, borrow TyMap map) {
         Ty::Array (inner, length) => {
             switch by actual {
                 Ty::Array (other, other_length) => { bind(ref inner, ref other, borrow map); }
+                default => {}
+            }
+        }
+        // `T[lanes]` against an array works out `lanes` too.
+        Ty::ArrayOf (inner, length) => {
+            switch by actual {
+                Ty::Array (other, other_length) => {
+                    bind(ref inner, ref other, borrow map);
+                    Ty count = Ty::Number(copy other_length);
+                    bind(ref Ty::Param(new String(ref length)), ref count, borrow map);
+                }
+                Ty::ArrayOf (other, other_length) => {
+                    bind(ref inner, ref other, borrow map);
+                    Ty named = Ty::Param(new String(ref other_length));
+                    bind(ref Ty::Param(new String(ref length)), ref named, borrow map);
+                }
                 default => {}
             }
         }

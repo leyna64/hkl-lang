@@ -1,0 +1,28 @@
+check: 1
+--- messages
+tests/cases/generic_numbers_values_names.hkl:5:12: error: `n` is a number parameter, not a function
+   |
+ 5 |     return n();
+   |            ^
+
+tests/cases/generic_numbers_values_names.hkl:8:24: error: `n` is a number parameter: a parameter cannot have its name
+   |
+ 8 | int named<const int n>(copy int n) {
+   |                        ^^^^^^^^^^
+
+tests/cases/generic_numbers_values_names.hkl:9:5: error: `n` is a number parameter: a variable cannot have its name
+   |
+ 9 |     int n = 2;
+   |     ^^^^^^^^^^
+
+tests/cases/generic_numbers_values_names.hkl:14:46: error: `n` is a number parameter: a parameter cannot have its name
+    |
+ 14 |     function<int(copy int)> f = function int(copy int n) { return n; };
+    |                                              ^^^^^^^^^^
+
+tests/cases/generic_numbers_values_names.hkl:19:12: error: cannot find `lanes`
+    |
+ 19 |     return lanes;
+    |            ^^^^^
+
+5 errors

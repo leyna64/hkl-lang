@@ -1,0 +1,33 @@
+check: 1
+--- messages
+tests/cases/generic_numbers_values_errors.hkl:13:5: error: `n` is a number parameter: it cannot be given another value
+    |
+ 13 |     n = 3;
+    |     ^
+
+tests/cases/generic_numbers_values_errors.hkl:14:5: error: `n` is a number parameter: it cannot be given another value
+    |
+ 14 |     n += 1;
+    |     ^
+
+tests/cases/generic_numbers_values_errors.hkl:19:12: error: `n` is a number parameter, a whole number and not a place, so it cannot be passed with `borrow`: pass it as it is, or with `copy`
+    |
+ 19 |     change(borrow n);
+    |            ^^^^^^^^
+
+tests/cases/generic_numbers_values_errors.hkl:20:10: error: `n` is a number parameter, a whole number and not a place, so it cannot be passed with `move`: pass it as it is, or with `copy`
+    |
+ 20 |     take(move n);
+    |          ^^^^^^
+
+tests/cases/generic_numbers_values_errors.hkl:25:12: error: a `Vector<int, lanes>` has `lanes` lanes, which is known only in each instance, so it is made from an array like `[value; lanes]`, not from one of 4 values
+    |
+ 25 |     return [1, 2, 3, 4] as Vector<int, lanes>;
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/generic_numbers_values_errors.hkl:29:12: error: `as` turns a `Vector<int, 4>` into an array of the same lanes, `int[4]`, not into a `int[lanes]`
+    |
+ 29 |     return v as int[lanes];
+    |            ^^^^^^^^^^^^^^^
+
+6 errors

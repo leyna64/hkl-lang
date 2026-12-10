@@ -1,0 +1,20 @@
+check: 0
+tests/cases/simd_slices.hkl: ok, 8 declarations
+--- messages
+--- run: 0
+less true false false true
+greater false true false false
+equal false false true false
+min 1 4 3 7
+max 2 5 3 8
+select 1 0 0 7
+lane sum 16, smallest 1, largest 7
+any true, all false
+loaded -7 6 -12 1
+stored 11 -7 6 -12 -70 60 -120 10
+whole-slice helpers on 0 to 39 elements agree: true
+float sum 28, dot 25.3125
+float min -2, max 3.5
+first and last after mul_add_into: -0.625 -1
+sum of no float64 0
+--- messages

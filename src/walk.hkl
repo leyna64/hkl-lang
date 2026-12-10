@@ -46,6 +46,8 @@ public void each_inner<W: TypeWalker>(borrow W walker, borrow Type ty) {
         }
         TypeKind::Primitive prim => {}
         TypeKind::Lifetime name => {}
+        TypeKind::Number number => {}
+        TypeKind::NumberNamed name => {}
     }
 }
 

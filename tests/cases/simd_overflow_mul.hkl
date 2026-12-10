@@ -1,0 +1,9 @@
+// A product of unsigned lanes that does not fit stops the program.
+
+import std::simd;
+
+int main() {
+    Vector<uint32, 4> a = [70000, 1, 2, 3] as Vector<uint32, 4>;
+    Vector<uint32, 4> b = a * a;
+    return 0;
+}

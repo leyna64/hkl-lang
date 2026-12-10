@@ -1,0 +1,11 @@
+check: 0
+tests/cases/generic_param_as_interface.hkl: ok, 14 declarations
+--- messages
+--- run: 0
+wheel weighs 3
+wheel weighs 3
+named wheel
+a wheel with 6 turns
+wheel weighs 3
+1
+--- messages

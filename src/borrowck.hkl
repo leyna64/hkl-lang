@@ -405,6 +405,7 @@ private bool ty_view(ref Borrows c, ref Module module, ref Ty ty) {
         Ty::Failable inner => { return ty_view(ref c, ref module, ref inner); }
         Ty::Heap inner => { return ty_view(ref c, ref module, ref inner); }
         Ty::Array (inner, length) => { return ty_view(ref c, ref module, ref inner); }
+        Ty::ArrayOf (inner, length) => { return ty_view(ref c, ref module, ref inner); }
         Ty::Errorable (value, wrong) => { return ty_view(ref c, ref module, ref value) || ty_view(ref c, ref module, ref wrong); }
         Ty::Tuple items => { return any_ty_view(ref c, ref module, ref items); }
         default => {}

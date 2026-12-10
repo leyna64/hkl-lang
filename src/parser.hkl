@@ -211,6 +211,24 @@ private bool at_prim(ref Parser p) {
     };
 }
 
+// At the word `int`, as in `const int lanes`.
+private bool at_int_word(ref Parser p) {
+    return switch by p.toks[p.pos].tok {
+        Tok::Primitive prim => prim == Prim::Int,
+        default => false,
+    };
+}
+
+private bool at_int_ahead(ref Parser p, copy int ahead) {
+    if p.pos + ahead >= (ref p.toks).len() {
+        return false;
+    }
+    return switch by p.toks[p.pos + ahead].tok {
+        Tok::Int => true,
+        default => false,
+    };
+}
+
 private bool at_int(ref Parser p) {
     return switch by p.toks[p.pos].tok {
         Tok::Int => true,
@@ -664,9 +682,18 @@ private List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
     p.no_init = false;
     while !at(ref p, Punct::Gt) {
         Span start = span(ref p);
-        if is_ident(ref p, 0) {
+        if at_kw(ref p, Kw::Const) {
+            // `const int lanes`: a number parameter.
+            bump(borrow p);
+            if !at_int_word(ref p) {
+                return expected(ref p, "`int` after `const` in the generic parameters, like `const int lanes`");
+            }
+            bump(borrow p);
+            String name = ident(borrow p, "the name of a number parameter (lowercase)")?;
+            (borrow out).push(new GenericParam(move name, false, true, new List<Type>(), since(ref p, copy start)));
+        } else if is_ident(ref p, 0) {
             String name = take_name(borrow p);
-            (borrow out).push(new GenericParam(move name, true, new List<Type>(), copy start));
+            (borrow out).push(new GenericParam(move name, true, false, new List<Type>(), copy start));
         } else if is_type_ident(ref p, 0) {
             String name = take_name(borrow p);
             mut List<Type> bounds = new List<Type>();
@@ -678,9 +705,9 @@ private List<GenericParam>!Diag parse_generic_params(borrow Parser p) {
                     }
                 }
             }
-            (borrow out).push(new GenericParam(move name, false, move bounds, since(ref p, copy start)));
+            (borrow out).push(new GenericParam(move name, false, false, move bounds, since(ref p, copy start)));
         } else {
-            return expected(ref p, "a type parameter (uppercase) or a lifetime (lowercase)");
+            return expected(ref p, "a type parameter (uppercase), a lifetime (lowercase) or a number parameter (`const int lanes`)");
         }
         if !eat(borrow p, Punct::Comma) {
             break;
@@ -1307,17 +1334,44 @@ private TypePath!Diag parse_type_path(borrow Parser p) {
     return new TypePath(move segments, move generics);
 }
 
+// At `geo::size` or `geo::inner::size`: lowercase names with `::` between them, the last
+// one not followed by `::`. A type with namespaces in front ends in an uppercase name.
+private bool is_constant_path(ref Parser p) {
+    mut int ahead = 0;
+    while is_ident(ref p, copy ahead) && at_ahead(ref p, ahead + 1, Punct::ColonColon) {
+        ahead += 2;
+    }
+    return ahead > 0 && is_ident(ref p, copy ahead);
+}
+
 private List<Type>!Diag parse_generic_args(borrow Parser p) {
     expect(borrow p, Punct::Lt)?;
     bool outer = copy p.no_init;
     p.no_init = false;
     mut List<Type> out = new List<Type>();
     while !at(ref p, Punct::Gt) {
-        // A lone lowercase name is a lifetime: `Parser<a>`.
+        // A lone lowercase name is a lifetime: `Parser<a>`. Linking turns it into a
+        // number when it names a constant or a number parameter.
         if is_ident(ref p, 0) && !at_ahead(ref p, 1, Punct::ColonColon) {
             Span here = span(ref p);
             String name = take_name(borrow p);
             (borrow out).push(new Type(TypeKind::Lifetime(move name), copy here));
+        } else if at_int(ref p) {
+            // A number: `Vector<float32, 4>`.
+            Span here = span(ref p);
+            uint64 number = int_here(ref p);
+            bump(borrow p);
+            (borrow out).push(new Type(TypeKind::Number(copy number), copy here));
+        } else if is_constant_path(ref p) {
+            // A constant with namespaces in front: `Vector<float32, geo::size>`.
+            Span here = span(ref p);
+            mut String name = take_name(borrow p);
+            while at(ref p, Punct::ColonColon) && is_ident(ref p, 1) {
+                bump(borrow p);
+                (borrow name).push_str("::");
+                (borrow name).push_str(ref take_name(borrow p));
+            }
+            (borrow out).push(new Type(TypeKind::NumberNamed(move name), since(ref p, copy here)));
         } else {
             (borrow out).push(parse_type(borrow p)?);
         }
@@ -1645,7 +1699,22 @@ private Expr!Diag parse_cast(borrow Parser p) {
     Span start = span(ref p);
     mut Expr value = parse_unary(borrow p)?;
     while eat_kw(borrow p, Kw::As) {
-        Type ty = parse_base_type(borrow p)?;
+        Span type_start = span(ref p);
+        mut Type ty = parse_base_type(borrow p)?;
+        // An array, which a vector turns into: `v as float32[4]`, `v as float32[width]`.
+        bool sized = at(ref p, Punct::LBracket) && (at_int_ahead(ref p, 1) || is_ident(ref p, 1)) && at_ahead(ref p, 2, Punct::RBracket);
+        if sized {
+            bump(borrow p);
+            if at_int(ref p) {
+                uint64 length = int_here(ref p);
+                bump(borrow p);
+                ty = new Type(TypeKind::Array(heap move ty, copy length), since(ref p, copy type_start));
+            } else {
+                String length = take_name(borrow p);
+                ty = new Type(TypeKind::ArrayNamed(heap move ty, move length), since(ref p, copy type_start));
+            }
+            expect(borrow p, Punct::RBracket)?;
+        }
         value = new Expr(ExprKind::Cast(heap move value, move ty), since(ref p, copy start));
     }
     return value;

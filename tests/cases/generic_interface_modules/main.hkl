@@ -1,0 +1,35 @@
+// A generic interface with two parameters, implemented in another file: both follow
+// from the bound.
+
+import std::io;
+import std::list;
+import std::string;
+import shapes;
+
+// Both parameters only in the bound.
+V value_of<K, V, M: Assoc<K, V>>(ref M map, ref K key) {
+    return copy (ref map).lookup(ref key);
+}
+
+int size_of_any<K, V, M: Assoc<K, V>>(ref M map) {
+    return (ref map).size();
+}
+
+int count_of<T, S: Seq<T>>(ref S s) {
+    return (ref s).count();
+}
+
+int main() {
+    mut Pairs<String, int> pairs = new Pairs<String, int>(new List<String>(), new List<int>());
+    (borrow pairs.keys).push(new String("one"));
+    (borrow pairs.values).push(1);
+    (borrow pairs.keys).push(new String("two"));
+    (borrow pairs.values).push(2);
+    String two = new String("two");
+    String nine = new String("nine");
+    println(ref format "{value_of(ref pairs, ref two)} {size_of_any(ref pairs)} {(ref pairs).has_key(ref two)} {(ref pairs).has_key(ref nine)}");
+    mut Wrap w = new Wrap(new List<int>());
+    (borrow w.items).push(42);
+    println(ref format "{(ref w).first_copy()} {count_of(ref w)}");
+    return 0;
+}

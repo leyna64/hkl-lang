@@ -1,0 +1,38 @@
+// Numbers as generic arguments: `const int count` in the generic parameters, and a
+// whole number, a constant or a number parameter as the argument.
+
+import std::io;
+
+const int width = 4;
+
+namespace geo {
+    public const int size = 8;
+}
+
+type Lanes<T, const int count> {
+    T value;
+}
+
+type Four<T> = Lanes<T, 4>;
+type Wide<T, const int n> = Lanes<T, n>;
+
+copy T first<T, const int count>(ref Lanes<T, count> lanes) {
+    return copy lanes.value;
+}
+
+// A number parameter passed on to another type.
+Lanes<T, count> again<T, const int count>(ref Lanes<T, count> lanes) {
+    return new Lanes<T, count>(copy lanes.value);
+}
+
+int main() {
+    Lanes<int, 4> a = new Lanes<int, 4>(1);
+    Lanes<int, width> b = new Lanes<int, width>(2);
+    Four<int> c = copy a;
+    Wide<int, width> d = copy b;
+    Lanes<int, geo::size> e = new Lanes<int, 8>(10);
+    Lanes<int, 4> f = again(ref a);
+    print_int(first(ref c) + first(ref d) + first(ref e) + first(ref f) + a.value);
+    println("");
+    return 0;
+}

@@ -1,62 +1,77 @@
 // `std::list`: a growable list.
+//
+// A `List<T>` is `Contiguous`, `Growable` and `Sortable` (see `std::container` and
+// `std::sort`): its elements lie side by side in one block of memory that the list
+// owns, so `as_slice` walks them, and sorting and searching work on them where they
+// are.
 
-// A growable list. Its elements live in one block of memory that the list owns.
+import std::container;
+import std::sort;
+
+private extern "C" {
+    ptr<uint8> list_move_bytes(copy ptr<uint8> to, copy ptr<uint8> from, copy uint64 count) as "memmove";
+}
+
+// A growable list. An empty list has no memory yet: the first element brings it.
 public type List<T> {
     private ptr<T> data;
     private int len;
     private int cap;
 }
 
+// Where element `index` of `data` is.
+private ptr<uint8> list_place<T>(copy ptr<T> data, copy int index) {
+    return ((data as int) + index * size_of::<T>()) as ptr<uint8>;
+}
+
 extend<T> List<T> {
     public List<T> new() {
-        return List<T> { data = unsafe { hkl_mem_alloc(0) as ptr<T>; }; len = 0; cap = 0; };
+        return List<T> { data = 0 as ptr<T>; len = 0; cap = 0; };
     }
 
-    public int len(ref self) {
-        return self.len;
+    // An empty list with room for `capacity` elements.
+    public List<T> with_capacity(copy int capacity) {
+        mut List<T> list = new List<T>();
+        (borrow list).reserve(copy capacity);
+        return list;
     }
 
-    public bool is_empty(ref self) {
-        return self.len == 0;
+    // How many elements fit before the list needs more memory.
+    public int capacity(ref self) {
+        return self.cap;
     }
 
-    // Makes room for more elements by doubling the block.
-    private void grow(borrow self) {
-        int wanted = if self.cap == 0 { 4; } else { self.cap * 2; };
+    // Moves the elements into a block for `wanted` elements. The first block is new
+    // memory: what `hkl_mem_realloc` makes of a null pointer.
+    private void resize_block(borrow self, copy int wanted) {
         unsafe {
             self.data = hkl_mem_realloc(self.data as ptr<uint8>, wanted * size_of::<T>()) as ptr<T>;
         }
         self.cap = copy wanted;
     }
 
-    public void push(borrow self, move T value) {
-        if self.len == self.cap {
-            (borrow self).grow();
-        }
-        unsafe {
-            self.data[self.len] = move value;
-        }
-        self.len += 1;
+    // Makes room for one more element, doubling the block.
+    private void grow(borrow self) {
+        int wanted = if self.cap == 0 { 4; } else { self.cap * 2; };
+        (borrow self).resize_block(copy wanted);
     }
 
-    // Takes the last element out, or gives `none` if the list is empty.
-    public T? pop(borrow self) {
+    // The first and the last element. They stop the program for an empty list.
+    public ref T first(ref self) {
         if self.len == 0 {
-            return none;
+            panic("the list is empty");
         }
-        self.len -= 1;
         unsafe {
-            return move self.data[self.len];
+            return self.data[0];
         }
     }
 
-    // The element at `index`. This is what `list[index]` and `for` loops use.
-    public ref T at(ref self, copy int index) {
-        if index < 0 || index >= self.len {
-            panic("list index out of range");
+    public ref T last(ref self) {
+        if self.len == 0 {
+            panic("the list is empty");
         }
         unsafe {
-            return self.data[index];
+            return self.data[self.len - 1];
         }
     }
 
@@ -69,11 +84,8 @@ extend<T> List<T> {
             (borrow self).grow();
         }
         unsafe {
-            mut int i = copy self.len;
-            while i > index {
-                self.data[i] = move self.data[i - 1];
-                i -= 1;
-            }
+            // Moving a value is moving its bytes: the elements after `index` go up as one block.
+            list_move_bytes(list_place(copy self.data, index + 1), list_place(copy self.data, copy index), ((self.len - index) * size_of::<T>()) as uint64);
             self.data[index] = move value;
         }
         self.len += 1;
@@ -84,14 +96,66 @@ extend<T> List<T> {
         if index < 0 || index >= self.len {
             panic("list index out of range");
         }
-        self.len -= 1;
         unsafe {
             T removed = move self.data[index];
-            for (int i in index..self.len) {
-                self.data[i] = move self.data[i + 1];
+            self.len -= 1;
+            list_move_bytes(list_place(copy self.data, copy index), list_place(copy self.data, index + 1), ((self.len - index) * size_of::<T>()) as uint64);
+            return removed;
+        }
+    }
+
+    // Takes the element at `index` out and puts the last element in its place:
+    // quick, but the order changes.
+    public T swap_remove(borrow self, copy int index) {
+        if index < 0 || index >= self.len {
+            panic("list index out of range");
+        }
+        unsafe {
+            T removed = move self.data[index];
+            self.len -= 1;
+            if index < self.len {
+                self.data[index] = move self.data[self.len];
             }
             return removed;
         }
+    }
+
+    // Releases the elements from `count` on, so that `count` are left.
+    public void truncate(borrow self, copy int count) {
+        while self.len > count {
+            self.len -= 1;
+            unsafe {
+                T removed = move self.data[self.len];
+            }
+        }
+    }
+
+    // Moves every element of `other` to the end of this list; `other` is empty after.
+    public void append(borrow self, borrow List<T> other) {
+        (borrow self).reserve(copy other.len);
+        unsafe {
+            list_move_bytes(list_place(copy self.data, copy self.len), other.data as ptr<uint8>, (other.len * size_of::<T>()) as uint64);
+        }
+        self.len += other.len;
+        other.len = 0;
+    }
+
+    // Keeps the elements for which `keep` says yes, in their order, and releases the others.
+    public void retain(borrow self, copy function<bool(ref T)> keep) {
+        mut int kept = 0;
+        for (int i in 0..self.len) {
+            unsafe {
+                if keep(ref self.data[i]) {
+                    if kept != i {
+                        self.data[kept] = move self.data[i];
+                    }
+                    kept += 1;
+                } else {
+                    T dropped = move self.data[i];
+                }
+            }
+        }
+        self.len = copy kept;
     }
 
     // Exchanges the elements at two places.
@@ -106,42 +170,97 @@ extend<T> List<T> {
         }
     }
 
-    // Puts the elements in the opposite order.
-    public void reverse(borrow self) {
-        mut int low = 0;
-        mut int high = self.len - 1;
-        while low < high {
-            (borrow self).swap(copy low, copy high);
-            low += 1;
-            high -= 1;
-        }
-    }
-
-    // A view of all elements. This is what `list[a..b]` takes its part from.
     // Where the elements are in memory. Only for `unsafe` code: the pointer is not
-    // tracked, and is wrong as soon as the list grows.
+    // tracked, and is wrong as soon as the list grows. Null while the list has no memory.
     public ptr<T> as_ptr(ref self) {
         return copy self.data;
     }
 
-    public T[] as_slice(ref self) {
-        return unsafe { slice_of::<T>(copy self.data, copy self.len); };
-    }
-
     // Whether some element is equal to `value`.
     public bool contains(ref self, ref T value) {
+        return (ref self).index_of(ref value) >= 0;
+    }
+
+    // The first place whose element is equal to `value`, or -1.
+    public int index_of(ref self, ref T value) {
         for (int i in 0..self.len) {
             unsafe {
                 if self.data[i] == value {
-                    return true;
+                    return i;
                 }
             }
         }
-        return false;
+        return -1;
     }
 
-    // Removes every element, releasing each one.
-    public void clear(borrow self) {
+    // Takes every element out, in order, for a `for` loop:
+    // `for (T value in (borrow list).drain()) { ... }`. The list is empty from the
+    // start; what the loop does not take is released with the `Drain`.
+    public Drain<T> drain(borrow self) {
+        Drain<T> taken = Drain<T>::taking(copy self.data, copy self.len, copy self.cap);
+        self.data = 0 as ptr<T>;
+        self.len = 0;
+        self.cap = 0;
+        return taken;
+    }
+}
+
+extend<T> List<T> with Container {
+    int len(ref self) {
+        return self.len;
+    }
+
+    bool is_empty(ref self) {
+        return self.len == 0;
+    }
+}
+
+extend<T> List<T> with Sequence<T> {
+    // The element at `index`. This is what `list[index]` and `for` loops use.
+    ref T at(ref self, copy int index) {
+        if index < 0 || index >= self.len {
+            panic("list index out of range");
+        }
+        unsafe {
+            return self.data[index];
+        }
+    }
+}
+
+extend<T> List<T> with Contiguous<T> {
+    // A view of all elements. This is what `list[a..b]` takes its part from.
+    T[] as_slice(ref self) {
+        return unsafe { slice_of::<T>(copy self.data, copy self.len); };
+    }
+
+    T[] as_mut_slice(borrow self) {
+        return unsafe { slice_of::<T>(copy self.data, copy self.len); };
+    }
+}
+
+extend<T> List<T> with Growable<T> {
+    void push(borrow self, move T value) {
+        if self.len == self.cap {
+            (borrow self).grow();
+        }
+        unsafe {
+            self.data[self.len] = move value;
+        }
+        self.len += 1;
+    }
+
+    T? pop(borrow self) {
+        if self.len == 0 {
+            return none;
+        }
+        self.len -= 1;
+        unsafe {
+            return move self.data[self.len];
+        }
+    }
+
+    // Removes every element, releasing each one. The memory stays, for the next ones.
+    void clear(borrow self) {
         while self.len > 0 {
             self.len -= 1;
             unsafe {
@@ -149,90 +268,50 @@ extend<T> List<T> {
             }
         }
     }
+
+    void reserve(borrow self, copy int additional) {
+        int needed = self.len + additional;
+        if needed > self.cap {
+            mut int wanted = if self.cap == 0 { 4; } else { copy self.cap; };
+            while wanted < needed {
+                wanted = wanted * 2;
+            }
+            (borrow self).resize_block(copy wanted);
+        }
+    }
+}
+
+// `sort_by`, `stable_sort_by` and `reverse` come from `Sortable`.
+extend<T> List<T> with Sortable<T> {
 }
 
 extend<T> List<T> with Drop {
     void drop(borrow self) {
         (borrow self).clear();
-        unsafe {
-            hkl_mem_free(self.data as ptr<uint8>);
+        if self.cap > 0 {
+            unsafe {
+                hkl_mem_free(self.data as ptr<uint8>);
+            }
         }
     }
 }
 
 extend<T: Ordered> List<T> {
-    // Moves the element at `start` down until neither of its two followers is larger.
-    private void sift(borrow self, copy int start, copy int end) {
-        mut int root = copy start;
-        while root * 2 + 1 < end {
-            mut int child = root * 2 + 1;
-            unsafe {
-                if child + 1 < end && self.data[child] < self.data[child + 1] {
-                    child += 1;
-                }
-                if !(self.data[root] < self.data[child]) {
-                    return;
-                }
-            }
-            (borrow self).swap(copy root, copy child);
-            root = copy child;
-        }
-    }
-
-    // Puts the elements in ascending order. Equal elements may change places.
+    // Puts the elements in ascending order. Equal elements may change places; see
+    // `stable_sort` and `std::sort` for the other ways.
     public void sort(borrow self) {
-        mut int start = self.len / 2;
-        while start > 0 {
-            start -= 1;
-            (borrow self).sift(copy start, copy self.len);
-        }
-        mut int end = copy self.len;
-        while end > 1 {
-            end -= 1;
-            (borrow self).swap(0, copy end);
-            (borrow self).sift(0, copy end);
-        }
-    }
-}
-
-extend<T> List<T> {
-    private void sift_by(borrow self, copy int start, copy int end, copy function<bool(ref T, ref T)> less) {
-        mut int root = copy start;
-        while root * 2 + 1 < end {
-            mut int child = root * 2 + 1;
-            unsafe {
-                if child + 1 < end && less(ref self.data[child], ref self.data[child + 1]) {
-                    child += 1;
-                }
-                if !less(ref self.data[root], ref self.data[child]) {
-                    return;
-                }
-            }
-            (borrow self).swap(copy root, copy child);
-            root = copy child;
-        }
+        sort(borrow (borrow self).as_mut_slice());
     }
 
-    // Puts the elements in the order that `less` describes: `less(a, b)` says whether
-    // `a` belongs before `b`.
-    public void sort_by(borrow self, copy function<bool(ref T, ref T)> less) {
-        mut int start = self.len / 2;
-        while start > 0 {
-            start -= 1;
-            (borrow self).sift_by(copy start, copy self.len, copy less);
-        }
-        mut int end = copy self.len;
-        while end > 1 {
-            end -= 1;
-            (borrow self).swap(0, copy end);
-            (borrow self).sift_by(0, copy end, copy less);
-        }
+    // The same, keeping equal elements in the order they had.
+    public void stable_sort(borrow self) {
+        stable_sort(borrow (borrow self).as_mut_slice());
     }
 }
 
 extend<T: Deepcopy> List<T> with Deepcopy {
     List<T> deepcopy(ref self) {
-        mut List<T> result = new List<T>();
+        mut List<T> result = List<T>::with_capacity(copy self.len);
         for (int i in 0..self.len) {
             unsafe {
                 (borrow result).push(deep self.data[i]);
@@ -263,4 +342,50 @@ extend<T: Send> List<T> with Send {
 }
 
 extend<T: Share> List<T> with Share {
+}
+
+// ----- taking the elements out -----
+
+// The elements of a list, handed out one by one, first to last: what `drain` gives.
+public type Drain<T> {
+    private ptr<T> data;
+    private int next;
+    private int len;
+    private int cap;
+}
+
+extend<T> Drain<T> {
+    // Takes over the block of a list with `len` elements in it.
+    Drain<T> taking(copy ptr<T> data, copy int len, copy int cap) {
+        return Drain<T> { data = copy data; next = 0; len = copy len; cap = copy cap; };
+    }
+}
+
+extend<T> Drain<T> with Iterator<T> {
+    T? next(borrow self) {
+        if self.next >= self.len {
+            return none;
+        }
+        unsafe {
+            T value = move self.data[self.next];
+            self.next += 1;
+            return value;
+        }
+    }
+}
+
+extend<T> Drain<T> with Drop {
+    void drop(borrow self) {
+        while self.next < self.len {
+            unsafe {
+                T left = move self.data[self.next];
+            }
+            self.next += 1;
+        }
+        if self.cap > 0 {
+            unsafe {
+                hkl_mem_free(self.data as ptr<uint8>);
+            }
+        }
+    }
 }

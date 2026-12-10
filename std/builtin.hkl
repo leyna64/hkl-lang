@@ -684,8 +684,11 @@ public bool on_macos() {
 private Cell<int> hkl_live;
 private Cell<int> hkl_stopped;
 private Cell<int> hkl_reporting;
-// Whether the program ever started a second task. Until then nothing happens at the
+// How many tasks run besides the first one. While none does, nothing happens at the
 // same time, and the counts below are kept without the cost of doing it as a whole.
+// A task is counted before its thread starts and lets go of the count as the very
+// last thing it does, after its result is handed over and what it held is released,
+// so the count is 0 again once every task is done.
 private Cell<int> hkl_many;
 
 // The command line. The last one is the list of the arguments as texts, once it is made.
@@ -706,10 +709,9 @@ private ptr<int> hkl_at(ref Cell<int> cell) {
     return (ref cell.value) as ptr<int>;
 }
 
-// Whether a second task was ever started.
+// Whether a task runs besides the first one.
 private bool hkl_many_tasks() {
-    ptr<int> at = hkl_at(ref hkl_many);
-    return unsafe { at[0] != 0; };
+    return atomic_load(hkl_at(ref hkl_many)) != 0;
 }
 
 // A count that tasks may share, like the owners of a `Shared`: `count_add` adds to it
@@ -996,11 +998,6 @@ private ptr<uint8> hkl_alloc(copy int size) {
     if (room as int) == 0 {
         hkl_stop("out of memory");
     }
-    if count_load(hkl_at(ref hkl_reporting)) == 0 && atomic_swap(hkl_at(ref hkl_reporting), 1) == 0 {
-        unsafe {
-            atexit(hkl_report_leaks);
-        }
-    }
     count_add(hkl_at(ref hkl_live), 1);
     return room;
 }
@@ -1020,12 +1017,16 @@ public ptr<uint8> hkl_mem_alloc(copy int size) {
     return hkl_alloc(copy size);
 }
 
-// The same memory with another size. Its content is kept as far as it fits.
+// The same memory with another size. Its content is kept as far as it fits. Of a
+// null pointer, it is new memory, like `hkl_mem_alloc`.
 ptr<uint8> hkl_mem_realloc(copy ptr<uint8> data, copy int size) {
     uint64 bytes = if size > 0 { size as uint64; } else { 1; };
     ptr<uint8> room = unsafe { realloc(copy data, copy bytes); };
     if (room as int) == 0 {
         hkl_stop("out of memory");
+    }
+    if (data as int) == 0 {
+        count_add(hkl_at(ref hkl_live), 1);
     }
     return room;
 }
@@ -1034,9 +1035,16 @@ public void hkl_mem_free(copy ptr<uint8> data) {
     hkl_dealloc(copy data);
 }
 
+// Called once, when the program starts. The leak check is set up here, so that
+// allocating has nothing to set up.
 private void hkl_set_args(copy int32 argc, copy ptr<ptr<uint8>> argv) {
     atomic_store(hkl_at(ref hkl_argc), argc as int);
     atomic_store(hkl_at(ref hkl_argv), argv as int);
+    if atomic_swap(hkl_at(ref hkl_reporting), 1) == 0 {
+        unsafe {
+            atexit(hkl_report_leaks);
+        }
+    }
 }
 
 private int hkl_arg_count() {
@@ -1194,7 +1202,11 @@ extend<T> Cell<T> {
 // A lock of the system with a place to wait at: a task that holds the lock can wait
 // there until another task wakes all that wait.
 ptr<uint8> hkl_sys_new() {
-    ptr<uint8> room = hkl_alloc(256);
+    return hkl_sys_init(hkl_alloc(256));
+}
+
+// The same in 256 bytes the caller has.
+private ptr<uint8> hkl_sys_init(copy ptr<uint8> room) {
     for (int i in 0..256) {
         unsafe {
             room[i] = 0;
@@ -1438,6 +1450,8 @@ private ptr<uint8> hkl_task_run(copy ptr<uint8> given) {
         hkl_dealloc(copy given);
         work(copy record);
     }
+    // Nothing of this task touches a count after this.
+    atomic_add(hkl_at(ref hkl_many), -1);
     return 0 as ptr<uint8>;
 }
 
@@ -1452,13 +1466,32 @@ void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work,
         launch[0].owner = copy state;
     }
     uint64 stack_bytes = (stack_kb * 1024) as uint64;
-    // From here on things happen at the same time.
-    atomic_store(hkl_at(ref hkl_many), 1);
+    // From here on things happen at the same time, until the task is done.
+    atomic_add(hkl_at(ref hkl_many), 1);
+    ptr<uint8> thread = hkl_thread_start(false, launch as ptr<uint8>, copy stack_bytes);
+    ptr<HklTask> task = hkl_alloc(size_of::<HklTask>()) as ptr<HklTask>;
+    unsafe {
+        task[0].thread = copy thread;
+        hkl_sys_lock(copy state[0].sys);
+        task[0].next = copy state[0].first;
+        state[0].first = copy task;
+        hkl_sys_unlock(copy state[0].sys);
+    }
+}
+
+// Starts a thread of the system with a stack of `stack_bytes`, 0 for the usual size:
+// a task, `hkl_task_run(given)`, or a thread of the crew of `invoke for`,
+// `hkl_crew_run(given)`. What it gives back is what `join` waits for.
+private ptr<uint8> hkl_thread_start(copy bool for_crew, copy ptr<uint8> given, copy uint64 stack_bytes) {
     mut ptr<uint8> thread = 0 as ptr<uint8>;
     if on_windows() {
         // With this flag the size is how far the stack can grow, not what it starts with.
         uint32 as_limit = if stack_bytes > 0 { 65536; } else { 0; };
-        thread = unsafe { win_create_thread(0 as ptr<uint8>, copy stack_bytes, hkl_task_run, launch as ptr<uint8>, copy as_limit, 0 as ptr<uint8>); };
+        if for_crew {
+            thread = unsafe { win_create_thread(0 as ptr<uint8>, copy stack_bytes, hkl_crew_run, copy given, copy as_limit, 0 as ptr<uint8>); };
+        } else {
+            thread = unsafe { win_create_thread(0 as ptr<uint8>, copy stack_bytes, hkl_task_run, copy given, copy as_limit, 0 as ptr<uint8>); };
+        }
         if (thread as int) == 0 {
             hkl_stop("a task could not be started");
         }
@@ -1470,7 +1503,12 @@ void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work,
             if stack_bytes > 0 {
                 pthread_attr_setstacksize(copy attributes, copy stack_bytes);
             }
-            int32 failed = pthread_create((borrow id) as ptr<uint8>, copy attributes, hkl_task_run, launch as ptr<uint8>);
+            mut int32 failed = 0;
+            if for_crew {
+                failed = pthread_create((borrow id) as ptr<uint8>, copy attributes, hkl_crew_run, copy given);
+            } else {
+                failed = pthread_create((borrow id) as ptr<uint8>, copy attributes, hkl_task_run, copy given);
+            }
             pthread_attr_destroy(copy attributes);
             if failed != 0 {
                 hkl_stop("a task could not be started");
@@ -1479,14 +1517,7 @@ void hkl_group_start(ref Group tasks, copy function<void(copy ptr<uint8>)> work,
         hkl_dealloc(copy attributes);
         thread = id as ptr<uint8>;
     }
-    ptr<HklTask> task = hkl_alloc(size_of::<HklTask>()) as ptr<HklTask>;
-    unsafe {
-        task[0].thread = copy thread;
-        hkl_sys_lock(copy state[0].sys);
-        task[0].next = copy state[0].first;
-        state[0].first = copy task;
-        hkl_sys_unlock(copy state[0].sys);
-    }
+    return thread;
 }
 
 // Runs `work(record)` as a task and waits until it is done: `wait invoke ...`.
@@ -1563,12 +1594,165 @@ private void hkl_part_run(copy ptr<uint8> given) {
     }
 }
 
+// The threads that run the parts of `invoke for`. Starting a thread for every part,
+// every time, costs more than many loops take: the crew is started the first time a
+// loop needs it, and its threads wait for the next loop after that. A part is still a
+// task of its own: it gives its `mut` module-level variables their declared values
+// when it starts and releases them when it ends, and it is in a group of its own.
+//
+// One loop has the crew at a time. A loop that starts while another has it, in a
+// part of that one or in another task, starts threads of its own, as a task does.
+//
+// The numbers that say which loop and which part are changed as a whole, without the
+// lock: a thread takes the next part with one `atomic_add`. The lock is only for
+// sleeping. A thread that is done first looks for a while whether the next loop has
+// come, and sleeps only after that; so does the loop while its parts run.
+private type HklCrew {
+    // The lock the crew and the loop sleep at.
+    ptr<uint8> room;
+    // How many threads the crew has.
+    int threads;
+    // Which loop is the latest; a thread that saw it waits for the next.
+    int round;
+    // How many threads sleep at the lock.
+    int sleeping;
+    // The loop: its body, the group its parts are in (`owner`), and its numbers.
+    function<void(copy int, copy int)> work;
+    ptr<HklGroup> owner;
+    int low;
+    int size;
+    int longer;
+    int parts;
+    // The next part no thread has taken, and how many parts are not done.
+    int next;
+    int running;
+}
+
+// How many times a thread looks at a number before it goes to sleep: some tens of
+// microseconds.
+private const int hkl_crew_looks = 20000;
+
+// Where the crew is, once there is one, and whether a loop has it.
+private Cell<int> hkl_crew_place;
+private Cell<int> hkl_crew_taken;
+
+// A number of the crew, as a place for the atomic functions.
+private ptr<int> hkl_crew_at(ref int field) {
+    return (ref field) as ptr<int>;
+}
+
+// The numbers of part `k` of a loop start here; part `k` ends where `k + 1` starts.
+private int hkl_part_from(ref HklCrew crew, copy int k) {
+    mut int extra = copy k;
+    if extra > crew.longer {
+        extra = copy crew.longer;
+    }
+    return crew.low + k * crew.size + extra;
+}
+
+// Waits while the number at `place` is `value` (`while_same`), or until it is: looks
+// for a while, then sleeps at the lock of the crew. Whoever changes it wakes the
+// sleepers.
+private void hkl_crew_wait(ref HklCrew crew, copy ptr<int> place, copy int value, copy bool while_same) {
+    mut int looks = 0;
+    while (atomic_load(copy place) == value) == while_same {
+        if looks < hkl_crew_looks {
+            looks += 1;
+            continue;
+        }
+        hkl_sys_lock(copy crew.room);
+        atomic_add(hkl_crew_at(ref crew.sleeping), 1);
+        while (atomic_load(copy place) == value) == while_same {
+            hkl_sys_wait(copy crew.room);
+        }
+        atomic_add(hkl_crew_at(ref crew.sleeping), -1);
+        hkl_sys_unlock(copy crew.room);
+    }
+}
+
+// Wakes whoever sleeps at the lock of the crew, after a number they wait for changed.
+private void hkl_crew_wake(ref HklCrew crew) {
+    if atomic_load(hkl_crew_at(ref crew.sleeping)) > 0 {
+        hkl_sys_lock(copy crew.room);
+        hkl_sys_wake(copy crew.room);
+        hkl_sys_unlock(copy crew.room);
+    }
+}
+
+// What a thread of the crew does for as long as the program runs.
+private ptr<uint8> hkl_crew_run(copy ptr<uint8> given) {
+    ptr<HklCrew> crew = given as ptr<HklCrew>;
+    mut int seen = 0;
+    while true {
+        unsafe {
+            hkl_crew_wait(ref crew[0], hkl_crew_at(ref crew[0].round), copy seen, true);
+            seen = atomic_load(hkl_crew_at(ref crew[0].round));
+            while true {
+                int k = atomic_add(hkl_crew_at(ref crew[0].next), 1);
+                if k >= atomic_load(hkl_crew_at(ref crew[0].parts)) {
+                    break;
+                }
+                function<void(copy int, copy int)> work = copy crew[0].work;
+                int from = hkl_part_from(ref crew[0], copy k);
+                int to = hkl_part_from(ref crew[0], k + 1);
+                hkl_current_group = copy crew[0].owner;
+                work(copy from, copy to);
+                hkl_current_group = 0 as ptr<HklGroup>;
+                if atomic_add(hkl_crew_at(ref crew[0].running), -1) == 1 {
+                    hkl_crew_wake(ref crew[0]);
+                }
+            }
+        }
+    }
+    return 0 as ptr<uint8>;
+}
+
+// The crew, with at least `threads` threads; made the first time. Only the loop that
+// has the crew calls this.
+private ptr<HklCrew> hkl_crew(copy int threads) {
+    mut ptr<HklCrew> crew = atomic_load(hkl_at(ref hkl_crew_place)) as ptr<HklCrew>;
+    if (crew as int) == 0 {
+        // It lives as long as the program, so it is not memory the program allocated.
+        crew = unsafe { malloc(size_of::<HklCrew>() as uint64); } as ptr<HklCrew>;
+        ptr<uint8> room = unsafe { malloc(256); };
+        if (crew as int) == 0 || (room as int) == 0 {
+            hkl_stop("the threads of `invoke for` could not be made");
+        }
+        unsafe {
+            crew[0].room = hkl_sys_init(copy room);
+            crew[0].threads = 0;
+            crew[0].round = 0;
+            crew[0].sleeping = 0;
+            crew[0].work = hkl_part_none;
+            crew[0].owner = 0 as ptr<HklGroup>;
+            crew[0].low = 0;
+            crew[0].size = 0;
+            crew[0].longer = 0;
+            crew[0].parts = 0;
+            crew[0].next = 0;
+            crew[0].running = 0;
+        }
+        atomic_store(hkl_at(ref hkl_crew_place), crew as int);
+    }
+    while unsafe { crew[0].threads < threads; } {
+        hkl_thread_start(true, crew as ptr<uint8>, 0);
+        unsafe {
+            crew[0].threads = crew[0].threads + 1;
+        }
+    }
+    return crew;
+}
+
+// The body of no loop, what the crew holds before the first.
+private void hkl_part_none(copy int from, copy int to) {
+}
+
 // What `invoke for (int i in low..high) { ... }` calls. `work(from, to)` runs the
 // body for the numbers from `from` up to `to`. The range is split into parts of
 // nearly the same size, one for every thread but never more than there are numbers;
-// each part is a task of a group of its own, and this waits until all are done. The
-// group is in the group of the task that runs the loop: what stops that one stops
-// the parts.
+// the threads of the crew run them, and this waits until all are done. The parts are
+// in a group of their own, in the group of the task that runs the loop: what stops
+// that one stops the parts.
 public void hkl_parallel(copy function<void(copy int, copy int)> work, copy int low, copy int high) {
     if high <= low {
         return;
@@ -1581,22 +1765,48 @@ public void hkl_parallel(copy function<void(copy int, copy int)> work, copy int 
     int size = count / parts;
     int longer = count % parts;
     Group all = new Group();
-    mut int from = copy low;
-    for (int k in 0..parts) {
-        mut int to = from + size;
-        if k < longer {
-            to += 1;
+    if !atomic_replace(hkl_at(ref hkl_crew_taken), 0, 1) {
+        // Another loop has the crew: a thread for every part.
+        mut int from = copy low;
+        for (int k in 0..parts) {
+            mut int to = from + size;
+            if k < longer {
+                to += 1;
+            }
+            ptr<HklPart> part = hkl_alloc(size_of::<HklPart>()) as ptr<HklPart>;
+            unsafe {
+                part[0].work = copy work;
+                part[0].low = copy from;
+                part[0].high = copy to;
+            }
+            hkl_group_start(ref all, hkl_part_run, part as ptr<uint8>, 0);
+            from = copy to;
         }
-        ptr<HklPart> part = hkl_alloc(size_of::<HklPart>()) as ptr<HklPart>;
-        unsafe {
-            part[0].work = copy work;
-            part[0].low = copy from;
-            part[0].high = copy to;
-        }
-        hkl_group_start(ref all, hkl_part_run, part as ptr<uint8>, 0);
-        from = copy to;
+        (ref all).join();
+        return;
     }
-    (ref all).join();
+    ptr<HklCrew> crew = hkl_crew(copy parts);
+    // The parts are tasks that run at the same time as others, until they are done.
+    atomic_add(hkl_at(ref hkl_many), copy parts);
+    unsafe {
+        // No part of the last loop runs any more: the numbers are set for this one,
+        // `next` last, and then the round tells the threads.
+        crew[0].work = copy work;
+        crew[0].owner = copy all.state;
+        crew[0].low = copy low;
+        crew[0].size = copy size;
+        crew[0].longer = copy longer;
+        atomic_store(hkl_crew_at(ref crew[0].running), copy parts);
+        atomic_store(hkl_crew_at(ref crew[0].parts), copy parts);
+        atomic_store(hkl_crew_at(ref crew[0].next), 0);
+        atomic_add(hkl_crew_at(ref crew[0].round), 1);
+        hkl_crew_wake(ref crew[0]);
+        hkl_crew_wait(ref crew[0], hkl_crew_at(ref crew[0].running), 0, false);
+        // A thread that comes late finds no part to take.
+        atomic_store(hkl_crew_at(ref crew[0].parts), 0);
+    }
+    atomic_add(hkl_at(ref hkl_many), -parts);
+    atomic_store(hkl_at(ref hkl_crew_taken), 0);
 }
 
 // Whether the running task was asked to stop: its group, or one around it, was

@@ -1,0 +1,6 @@
+// `Vector` needs `import std::simd;`.
+
+int main() {
+    Vector<float32, 4> a;
+    return 0;
+}

@@ -843,10 +843,31 @@ private String declare_local(borrow Linker l, ref str name, copy Span span) {
 
 private void push_type_params(borrow Linker l, ref List<GenericParam> generics) {
     for (int i in 0..(ref generics).len()) {
-        if !generics[i].is_lifetime {
+        if generics[i].is_lifetime {
+            // Kept apart from the others by a `'` in front, which no name has: a lone
+            // lowercase generic argument is a lifetime if one of this name is declared.
+            (borrow l.type_params).push(format "'{generics[i].name}");
+        } else {
             (borrow l.type_params).push(new String(ref generics[i].name));
         }
     }
+}
+
+// What a lone lowercase generic argument stands for, if it is a number: a number
+// parameter in scope, or a constant that can be seen here, by its name inside the
+// compiler. `none` for a lifetime.
+private String? number_name(borrow Linker l, ref str name, copy Span span) {
+    if is_type_param(ref l, ref format "'{name}") {
+        return none;
+    }
+    if is_type_param(ref l, ref name) {
+        return new String(ref name);
+    }
+    int found = find_plain(borrow l, ref name, copy span, true, false);
+    if found >= 0 {
+        return internal_name(ref l, copy found);
+    }
+    return none;
 }
 
 private void cut_type_params(borrow Linker l, copy int length) {
@@ -1098,13 +1119,23 @@ private void link_type(borrow Linker l, borrow Type ty) {
             link_type(borrow l, borrow function_type.ret);
         }
         TypeKind::Primitive prim => {}
-        TypeKind::Lifetime name => {}
+        TypeKind::Lifetime name => { renamed = number_name(borrow l, ref name, copy span); }
+        TypeKind::Number number => {}
+        TypeKind::NumberNamed name => {
+            String found = constant_name(borrow l, ref name, copy span);
+            if !(ref found).equals(ref name) {
+                renamed = move found;
+            }
+        }
     }
     switch by renamed {
         some found => {
             String length = new String(ref found);
             ty.kind = switch by replace(borrow ty.kind, TypeKind::Tuple(new List<Type>())) {
                 TypeKind::ArrayNamed (held, old) => TypeKind::ArrayNamed(move held, move length),
+                // A lone lowercase name that is a number.
+                TypeKind::Lifetime old => TypeKind::NumberNamed(move length),
+                TypeKind::NumberNamed old => TypeKind::NumberNamed(move length),
                 default => TypeKind::Tuple(new List<Type>()),
             };
         }

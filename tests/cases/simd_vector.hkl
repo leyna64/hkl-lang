@@ -1,0 +1,127 @@
+// `Vector` of `std::simd`: lanes worked on all at once.
+
+import std::io;
+import std::simd;
+
+const int width = 4;
+
+void show(ref float32[4] values) {
+    for (float32 value in ref values) {
+        print_float(copy value as float);
+        print(" ");
+    }
+    println("");
+}
+
+// Generic over the type of the lanes and their number.
+Vector<T, lanes> twice<T: Add, const int lanes>(ref Vector<T, lanes> v) {
+    return v + v;
+}
+
+type Particle {
+    Vector<float32, 4> position;
+    Vector<float32, 4> speed;
+}
+
+int main() {
+    // Made from an array, and turned back into one.
+    Vector<float32, 4> a = [1.0, 2.0, 3.0, 4.0] as Vector<float32, width>;
+    Vector<float32, 4> b = [10, 20, 30, 40] as Vector<float32, 4>;
+    mut Vector<float32, 4> c = a + b * a;
+    show(ref (copy c as float32[4]));
+    // One lane read and set; `+=` on the whole vector.
+    c[2] = 0.5;
+    c += a;
+    show(ref (copy c as float32[4]));
+    print_float(c[3] as float);
+    println("");
+
+    // Whole numbers: division goes toward zero, as for single numbers.
+    Vector<int32, 8> i = [1, 2, 3, 4, 5, 6, 7, 8] as Vector<int32, 8>;
+    Vector<int32, 8> j = -(i * i) / ([2; 8] as Vector<int32, 8>);
+    int32[8] k = j as int32[8];
+    for (int32 x in ref k) {
+        print_int(copy x as int);
+        print(" ");
+    }
+    println("");
+    Vector<int64, 2> q = ([-10, 7] as Vector<int64, 2>) / ([-1, 2] as Vector<int64, 2>);
+    Vector<int64, 2> r = ([-10, 7] as Vector<int64, 2>) % ([-1, 2] as Vector<int64, 2>);
+    print_int(q[0] + q[1] + r[0] + r[1]);
+    println("");
+
+    // `as` between vectors converts every lane.
+    Vector<float64, 8> d = i as Vector<float64, 8>;
+    print_float(copy d[7]);
+    println("");
+    Vector<int32, 4> truncated = ([1.9, -1.9, 2.5, 0.0] as Vector<float32, 4>) as Vector<int32, 4>;
+    print_int(truncated[0] as int + truncated[1] as int + truncated[2] as int);
+    println("");
+    Vector<bool, 4> some = [false, true, false, true] as Vector<bool, 4>;
+    Vector<uint8, 4> numbers = some as Vector<uint8, 4>;
+    print_int(numbers[1] as int + numbers[3] as int);
+    println("");
+
+    // `==` and `!=` compare whole vectors.
+    bool same = a == ([1.0, 2.0, 3.0, 4.0] as Vector<float32, 4>);
+    if same && a != b {
+        println("equal works");
+    }
+
+    // Masks: `bool` lanes, with `!`, `&`, `|` and `^`.
+    Vector<bool, 4> mask = [true, false, true, false] as Vector<bool, 4>;
+    Vector<bool, 4> flipped = !mask & ([true, true, false, false] as Vector<bool, 4>);
+    Vector<bool, 4> either = mask | flipped;
+    Vector<bool, 4> one = mask ^ ([true, true, true, true] as Vector<bool, 4>);
+    bool[4] bits = flipped as bool[4];
+    for (bool bit in ref bits) {
+        print(if bit { "1"; } else { "0"; });
+    }
+    print(" ");
+    print(if either[0] && either[1] && either[2] && !either[3] { "yes"; } else { "no"; });
+    print(" ");
+    print(if one == flipped | ([false, false, false, true] as Vector<bool, 4>) { "yes"; } else { "no"; });
+    println("");
+
+    // Bits of whole numbers.
+    Vector<uint8, 16> bytes = [255; 16] as Vector<uint8, 16>;
+    Vector<uint8, 16> shifted = bytes >> ([4; 16] as Vector<uint8, 16>);
+    Vector<int16, 2> signed = ([-64, 64] as Vector<int16, 2>) >> ([2, 2] as Vector<int16, 2>);
+    Vector<uint32, 2> inverted = ~([0, 1] as Vector<uint32, 2>);
+    print_int(shifted[0] as int);
+    print(" ");
+    print_int(signed[0] as int + signed[1] as int);
+    print(" ");
+    print_int(inverted[1] as int);
+    println("");
+
+    // The size is that of the lanes; a `bool` lane takes a byte.
+    print_int(size_of::<Vector<float32, 4>>() + size_of::<Vector<bool, 16>>() + size_of::<Vector<float64, 8>>());
+    println("");
+
+    // Generic code, fields, and comparing values that hold vectors.
+    Vector<int32, 8> doubled = twice(ref i);
+    Vector<float64, 2> halves = twice(ref ([0.25, 0.5] as Vector<float64, 2>));
+    print_int(doubled[7] as int);
+    print(" ");
+    print_float(copy halves[1]);
+    println("");
+    mut Particle p = new Particle([0.0; 4] as Vector<float32, 4>, [1.0, 2.0, 3.0, 4.0] as Vector<float32, 4>);
+    for (int step in 0..3) {
+        p.position += p.speed;
+    }
+    print_float(p.position[3] as float);
+    println("");
+    Particle copied = copy p;
+    if copied == p {
+        println("same particle");
+    }
+    // One lane of every size of vector.
+    Vector<int8, 64> many = [1; 64] as Vector<int8, 64>;
+    Vector<float32, 1> single = [2.5] as Vector<float32, 1>;
+    print_int((many + many)[63] as int);
+    print(" ");
+    print_float((single * single)[0] as float);
+    println("");
+    return 0;
+}

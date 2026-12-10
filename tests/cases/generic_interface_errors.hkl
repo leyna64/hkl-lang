@@ -1,0 +1,41 @@
+// What is said when a generic argument cannot follow from a bound: the type
+// implements the interface in two ways, or not at all. Written out, it is fine.
+
+import std::list;
+
+interface Seq<T> {
+    int count(ref self);
+    ref T get(ref self, copy int index);
+}
+
+type Twice {
+    List<int> numbers;
+    List<bool> flags;
+}
+
+extend Twice with Seq<int> {
+    int count(ref self) { return (ref self.numbers).len(); }
+    ref int get(ref self, copy int index) { return self.numbers[index]; }
+}
+
+extend Twice with Seq<bool> {
+    int count(ref self) { return (ref self.flags).len(); }
+    ref bool get(ref self, copy int index) { return self.flags[index]; }
+}
+
+type Plain {
+    int n;
+}
+
+int count_of<T, S: Seq<T>>(ref S s) {
+    return (ref s).count();
+}
+
+int main() {
+    Twice t = new Twice(new List<int>(), new List<bool>());
+    int a = count_of(ref t);
+    int c = count_of::<int, Twice>(ref t);
+    Plain p = new Plain(1);
+    int b = count_of(ref p);
+    return 0;
+}

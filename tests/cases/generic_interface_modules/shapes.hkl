@@ -1,0 +1,51 @@
+import std::list;
+
+public interface Assoc<K, V> {
+    int size(ref self);
+    ref V lookup(ref self, ref K key);
+    ref K key_at(ref self, copy int index);
+
+    bool has_key(ref self, ref K key) {
+        for (int i in 0..(ref self).size()) {
+            if (ref self).key_at(copy i) == key {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+public type Pairs<K, V> {
+    public List<K> keys;
+    public List<V> values;
+}
+
+extend<K, V> Pairs<K, V> with Assoc<K, V> {
+    int size(ref self) { return (ref self.keys).len(); }
+    ref V lookup(ref self, ref K key) {
+        for (int i in 0..(ref self.keys).len()) {
+            if self.keys[i] == key {
+                return self.values[i];
+            }
+        }
+        return self.values[0];
+    }
+    ref K key_at(ref self, copy int index) { return self.keys[index]; }
+}
+
+public interface Seq<T> {
+    int count(ref self);
+    ref T get(ref self, copy int index);
+    T first_copy(ref self) {
+        return copy (ref self).get(0);
+    }
+}
+
+public type Wrap {
+    public List<int> items;
+}
+
+extend Wrap with Seq<int> {
+    int count(ref self) { return (ref self.items).len(); }
+    ref int get(ref self, copy int index) { return self.items[index]; }
+}

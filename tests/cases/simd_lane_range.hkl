@@ -1,0 +1,10 @@
+// A lane index is checked while the program runs when it is not a constant.
+
+import std::simd;
+
+int main() {
+    Vector<float32, 4> a = [1.0, 2.0, 3.0, 4.0] as Vector<float32, 4>;
+    int i = 4;
+    float32 x = copy a[i];
+    return 0;
+}

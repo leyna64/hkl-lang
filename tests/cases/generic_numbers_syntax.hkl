@@ -1,0 +1,9 @@
+// A number parameter is written `const int name`.
+
+type Lanes<T, const float count> {
+    T value;
+}
+
+int main() {
+    return 0;
+}

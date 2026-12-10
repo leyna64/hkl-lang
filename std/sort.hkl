@@ -1,0 +1,513 @@
+// `std::sort`: putting elements in order, and finding them in elements that are in
+// order.
+//
+// Everything works on slices: an array, a part of one, or what a container gives
+// with `as_slice` and `as_mut_slice` (`List`, and anything `Contiguous`). Containers
+// that can be sorted where they are implement `Sortable` and have the methods too:
+// `(borrow names).sort_by(shorter)`.
+//
+// How elements are ordered is an `Order<T>`: `Natural` for the order of `<`,
+// `Descending` for the other way round, `ByFunction` for a function that compares,
+// `ByKey` for the order of a key. A type of your own that implements `Order<T>`
+// works as well. The code is generated once for every order, so the natural order
+// compares directly, without a call.
+//
+//   sort(borrow xs)                 fastest; equal elements may change places
+//   stable_sort(borrow xs)          equal elements keep their places
+//   sort_with(borrow xs, ref order) and stable_sort_with: any order
+//   sort_by(borrow xs, less)        with a function: `less(a, b)` says whether a goes first
+//   sort_by_key(borrow xs, key)     by a key that can be ordered
+//   select_nth(borrow xs, n)        puts the element that belongs at `n` there,
+//                                   smaller ones before it, larger ones after
+//   is_sorted, lower_bound, upper_bound, binary_search, reverse
+
+import std::container;
+
+// How two elements are ordered: whether `first` belongs before `second`. Equal
+// elements belong before neither.
+public interface Order<T> {
+    bool less(ref self, ref T first, ref T second);
+}
+
+// The order of `<`.
+public type Natural<T> {
+}
+
+extend<T: Ordered> Natural<T> {
+    public Natural<T> new() {
+        return Natural<T> {};
+    }
+}
+
+extend<T: Ordered> Natural<T> with Order<T> {
+    bool less(ref self, ref T first, ref T second) {
+        return first < second;
+    }
+}
+
+// Largest first.
+public type Descending<T> {
+}
+
+extend<T: Ordered> Descending<T> {
+    public Descending<T> new() {
+        return Descending<T> {};
+    }
+}
+
+extend<T: Ordered> Descending<T> with Order<T> {
+    bool less(ref self, ref T first, ref T second) {
+        return second < first;
+    }
+}
+
+// The order a function describes: `less(a, b)` says whether `a` belongs before `b`.
+public type ByFunction<T> {
+    private function<bool(ref T, ref T)> less;
+}
+
+extend<T> ByFunction<T> {
+    public ByFunction<T> new(copy function<bool(ref T, ref T)> less) {
+        return ByFunction<T> { less = copy less; };
+    }
+}
+
+extend<T> ByFunction<T> with Order<T> {
+    bool less(ref self, ref T first, ref T second) {
+        return (self.less)(ref first, ref second);
+    }
+}
+
+// The order of a key that is worked out for each element.
+public type ByKey<T, K> {
+    private function<K(ref T)> key;
+}
+
+extend<T, K: Ordered> ByKey<T, K> {
+    public ByKey<T, K> new(copy function<K(ref T)> key) {
+        return ByKey<T, K> { key = copy key; };
+    }
+}
+
+extend<T, K: Ordered> ByKey<T, K> with Order<T> {
+    bool less(ref self, ref T first, ref T second) {
+        K a = (self.key)(ref first);
+        K b = (self.key)(ref second);
+        return a < b;
+    }
+}
+
+// ----- sorting -----
+
+// Below this many elements, sorting by insertion is quicker than splitting.
+private const int insertion_limit = 20;
+
+// Runs of this many elements are sorted by insertion before a stable sort merges them.
+private const int run_length = 32;
+
+// Where the elements of a slice are. Only for slices with elements.
+private ptr<T> start_of<T>(ref T[] items) {
+    return (ref items[0]) as ptr<T>;
+}
+
+private void swap_places<T>(copy ptr<T> data, copy int a, copy int b) {
+    unsafe {
+        T held = move data[a];
+        data[a] = move data[b];
+        data[b] = move held;
+    }
+}
+
+// Sorts `data[low..high]` by insertion: each element moves down past the larger ones
+// before it. Stable.
+private void insertion_sort<T, O: Order<T>>(copy ptr<T> data, copy int low, copy int high, ref O order) {
+    for (int i in low + 1..high) {
+        unsafe {
+            if !(ref order).less(ref data[i], ref data[i - 1]) {
+                continue;
+            }
+            T held = move data[i];
+            data[i] = move data[i - 1];
+            mut int j = i - 1;
+            while j > low && (ref order).less(ref held, ref data[j - 1]) {
+                data[j] = move data[j - 1];
+                j -= 1;
+            }
+            data[j] = move held;
+        }
+    }
+}
+
+// Puts the median of the first, middle and last element of `data[low..high]` at
+// `low`, where it divides the rest.
+private void choose_pivot<T, O: Order<T>>(copy ptr<T> data, copy int low, copy int high, ref O order) {
+    int middle = low + (high - low) / 2;
+    int last = high - 1;
+    unsafe {
+        if (ref order).less(ref data[middle], ref data[low]) {
+            swap_places(copy data, copy middle, copy low);
+        }
+        if (ref order).less(ref data[last], ref data[middle]) {
+            swap_places(copy data, copy last, copy middle);
+            if (ref order).less(ref data[middle], ref data[low]) {
+                swap_places(copy data, copy middle, copy low);
+            }
+        }
+    }
+    swap_places(copy data, copy low, copy middle);
+}
+
+// Divides `data[low..high]` around the element at `low`: what belongs before it goes
+// to the left, what belongs after it to the right, and it ends up between them.
+// Gives its place. Elements equal to it stop both sides, so that many equal elements
+// still divide evenly.
+private int divide<T, O: Order<T>>(copy ptr<T> data, copy int low, copy int high, ref O order) {
+    mut int i = low + 1;
+    mut int j = high - 1;
+    unsafe {
+        while true {
+            while i <= j && (ref order).less(ref data[i], ref data[low]) {
+                i += 1;
+            }
+            while i <= j && (ref order).less(ref data[low], ref data[j]) {
+                j -= 1;
+            }
+            if i >= j {
+                break;
+            }
+            swap_places(copy data, copy i, copy j);
+            i += 1;
+            j -= 1;
+        }
+    }
+    swap_places(copy data, copy low, copy j);
+    return j;
+}
+
+// Moves the element at `root` down the heap in `data[low..high]` until neither of its
+// two children belongs after it.
+private void sift_down<T, O: Order<T>>(copy ptr<T> data, copy int low, copy int high, copy int root, ref O order) {
+    mut int node = copy root;
+    int count = high - low;
+    while node * 2 + 1 < count {
+        mut int child = node * 2 + 1;
+        unsafe {
+            if child + 1 < count && (ref order).less(ref data[low + child], ref data[low + child + 1]) {
+                child += 1;
+            }
+            if !(ref order).less(ref data[low + node], ref data[low + child]) {
+                return;
+            }
+        }
+        swap_places(copy data, low + node, low + child);
+        node = copy child;
+    }
+}
+
+// Sorts `data[low..high]` as a heap: slower than dividing, but never more than
+// n log n steps. What sorting falls back to when dividing goes badly.
+private void heap_sort<T, O: Order<T>>(copy ptr<T> data, copy int low, copy int high, ref O order) {
+    int count = high - low;
+    mut int start = count / 2;
+    while start > 0 {
+        start -= 1;
+        sift_down(copy data, copy low, copy high, copy start, ref order);
+    }
+    mut int end = copy high;
+    while end - low > 1 {
+        end -= 1;
+        swap_places(copy data, copy low, copy end);
+        sift_down(copy data, copy low, copy end, 0, ref order);
+    }
+}
+
+// Introsort: divides around the median of three, sorts small parts by insertion, and
+// switches to heap sort for a part that was divided too often.
+private void intro_sort<T, O: Order<T>>(copy ptr<T> data, copy int start, copy int stop, copy int depth, ref O order) {
+    mut int low = copy start;
+    mut int high = copy stop;
+    mut int budget = copy depth;
+    while high - low > insertion_limit {
+        if budget == 0 {
+            heap_sort(copy data, copy low, copy high, ref order);
+            return;
+        }
+        budget -= 1;
+        choose_pivot(copy data, copy low, copy high, ref order);
+        int middle = divide(copy data, copy low, copy high, ref order);
+        // The smaller side is sorted by calling, the larger one by going round again,
+        // so that the calls never go deeper than log n.
+        if middle - low < high - middle - 1 {
+            intro_sort(copy data, copy low, copy middle, copy budget, ref order);
+            low = middle + 1;
+        } else {
+            intro_sort(copy data, middle + 1, copy high, copy budget, ref order);
+            high = copy middle;
+        }
+    }
+    insertion_sort(copy data, copy low, copy high, ref order);
+}
+
+// Twice the number of times `count` can be halved: how often dividing may go badly.
+private int depth_for(copy int count) {
+    mut int depth = 0;
+    mut int n = copy count;
+    while n > 1 {
+        depth += 2;
+        n = n / 2;
+    }
+    return depth;
+}
+
+// Sorts in the order `order` describes. Equal elements may change places.
+public void sort_with<T, O: Order<T>>(borrow T[] items, move O order) {
+    int count = (ref items).len();
+    if count < 2 {
+        return;
+    }
+    intro_sort(start_of(ref items), 0, copy count, depth_for(copy count), ref order);
+}
+
+// Sorts in the order of `<`. Equal elements may change places.
+public void sort<T: Ordered>(borrow T[] items) {
+    sort_with(borrow items, new Natural<T>());
+}
+
+// Sorts in the order `less` describes: `less(a, b)` says whether `a` goes first.
+public void sort_by<T>(borrow T[] items, copy function<bool(ref T, ref T)> less) {
+    sort_with(borrow items, new ByFunction<T>(copy less));
+}
+
+// Sorts in the order of a key worked out for each element.
+public void sort_by_key<T, K: Ordered>(borrow T[] items, copy function<K(ref T)> key) {
+    sort_with(borrow items, new ByKey<T, K>(copy key));
+}
+
+// Merges the two sorted runs `from[low..middle]` and `from[middle..high]` into
+// `to[low..high]`, moving the elements. On a tie the left run goes first.
+private void merge_runs<T, O: Order<T>>(copy ptr<T> from, copy ptr<T> to, copy int low, copy int middle, copy int high, ref O order) {
+    mut int left = copy low;
+    mut int right = copy middle;
+    mut int out = copy low;
+    unsafe {
+        while left < middle && right < high {
+            if (ref order).less(ref from[right], ref from[left]) {
+                to[out] = move from[right];
+                right += 1;
+            } else {
+                to[out] = move from[left];
+                left += 1;
+            }
+            out += 1;
+        }
+        while left < middle {
+            to[out] = move from[left];
+            left += 1;
+            out += 1;
+        }
+        while right < high {
+            to[out] = move from[right];
+            right += 1;
+            out += 1;
+        }
+    }
+}
+
+// Sorts in the order `order` describes; equal elements keep the order they had. It
+// needs room for a copy of the elements while it works.
+public void stable_sort_with<T, O: Order<T>>(borrow T[] items, move O order) {
+    int count = (ref items).len();
+    if count < 2 {
+        return;
+    }
+    ptr<T> data = start_of(ref items);
+    mut int low = 0;
+    while low < count {
+        int high = if low + run_length < count { low + run_length; } else { copy count; };
+        insertion_sort(copy data, copy low, copy high, ref order);
+        low = copy high;
+    }
+    if count <= run_length {
+        return;
+    }
+    // The runs are merged back and forth between the slice and a second block,
+    // doubling in length each time.
+    ptr<T> spare = hkl_mem_alloc(count * size_of::<T>()) as ptr<T>;
+    mut ptr<T> from = copy data;
+    mut ptr<T> to = copy spare;
+    mut int width = copy run_length;
+    while width < count {
+        mut int start = 0;
+        while start < count {
+            int middle = if start + width < count { start + width; } else { copy count; };
+            int end = if start + 2 * width < count { start + 2 * width; } else { copy count; };
+            merge_runs(copy from, copy to, copy start, copy middle, copy end, ref order);
+            start = copy end;
+        }
+        ptr<T> was = copy from;
+        from = copy to;
+        to = copy was;
+        width = width * 2;
+    }
+    // The elements end up in `from`: back into the slice if that is the spare block.
+    if from as int != data as int {
+        unsafe {
+            for (int i in 0..count) {
+                data[i] = move from[i];
+            }
+        }
+    }
+    hkl_mem_free(spare as ptr<uint8>);
+}
+
+// Sorts in the order of `<`; equal elements keep the order they had.
+public void stable_sort<T: Ordered>(borrow T[] items) {
+    stable_sort_with(borrow items, new Natural<T>());
+}
+
+// Sorts in the order `less` describes; equal elements keep the order they had.
+public void stable_sort_by<T>(borrow T[] items, copy function<bool(ref T, ref T)> less) {
+    stable_sort_with(borrow items, new ByFunction<T>(copy less));
+}
+
+// Sorts by a key worked out for each element; equal keys keep the order they had.
+public void stable_sort_by_key<T, K: Ordered>(borrow T[] items, copy function<K(ref T)> key) {
+    stable_sort_with(borrow items, new ByKey<T, K>(copy key));
+}
+
+// Puts the element that belongs at place `n` there, with everything that belongs
+// before it on its left and everything after it on its right, in no particular
+// order. Quicker than sorting when only one place matters, like the median.
+public void select_nth_with<T, O: Order<T>>(borrow T[] items, copy int n, move O order) {
+    int count = (ref items).len();
+    if n < 0 || n >= count {
+        panic("select_nth: the place is not in the slice");
+    }
+    ptr<T> data = start_of(ref items);
+    mut int low = 0;
+    mut int high = copy count;
+    while high - low > insertion_limit {
+        choose_pivot(copy data, copy low, copy high, ref order);
+        int middle = divide(copy data, copy low, copy high, ref order);
+        if middle == n {
+            return;
+        }
+        if n < middle {
+            high = copy middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    insertion_sort(copy data, copy low, copy high, ref order);
+}
+
+public void select_nth<T: Ordered>(borrow T[] items, copy int n) {
+    select_nth_with(borrow items, copy n, new Natural<T>());
+}
+
+// ----- elements in order -----
+
+// Whether every element is in its place in the order `order` describes.
+public bool is_sorted_with<T, O: Order<T>>(ref T[] items, ref O order) {
+    for (int i in 1..(ref items).len()) {
+        if (ref order).less(ref items[i], ref items[i - 1]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+public bool is_sorted<T: Ordered>(ref T[] items) {
+    Natural<T> order = new Natural<T>();
+    return is_sorted_with(ref items, ref order);
+}
+
+// The first place in sorted `items` whose element does not belong before `value`:
+// where `value` would go, before any equal ones.
+public int lower_bound_with<T, O: Order<T>>(ref T[] items, ref T value, ref O order) {
+    mut int low = 0;
+    mut int high = (ref items).len();
+    while low < high {
+        int middle = low + (high - low) / 2;
+        if (ref order).less(ref items[middle], ref value) {
+            low = middle + 1;
+        } else {
+            high = copy middle;
+        }
+    }
+    return low;
+}
+
+public int lower_bound<T: Ordered>(ref T[] items, ref T value) {
+    Natural<T> order = new Natural<T>();
+    return lower_bound_with(ref items, ref value, ref order);
+}
+
+// The first place in sorted `items` whose element belongs after `value`: where
+// `value` would go, after any equal ones.
+public int upper_bound_with<T, O: Order<T>>(ref T[] items, ref T value, ref O order) {
+    mut int low = 0;
+    mut int high = (ref items).len();
+    while low < high {
+        int middle = low + (high - low) / 2;
+        if (ref order).less(ref value, ref items[middle]) {
+            high = copy middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return low;
+}
+
+public int upper_bound<T: Ordered>(ref T[] items, ref T value) {
+    Natural<T> order = new Natural<T>();
+    return upper_bound_with(ref items, ref value, ref order);
+}
+
+// A place in sorted `items` that holds an element equal to `value`, or `none`.
+public int? binary_search_with<T, O: Order<T>>(ref T[] items, ref T value, ref O order) {
+    int at = lower_bound_with(ref items, ref value, ref order);
+    if at < (ref items).len() && !(ref order).less(ref value, ref items[at]) {
+        return at;
+    }
+    return none;
+}
+
+public int? binary_search<T: Ordered>(ref T[] items, ref T value) {
+    Natural<T> order = new Natural<T>();
+    return binary_search_with(ref items, ref value, ref order);
+}
+
+// Puts the elements in the opposite order.
+public void reverse<T>(borrow T[] items) {
+    int count = (ref items).len();
+    if count < 2 {
+        return;
+    }
+    ptr<T> data = start_of(ref items);
+    mut int low = 0;
+    mut int high = count - 1;
+    while low < high {
+        swap_places(copy data, copy low, copy high);
+        low += 1;
+        high -= 1;
+    }
+}
+
+// ----- containers that can be sorted -----
+
+// A container whose elements can be put in order where they are. It has every
+// sorting of this module as a method.
+public interface Sortable<T>: Contiguous<T> {
+    void sort_by(borrow self, copy function<bool(ref T, ref T)> less) {
+        sort_by(borrow (borrow self).as_mut_slice(), copy less);
+    }
+
+    void stable_sort_by(borrow self, copy function<bool(ref T, ref T)> less) {
+        stable_sort_by(borrow (borrow self).as_mut_slice(), copy less);
+    }
+
+    void reverse(borrow self) {
+        reverse(borrow (borrow self).as_mut_slice());
+    }
+}

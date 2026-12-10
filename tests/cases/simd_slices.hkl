@@ -1,0 +1,153 @@
+// The pieces of std::simd and the helpers that work on whole slices, on slices of
+// every length around the number of lanes, so that the part left over is tested too.
+import std::io;
+import std::list;
+import std::string;
+import std::simd;
+
+List<float32> floats(copy int count, copy int seed) {
+    mut List<float32> out = new List<float32>();
+    for (int i in 0..count) {
+        (borrow out).push(((i * 7 + seed) % 23) as float32 * 0.25 - 2.0);
+    }
+    return out;
+}
+
+List<int> ints(copy int count, copy int seed) {
+    mut List<int> out = new List<int>();
+    for (int i in 0..count) {
+        (borrow out).push((i * 13 + seed) % 31 - 15);
+    }
+    return out;
+}
+
+// The same work one element at a time, to compare with.
+int plainSum(ref int[] items) {
+    mut int total = 0;
+    for (int x in ref items) {
+        total += x;
+    }
+    return total;
+}
+
+int plainDot(ref int[] a, ref int[] b) {
+    mut int total = 0;
+    for (int i in 0..(ref a).len()) {
+        total += a[i] * b[i];
+    }
+    return total;
+}
+
+// The lanes of a vector, as text.
+String lanesOf<T: Show, const int lanes>(copy Vector<T, lanes> v) {
+    mut String out = new String("");
+    for (int i in 0..lanes) {
+        if i > 0 {
+            (borrow out).push_str(" ");
+        }
+        (borrow out).push_str(ref format "{v[i]}");
+    }
+    return out;
+}
+
+void pieces() {
+    Vector<float32, 4> a = [1.0, 5.0, 3.0, 7.0] as Vector<float32, 4>;
+    Vector<float32, 4> b = [2.0, 4.0, 3.0, 8.0] as Vector<float32, 4>;
+    println(ref format "less {lanesOf(less_lanes(copy a, copy b))}");
+    println(ref format "greater {lanesOf(greater_lanes(copy a, copy b))}");
+    println(ref format "equal {lanesOf(equal_lanes(copy a, copy b))}");
+    println(ref format "min {lanesOf(lane_min(copy a, copy b))}");
+    println(ref format "max {lanesOf(lane_max(copy a, copy b))}");
+    println(ref format "select {lanesOf(select(less_lanes(copy a, copy b), copy a, splat::<float32, 4>(0.0)))}");
+    println(ref format "lane sum {lane_sum(copy a)}, smallest {lane_smallest(copy a)}, largest {lane_largest(copy a)}");
+    println(ref format "any {any_lane(less_lanes(copy a, copy b))}, all {all_lanes(less_lanes(copy a, copy b))}");
+
+    mut List<int> xs = ints(10, 0);
+    Vector<int, 4> four = load::<int, 4>(ref (ref xs).as_slice(), 3);
+    println(ref format "loaded {lanesOf(copy four)}");
+    store(borrow (borrow xs).as_mut_slice(), 6, four * splat::<int, 4>(10));
+    println(ref format "stored {lanesOf(load::<int, 8>(ref (ref xs).as_slice(), 2))}");
+}
+
+void slices() {
+    mut bool good = true;
+    for (int count in 0..40) {
+        List<int> a = ints(copy count, 3);
+        List<int> b = ints(copy count, 11);
+        if sum((ref a).as_slice()) != plainSum((ref a).as_slice()) {
+            println(ref format "sum differs at {count}");
+            good = false;
+        }
+        if dot((ref a).as_slice(), (ref b).as_slice()) != plainDot((ref a).as_slice(), (ref b).as_slice()) {
+            println(ref format "dot differs at {count}");
+            good = false;
+        }
+        mut List<int> c = deep a;
+        add_into((borrow c).as_mut_slice(), (ref b).as_slice());
+        mut List<int> d = deep a;
+        sub_into((borrow d).as_mut_slice(), (ref b).as_slice());
+        mut List<int> e = deep a;
+        mul_into((borrow e).as_mut_slice(), (ref b).as_slice());
+        mut List<int> f = deep a;
+        mul_add_into((borrow f).as_mut_slice(), (ref b).as_slice(), 3);
+        mut List<int> g = deep a;
+        scale((borrow g).as_mut_slice(), -2);
+        mut List<int> h = deep a;
+        clamp_all((borrow h).as_mut_slice(), -5, 6);
+        mut List<int> k = deep a;
+        fill((borrow k).as_mut_slice(), 9);
+        mut int low = 1000;
+        mut int high = -1000;
+        for (int i in 0..count) {
+            int x = copy a[i];
+            int y = copy b[i];
+            mut int clamped = copy x;
+            if clamped < -5 {
+                clamped = -5;
+            } else if clamped > 6 {
+                clamped = 6;
+            }
+            if c[i] != x + y || d[i] != x - y || e[i] != x * y || f[i] != x + y * 3 || g[i] != x * -2 || h[i] != clamped || k[i] != 9 {
+                println(ref format "element {i} of {count} differs");
+                good = false;
+            }
+            if x < low {
+                low = copy x;
+            }
+            if x > high {
+                high = copy x;
+            }
+        }
+        int? smallest = min_of((ref a).as_slice());
+        int? largest = max_of((ref a).as_slice());
+        if count == 0 {
+            if smallest != none || largest != none {
+                println(ref format "an empty slice has a smallest element");
+                good = false;
+            }
+        } else if smallest != low || largest != high {
+            println(ref format "min or max differs at {count}");
+            good = false;
+        }
+    }
+    println(ref format "whole-slice helpers on 0 to 39 elements agree: {good}");
+
+    // Floats: the order of adding differs only in `sum` and `dot`; these numbers are
+    // quarters, so every order gives the same.
+    List<float32> xs = floats(37, 5);
+    List<float32> ys = floats(37, 9);
+    println(ref format "float sum {sum((ref xs).as_slice())}, dot {dot((ref xs).as_slice(), (ref ys).as_slice())}");
+    println(ref format "float min {switch by min_of((ref xs).as_slice()) { some n => n, none => 0.0, }}, max {switch by max_of((ref xs).as_slice()) { some n => n, none => 0.0, }}");
+    mut List<float32> zs = deep xs;
+    mul_add_into((borrow zs).as_mut_slice(), (ref ys).as_slice(), 0.5);
+    println(ref format "first and last after mul_add_into: {zs[0]} {zs[36]}");
+
+    List<float64> wide = new List<float64>();
+    println(ref format "sum of no float64 {sum((ref wide).as_slice())}");
+}
+
+int main() {
+    pieces();
+    slices();
+    return 0;
+}

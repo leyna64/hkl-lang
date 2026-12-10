@@ -1,0 +1,20 @@
+// `steady_us` only goes forward, and counts in microseconds.
+
+import std::io;
+import std::string;
+import std::time;
+
+int main() {
+    int first = steady_us();
+    int wall = now_ms();
+    mut int spin = 0;
+    while now_ms() - wall < 20 {
+        spin += 1;
+    }
+    int second = steady_us();
+    int took = second - first;
+    println(ref format "forward: {second >= first}");
+    // 20 milliseconds of the other clock are about 20000 microseconds of this one.
+    println(ref format "in microseconds: {took >= 15000 && took < 2000000}");
+    return 0;
+}

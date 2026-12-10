@@ -465,7 +465,7 @@ private void the_standard_library_is_imported_from_the_compiler(borrow Tally t) 
         (borrow found).push_str(ref format "{name}:{embedded} ");
     }
     println(ref format "    std imports: {found}");
-    expect(borrow t, (ref found).equals("std/text.hkl:true std/math.hkl:true std/string.hkl:true std/io.hkl:true std/list.hkl:true "), "std: imports");
+    expect(borrow t, (ref found).equals("std/text.hkl:true std/math.hkl:true std/string.hkl:true std/io.hkl:true std/list.hkl:true std/container.hkl:true std/sort.hkl:true "), "std: imports");
     // Without the import the name is unknown, and a module that does not exist is named.
     LspAnalysis b = alone(ref replaced(ref src, "import std::text;\n", ""));
     show(ref b);

@@ -1,0 +1,40 @@
+// A set of parts with a field that is not a part: `auto` says which field.
+
+interface Part {
+    void update(borrow self) {}
+}
+
+interface Parts {
+    void update(borrow self);
+    void each(borrow self, copy function<void(borrow Part)> visit);
+
+    auto void update(borrow self) {
+        for field in self {
+            (borrow field.value).update();
+        }
+    }
+
+    auto void each(borrow self, copy function<void(borrow Part)> visit) {
+        for field in self {
+            visit(borrow field.value);
+        }
+    }
+}
+
+type Wheel {
+    int turns;
+}
+
+extend Wheel with Part {
+}
+
+type Broken {
+    Wheel wheel;
+    int serial;
+}
+
+extend Broken with Parts auto;
+
+int main() {
+    return 0;
+}

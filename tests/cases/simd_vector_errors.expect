@@ -1,0 +1,103 @@
+check: 1
+--- messages
+tests/cases/simd_vector_errors.hkl:8:12: error: `T` has no `+` here: add the bound `T: Add`
+   |
+ 8 |     return v + v;
+   |            ^^^^^
+
+tests/cases/simd_vector_errors.hkl:12:5: error: a `Vector` has 1, 2, 4, 8, 16, 32 or 64 lanes, not 3
+    |
+ 12 |     Vector<float32, 3> a;
+    |     ^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:13:5: error: the lanes of a `Vector` are whole numbers, `float32`, `float64` or `bool`, not `float16`
+    |
+ 13 |     Vector<float16, 4> b;
+    |     ^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:14:5: error: the lanes of a `Vector` are whole numbers, `float32`, `float64` or `bool`, not `Point`
+    |
+ 14 |     Vector<Point, 4> c;
+    |     ^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:15:5: error: a `Vector` has 1, 2, 4, 8, 16, 32 or 64 lanes, not 128
+    |
+ 15 |     Vector<float32, 128> d;
+    |     ^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:16:5: error: the first generic argument of `Vector` is a type, not the number `4`
+    |
+ 16 |     Vector<4, float32> e;
+    |     ^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:16:5: error: the second generic argument of `Vector` is a number, like `4` or a constant, not `float32`
+    |
+ 16 |     Vector<4, float32> e;
+    |     ^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:17:5: error: the second generic argument of `Vector` is a number, like `4` or a constant, not `float32`
+    |
+ 17 |     Vector<float32, float32> f;
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:18:28: error: a `Vector<float32, 4>` is made from an array of 4 values, but this one has 3
+    |
+ 18 |     Vector<float32, 4> g = [1.0, 2.0, 3.0] as Vector<float32, 4>;
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:19:26: error: the lanes of a `Vector<int32, 4>` are `int32`, but the array holds `decimal number`: convert the values with `as` first
+    |
+ 19 |     Vector<int32, 4> h = [1.5, 2.0, 3.0, 4.0] as Vector<int32, 4>;
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:21:24: error: there is no lane 4 in a `Vector<float32, 4>`: its lanes are 0 to 3
+    |
+ 21 |     float32 x = copy i[4];
+    |                        ^
+
+tests/cases/simd_vector_errors.hkl:22:17: error: `<` does not compare vectors: `less_lanes` in `std::simd` compares them lane by lane
+    |
+ 22 |     bool less = i < i;
+    |                 ^^^^^
+
+tests/cases/simd_vector_errors.hkl:24:26: error: `as` converts the lanes of a vector one by one, so both have the same number of lanes, but these are `Vector<int32, 4>` and `Vector<int32, 8>`
+    |
+ 24 |     Vector<int32, 8> k = j as Vector<int32, 8>;
+    |                          ^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:25:28: error: `*` works lane by lane on two vectors of the same type, found `Vector<float32, 4>` and `decimal number`
+    |
+ 25 |     Vector<float32, 4> l = i * 2.0;
+    |                            ^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:26:28: error: `&` needs lanes that are whole numbers or `bool`, but the lanes of a `Vector<float32, 4>` are `float32`
+    |
+ 26 |     Vector<float32, 4> m = i & i;
+    |                            ^^^^^
+
+tests/cases/simd_vector_errors.hkl:28:25: error: `+` needs lanes that are numbers, but the lanes of a `Vector<bool, 4>` are `bool`
+    |
+ 28 |     Vector<bool, 4> o = n + n;
+    |                         ^^^^^
+
+tests/cases/simd_vector_errors.hkl:29:28: error: `~` needs lanes that are whole numbers, but the lanes of a `Vector<float32, 4>` are `float32`
+    |
+ 29 |     Vector<float32, 4> q = ~i;
+    |                            ^^
+
+tests/cases/simd_vector_errors.hkl:30:20: error: `as` turns a `Vector<float32, 4>` into an array of the same lanes, `float32[4]`, not into a `float[4]`
+    |
+ 30 |     float64[4] r = i as float64[4];
+    |                    ^^^^^^^^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:31:13: error: `as` turns a `Vector<float32, 4>` into an array, not into a `int`
+    |
+ 31 |     int s = i as int;
+    |             ^^^^^^^^
+
+tests/cases/simd_vector_errors.hkl:32:19: error: a `Vector` gives one lane at a time: turn it into an array with `as` to take a part of it
+    |
+ 32 |     float32[] t = i[0..2];
+    |                   ^^^^^^^
+
+20 errors

@@ -3,6 +3,11 @@
 private extern "C" {
     int32 time_now(copy ptr<uint8> spec, copy int32 base) as "timespec_get" windows "_timespec64_get";
     int clock();
+    // A clock that only goes forward: Windows counts in ticks of its own frequency,
+    // the others fill in seconds and nanoseconds.
+    int32 win_counter(copy ptr<int> ticks) as "QueryPerformanceCounter";
+    int32 win_frequency(copy ptr<int> ticks) as "QueryPerformanceFrequency";
+    int32 steady_now(copy int32 clock, copy ptr<uint8> spec) as "clock_gettime";
 }
 
 // Milliseconds since the start of 1970.
@@ -16,6 +21,30 @@ public int now_ms() {
     int32 nanos = unsafe { (spec as ptr<int32>)[2]; };
     hkl_mem_free(copy spec);
     return seconds * 1000 + (nanos as int) / 1000000;
+}
+
+// Microseconds on a clock that only goes forward, counted from some moment in the
+// past. Only the difference between two calls means something: how long the work
+// between them took. Unlike `now_ms`, it does not jump when the time of day is set.
+public int steady_us() {
+    if on_windows() {
+        mut int ticks = 0;
+        mut int frequency = 1;
+        unsafe {
+            win_counter((borrow ticks) as ptr<int>);
+            win_frequency((borrow frequency) as ptr<int>);
+        }
+        // In two parts, so that the multiplication cannot overflow.
+        return (ticks / frequency) * 1000000 + ((ticks % frequency) * 1000000) / frequency;
+    }
+    // The number of the clock: `CLOCK_MONOTONIC` is 1 on Linux and 6 on macOS.
+    int32 monotonic = if on_macos() { 6; } else { 1; };
+    // Seconds, then nanoseconds: 64 bits each where this clock exists.
+    mut int[2] spec = [0; 2];
+    unsafe {
+        steady_now(copy monotonic, ((borrow spec) as ptr<int[2]>) as ptr<uint8>);
+    }
+    return spec[0] * 1000000 + spec[1] / 1000;
 }
 
 // Milliseconds of processor time this program has used so far. The difference

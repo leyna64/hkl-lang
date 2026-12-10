@@ -56,6 +56,9 @@ public type TypeInfo {
     // The places of type `live<T>` that are read like a `T`: what is used there is a
     // copy of the value as it is at that moment.
     public Map<Span, bool> live_reads;
+    // The name of `Vector` of `std::simd` inside the compiler, or an empty text if the
+    // program does not import it. Its values are kept in the vector registers.
+    public String vector_name;
 }
 
 public type Typed {
@@ -70,7 +73,7 @@ extend Span with Hash {
 }
 
 private TypeInfo no_info() {
-    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>());
+    return new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>(), new String(""));
 }
 
 // ----- declarations the checker knows about -----
@@ -86,6 +89,15 @@ extend Owner with Deepcopy auto;
 
 // Where a function is declared: the declaration of the module it is in, and which of
 // the functions of that declaration it is.
+// One `extend Type with Interface<...>`: the type, the interface, and the block.
+private type ImplRecord {
+    String key;
+    String interface_name;
+    int item;
+}
+
+extend ImplRecord with Deepcopy auto;
+
 private type FnAt {
     int item;
     int index;
@@ -207,6 +219,8 @@ private type Checker {
     Map<String, bool> impls;
     List<String> impl_keys;
     List<String> impl_interfaces;
+    // Every `extend Type with Interface`, also two of one interface for one type.
+    List<ImplRecord> impl_records;
     // `extend Target with From<Source>`: the targets and the sources.
     List<String> from_keys;
     List<Ty> from_sources;
@@ -315,7 +329,7 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
     mut Checker c = new Checker(
         new Map<String, int>(), new Map<String, int>(), new Map<String, int>(), new Map<String, int>(),
         new Map<String, int>(), new List<List<int>>(), new List<Local>(),
-        new Map<String, bool>(), new List<String>(), new List<String>(), new List<String>(), new List<Ty>(),
+        new Map<String, bool>(), new List<String>(), new List<String>(), new List<ImplRecord>(), new List<String>(), new List<Ty>(),
         move modes, new List<Diag>(), new List<FnAt>(), new List<int>(), new List<Owner>(), new List<int>(),
         new List<String>(), no_bounds(), Ty::Unknown, false, void_ty(), false,
         new List<List<Local>>(), 0, 0, Ty::Unknown, false, 0,
@@ -324,6 +338,7 @@ public Typed check_types(ref Module module, ref List<BlockMode> block_modes) {
         new Map<Span, char>(), move file_starts, 0, new List<bool>(),
         new List<ReachUse>(), new List<ReachCall>(), new List<RoutineAt>(), new List<String>(), new List<ReachUse>(),
         new List<ParLoop>(), 0, new Map<Span, bool>());
+    c.info.vector_name = simd_vector_name(ref module);
     collect(borrow c, ref module);
     for (int i in 0..(ref module.items).len()) {
         check_item(borrow c, ref module, copy i);
@@ -570,8 +585,15 @@ private Ty lower(ref Type ty, ref List<String> tparams, copy bool has_self, ref 
         TypeKind::Dynamic options => { return Ty::Dynamic(lower_each(ref options, ref tparams, copy has_self, ref self_ty)); }
         TypeKind::Tuple items => { return Ty::Tuple(lower_each(ref items, ref tparams, copy has_self, ref self_ty)); }
         TypeKind::Array (inner, length) => { return Ty::Array(heap lower(ref inner, ref tparams, copy has_self, ref self_ty), copy length); }
-        // The length is put in before the type checker runs.
-        TypeKind::ArrayNamed (inner, length) => { return Ty::Array(heap lower(ref inner, ref tparams, copy has_self, ref self_ty), 0); }
+        // A constant as the length is put in before the type checker runs; what is
+        // left is a number parameter.
+        TypeKind::ArrayNamed (inner, length) => {
+            Ty element = lower(ref inner, ref tparams, copy has_self, ref self_ty);
+            if has_text(ref tparams, ref length) {
+                return Ty::ArrayOf(heap move element, new String(ref length));
+            }
+            return Ty::Array(heap move element, 0);
+        }
         TypeKind::Slice inner => { return Ty::Slice(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
         TypeKind::Ref (lifetime, inner) => { return Ty::Ref(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
         TypeKind::Borrow (lifetime, inner) => { return Ty::Borrow(heap lower(ref inner, ref tparams, copy has_self, ref self_ty)); }
@@ -584,6 +606,14 @@ private Ty lower(ref Type ty, ref List<String> tparams, copy bool has_self, ref 
             return Ty::Function(move params, heap move ret);
         }
         TypeKind::Lifetime name => {}
+        TypeKind::Number number => { return Ty::Number(copy number); }
+        // Constants are put in before the type checker runs; what is left is a number
+        // parameter.
+        TypeKind::NumberNamed name => {
+            if has_text(ref tparams, ref name) {
+                return Ty::Param(new String(ref name));
+            }
+        }
     }
     return Ty::Unknown;
 }
@@ -766,6 +796,7 @@ private void collect(borrow Checker c, ref Module module) {
                                     (borrow c.impl_keys).push(new String(ref key));
                                     (borrow c.impl_interfaces).push(new String(ref interface_name));
                                 }
+                                (borrow c.impl_records).push(new ImplRecord(new String(ref key), new String(ref interface_name), copy i));
                             }
                             default => { for_interface = true; }
                         }
@@ -958,6 +989,7 @@ private bool holds_inline(ref Checker c, ref Module module, ref Ty ty, ref str t
     switch by ty {
         Ty::Failable inner => { return holds_inline(ref c, ref module, ref inner, ref target, borrow seen); }
         Ty::Array (inner, length) => { return holds_inline(ref c, ref module, ref inner, ref target, borrow seen); }
+        Ty::ArrayOf (inner, length) => { return holds_inline(ref c, ref module, ref inner, ref target, borrow seen); }
         Ty::Errorable (value, wrong) => {
             return holds_inline(ref c, ref module, ref value, ref target, borrow seen) || holds_inline(ref c, ref module, ref wrong, ref target, borrow seen);
         }
@@ -1376,6 +1408,7 @@ private bool fits_task(ref Checker c, ref Module module, ref Ty ty, copy bool sh
         Ty::Heap inner => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
         Ty::Failable inner => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
         Ty::Array (inner, length) => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
+        Ty::ArrayOf (inner, length) => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
         Ty::Range inner => { return fits_task(ref c, ref module, ref inner, copy share, borrow seen); }
         Ty::Errorable (value, wrong) => {
             return fits_task(ref c, ref module, ref value, copy share, borrow seen) && fits_task(ref c, ref module, ref wrong, copy share, borrow seen);
@@ -1584,6 +1617,7 @@ private bool holds_task(ref Checker c, ref Module module, ref Ty ty, borrow List
         Ty::Borrow inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
         Ty::Range inner => { return holds_task(ref c, ref module, ref inner, borrow seen); }
         Ty::Array (inner, length) => { return holds_task(ref c, ref module, ref inner, borrow seen); }
+        Ty::ArrayOf (inner, length) => { return holds_task(ref c, ref module, ref inner, borrow seen); }
         Ty::Errorable (value, wrong) => {
             return holds_task(ref c, ref module, ref value, borrow seen) || holds_task(ref c, ref module, ref wrong, borrow seen);
         }
@@ -1869,6 +1903,14 @@ private void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty
                 }
                 return;
             }
+            // A generic parameter is whatever type the code is used with: it fits if
+            // its bounds say that it implements the interface.
+            if is_param {
+                if !implements(ref c, ref module, ref concrete_ty, ref wanted_interface) {
+                    fail(borrow c, ref format "`{concrete_ty}` is not known to implement `{wanted_interface}`: declare it `{concrete_ty}: {wanted_interface}` to use it as one", copy span);
+                }
+                return;
+            }
         }
     }
     if assignable(ref expected, ref actual) {
@@ -1930,6 +1972,7 @@ private bool copyable(ref Checker c, ref Module module, ref Ty ty, borrow List<S
         Ty::Borrow inner => { return false; }
         Ty::Failable inner => { return copyable(ref c, ref module, ref inner, borrow seen); }
         Ty::Array (inner, length) => { return copyable(ref c, ref module, ref inner, borrow seen); }
+        Ty::ArrayOf (inner, length) => { return copyable(ref c, ref module, ref inner, borrow seen); }
         Ty::Errorable (value, wrong) => {
             return copyable(ref c, ref module, ref value, borrow seen) && copyable(ref c, ref module, ref wrong, borrow seen);
         }
@@ -1993,6 +2036,7 @@ private bool deep_copyable(ref Checker c, ref Ty ty) {
         Ty::Borrow inner => { return false; }
         Ty::Failable inner => { return deep_copyable(ref c, ref inner); }
         Ty::Array (inner, length) => { return deep_copyable(ref c, ref inner); }
+        Ty::ArrayOf (inner, length) => { return deep_copyable(ref c, ref inner); }
         Ty::Heap inner => { return deep_copyable(ref c, ref inner); }
         Ty::Errorable (value, wrong) => { return deep_copyable(ref c, ref value) && deep_copyable(ref c, ref wrong); }
         Ty::Tuple items => {
@@ -2199,6 +2243,9 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         ExprKind::Index (receiver, index) => {
             Ty receiver_ty = infer(borrow c, ref module, ref receiver);
             Ty index_ty = infer(borrow c, ref module, ref index);
+            if is_vector_here(ref c, strip(ref receiver_ty)) {
+                return vector_index(borrow c, strip(ref receiver_ty), ref index, ref index_ty, copy span);
+            }
             return index_type(borrow c, ref module, ref receiver_ty, ref index_ty, copy span, copy index.span);
         }
         ExprKind::Try inner => {
@@ -2212,6 +2259,11 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
         ExprKind::Cast (inner, ty) => {
             Ty from = infer(borrow c, ref module, ref inner);
             Ty to = lower_here(ref c, ref ty);
+            type_bounds(borrow c, ref module, ref to, copy span);
+            if is_vector_here(ref c, strip(ref from)) || is_vector_here(ref c, ref to) {
+                vector_cast(borrow c, ref module, strip(ref from), ref to, copy inner.span, copy span);
+                return to;
+            }
             // `(ref place) as ptr<T>` is the address of the place.
             if !cast_takes_address(ref to, ref inner) {
                 check_cast(borrow c, strip(ref from), ref to, copy span);
@@ -2219,6 +2271,13 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             return to;
         }
         ExprKind::Passed (passing, inner) => {
+            String number = number_param_named(ref c, ref inner);
+            // It can be looked at or copied, but there is no place to change or to take.
+            if (ref number).len() > 0 && (passing == Mode::Borrow || passing == Mode::Move) {
+                str word = if passing == Mode::Borrow { "borrow"; } else { "move"; };
+                fail(borrow c, ref format "`{number}` is a number parameter, a whole number and not a place, so it cannot be passed with `{word}`: pass it as it is, or with `copy`", copy span);
+                return int_ty();
+            }
             // `ref progress` is the `live<T>` itself.
             c.keep_live = passing == Mode::Ref || passing == Mode::Borrow;
             if passing == Mode::Borrow {
@@ -2314,6 +2373,16 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             switch by count.kind {
                 ExprKind::Int found => { places = copy found; }
                 default => {}
+            }
+            // `[value; lanes]`: as many places as the number parameter says in each instance.
+            String number = number_param_named(ref c, ref count);
+            if (ref number).len() > 0 {
+                Ty held = stripped(ref element);
+                if !can_copy(ref c, ref module, ref held) {
+                    fail(borrow c, ref format "a `{held}` owns a resource, so it cannot be copied into every place of the array", copy value.span);
+                }
+                needs_copy(borrow c, ref held);
+                return Ty::ArrayOf(heap move held, move number);
             }
             // The value is copied into every place.
             Ty held = stripped(ref element);
@@ -2430,7 +2499,17 @@ private Ty for_loop(borrow Checker c, ref Module module, ref ForLoop loop) {
         }
         Ty::Ptr inner => {}
         Ty::Primitive prim => {}
-        Ty::Param name => {}
+        Ty::Param name => {
+            // A generic parameter is walked by position if one of its interfaces has
+            // `len` and an `at` that takes a whole number.
+            switch by bound_element(borrow c, ref module, ref name, ref iter_ty) {
+                some found => {
+                    looped = true;
+                    element = move found;
+                }
+                none => {}
+            }
+        }
         default => { asked = true; }
     }
     if asked {
@@ -2772,6 +2851,10 @@ private Ty path_value(borrow Checker c, ref Module module, ref List<PathSegment>
             }
             return ty;
         }
+        // A number parameter of the generic code around it is a whole number.
+        if is_number_param(ref c, ref first) {
+            return int_ty();
+        }
         // The name of a function, without a call, is that function as a value.
         int id = index_of(ref c.fns, ref first);
         if id < 0 {
@@ -2954,6 +3037,7 @@ private Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap giv
             coerce(borrow c, ref module, ref expected, ref actual, copy args[i].span);
         }
     }
+    infer_from_bounds(borrow c, ref module, ref sig, borrow map, ref what, copy span);
     List<int> order = sorted_names(ref sig.bounds.names);
     for (int i in 0..(ref order).len()) {
         ref String param = ref sig.bounds.names[order[i]];
@@ -2999,6 +3083,110 @@ private Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap giv
     c.called_params = move params;
     c.called_generic = (ref sig.tparams).len() > 0;
     return subst(ref sig.ret, ref map);
+}
+
+// How many of the parameters in a map stand for nothing yet.
+private int unknown_count(ref TyMap map) {
+    mut int count = 0;
+    for (int i in 0..(ref map.types).len()) {
+        if is_unknown(ref map.types[i]) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+// Whether a pattern names a parameter that the map does not know yet.
+private bool names_unknown(ref List<Ty> pattern, ref TyMap map) {
+    for (int i in 0..(ref map.names).len()) {
+        if !is_unknown(ref map.types[i]) {
+            continue;
+        }
+        Ty wanted = Ty::Param(new String(ref map.names[i]));
+        for (int k in 0..(ref pattern).len()) {
+            if mentions(ref pattern[k], ref wanted) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// One round of `infer_from_bounds` over the parameters declared in `params`.
+private void infer_with(borrow Checker c, ref Module module, ref Sig sig, ref List<GenericParam> params, borrow TyMap map, ref str what, copy Span span) {
+    for (int i in 0..(ref params).len()) {
+        if params[i].is_lifetime {
+            continue;
+        }
+        int at = map_index(ref map, ref params[i].name);
+        if at < 0 || is_unknown(ref map.types[at]) {
+            continue;
+        }
+        Ty given = deep map.types[at];
+        for (int k in 0..(ref params[i].bounds).len()) {
+            switch by params[i].bounds[k].kind {
+                TypeKind::Path path => {
+                    if (ref path.generics).len() == 0 {
+                        continue;
+                    }
+                    List<Ty> pattern = lower_each(ref path.generics, ref sig.tparams, false, Ty::Unknown);
+                    if !names_unknown(ref pattern, ref map) {
+                        continue;
+                    }
+                    ref String interface_name = ref path.segments[0];
+                    List<List<Ty>> ways = interface_args(ref c, ref module, ref given, ref interface_name);
+                    if (ref ways).len() == 0 {
+                        // The check of the bounds says that it is not implemented.
+                        continue;
+                    }
+                    if (ref ways).len() > 1 {
+                        mut String listed = new String("");
+                        for (int w in 0..(ref ways).len()) {
+                            if w > 0 && w == (ref ways).len() - 1 {
+                                (borrow listed).push_str(" and ");
+                            } else if w > 0 {
+                                (borrow listed).push_str(", ");
+                            }
+                            Ty shown = Ty::Named(new String(ref interface_name), deep ways[w]);
+                            (borrow listed).push_str(ref format "`{shown}`");
+                        }
+                        Ty shown_given = concrete(ref given);
+                        fail(borrow c, ref format "{what} cannot tell which `{interface_name}` of `{shown_given}` is meant, as it implements {listed}: write the generic arguments out, as in `name::<...>(...)`", copy span);
+                        continue;
+                    }
+                    for (int n in 0..(ref pattern).len()) {
+                        if n < (ref ways[0]).len() {
+                            bind(ref pattern[n], ref ways[0][n], borrow map);
+                        }
+                    }
+                }
+                default => {}
+            }
+        }
+    }
+}
+
+// Generic parameters that only a bound names follow from the types that are known:
+// with `C: Seq<T>`, a `C` that is a `List<int>` implements `Seq<int>`, so `T` is `int`.
+private void infer_from_bounds(borrow Checker c, ref Module module, ref Sig sig, borrow TyMap map, ref str what, copy Span span) {
+    if sig.id <= 0 || sig.id > (ref c.fn_ats).len() || unknown_count(ref map) == 0 {
+        return;
+    }
+    FnAt at = copy c.fn_ats[sig.id - 1];
+    ref FnDecl decl = fn_at(ref module, copy at.item, copy at.index);
+    // What one bound gives can let another be worked out.
+    for (int round in 0..(ref sig.tparams).len() + 1) {
+        int before = unknown_count(ref map);
+        infer_with(borrow c, ref module, ref sig, ref decl.generics, borrow map, ref what, copy span);
+        switch by module.items[at.item].kind {
+            ItemKind::Extend block => { infer_with(borrow c, ref module, ref sig, ref block.generics, borrow map, ref what, copy span); }
+            ItemKind::Interface block => { infer_with(borrow c, ref module, ref sig, ref block.generics, borrow map, ref what, copy span); }
+            default => {}
+        }
+        if unknown_count(ref map) == before || unknown_count(ref map) == 0 {
+            return;
+        }
+    }
 }
 
 // A map in which the generic parameters of a block stand for nothing yet.
@@ -3266,6 +3454,7 @@ private Ty? element_of(borrow Checker c, ref Module module, ref Ty ty, copy Span
     c.has_at_index = false;
     switch by strip(ref ty) {
         Ty::Array (inner, length) => { return same(ref inner); }
+        Ty::ArrayOf (inner, length) => { return same(ref inner); }
         Ty::Slice inner => { return same(ref inner); }
         Ty::Ptr inner => { return same(ref inner); }
         Ty::Unknown => { return Ty::Unknown; }
@@ -3312,12 +3501,80 @@ private Ty? element_of(borrow Checker c, ref Module module, ref Ty ty, copy Span
     return none;
 }
 
+// The method `name` of an interface that bounds the generic parameter `param`, with
+// the interface's parameters put in: its result and its parameters. `none` if no
+// bound has one.
+private Sig? bound_method(ref Checker c, ref Module module, ref str param, ref Ty ty, ref str name) {
+    int at = bounds_index(ref c.bounds, ref param);
+    if at < 0 {
+        return none;
+    }
+    for (int i in 0..(ref c.bounds.interfaces[at]).len()) {
+        mut List<String> seen = new List<String>();
+        MethodAt found = interface_method(ref c, ref module, ref c.bounds.interfaces[at][i], ref name, borrow seen);
+        if found.item >= 0 {
+            Sig sig = interface_sig(ref c, ref module, copy found, ref ty);
+            TyMap map = method_interface_map(ref c, ref module, copy found.item, ref ty);
+            mut List<Ty> params = new List<Ty>();
+            for (int k in 0..(ref sig.params).len()) {
+                (borrow params).push(subst(ref sig.params[k], ref map));
+            }
+            Ty ret = subst(ref sig.ret, ref map);
+            return new Sig(deep sig.tparams, copy sig.own, copy sig.has_self, copy sig.self_mode, move params, move ret, false, false, copy sig.id, false, new List<Ty>(), no_bounds());
+        }
+    }
+    return none;
+}
+
+// What a `for` loop over a generic parameter gets by position: the element type of
+// an `at(copy int)` of one of its interfaces that also has `len`.
+private Ty? bound_element(borrow Checker c, ref Module module, ref str param, ref Ty ty) {
+    switch by bound_method(ref c, ref module, ref param, ref ty, "len") {
+        some found => {}
+        none => { return none; }
+    }
+    switch by bound_method(ref c, ref module, ref param, ref ty, "at") {
+        some sig => {
+            if (ref sig.params).len() == 1 && is_int(stripped(ref sig.params[0])) {
+                c.has_at_index = false;
+                return stripped(ref sig.ret);
+            }
+        }
+        none => {}
+    }
+    return none;
+}
+
 // What a `for` loop gets from something that has a method `T? next(borrow self)`:
 // the `T`. `none` if `ty` has no such method.
 private Ty? iterated(borrow Checker c, ref Module module, ref Ty ty, copy Span span) {
     mut Ty value = stripped(ref ty);
     switch by strip(ref ty) {
         Ty::Heap inner => { value = stripped(ref inner); }
+        default => {}
+    }
+    // A generic parameter whose interface has the method.
+    switch by value {
+        Ty::Param param => {
+            switch by bound_method(ref c, ref module, ref param, ref value, "next") {
+                some sig => {
+                    if !sig.has_self || sig.self_mode != Mode::Borrow || (ref sig.params).len() > 0 {
+                        return none;
+                    }
+                    switch by strip(ref sig.ret) {
+                        Ty::Failable element => {
+                            if is_ref(ref ty) {
+                                fail(borrow c, "a loop takes the values out of this one by one, which changes it: write `borrow` instead of `ref`", copy span);
+                            }
+                            return same(ref element);
+                        }
+                        default => {}
+                    }
+                }
+                none => {}
+            }
+            return none;
+        }
         default => {}
     }
     String key = key_of(ref value);
@@ -3537,10 +3794,289 @@ private bool is_primitive(ref Ty ty) {
     };
 }
 
+// ----- SIMD vectors -----
+
+private bool is_vector_here(ref Checker c, ref Ty ty) {
+    return is_vector(ref ty, ref c.info.vector_name);
+}
+
+// Checks what a `Vector` is made of: whole numbers, `float32`, `float64` or `bool`, and
+// a power of two from 1 to 64 of them. Generic parameters are checked where the code
+// is used.
+private void check_vector_type(borrow Checker c, ref Ty ty, copy Span span) {
+    Ty lane = lane_type(ref ty);
+    bool lane_fits = switch by lane {
+        Ty::Primitive prim => int_bits(copy prim) > 0 || prim == Prim::Float32 || prim == Prim::Float64 || prim == Prim::Bool,
+        Ty::Param name => true,
+        Ty::Unknown => true,
+        default => false,
+    };
+    if !lane_fits {
+        fail(borrow c, ref format "the lanes of a `Vector` are whole numbers, `float32`, `float64` or `bool`, not `{lane}`", copy span);
+    }
+    uint64 count = lane_count(ref ty);
+    if count > 0 && (count > 64 || (count & (count - 1)) != 0) {
+        fail(borrow c, ref format "a `Vector` has 1, 2, 4, 8, 16, 32 or 64 lanes, not {count}", copy span);
+    }
+    // `Vector<float32, 0>` is a number but no count of lanes.
+    switch by ty {
+        Ty::Named (name, args) => {
+            if args[1] == Ty::Number(0) {
+                fail(borrow c, "a `Vector` has 1, 2, 4, 8, 16, 32 or 64 lanes, not 0", copy span);
+            }
+        }
+        default => {}
+    }
+}
+
+// Whether the lanes of a vector are of a kind; true for lanes that are a generic
+// parameter, which are checked where the code is used.
+private bool lanes_are(ref Ty vector, copy int kind) {
+    Ty lane = lane_type(ref vector);
+    if is_param_type(ref lane) || is_unknown(ref lane) {
+        return true;
+    }
+    return switch by kind {
+        // Numbers.
+        0 => is_number(ref lane),
+        // Whole numbers.
+        1 => is_int(ref lane),
+        // `bool`.
+        2 => is_prim(ref lane, Prim::Bool),
+        // Whole numbers or `bool`.
+        default => is_int(ref lane) || is_prim(ref lane, Prim::Bool),
+    };
+}
+
+// The same number of lanes, or a count that is not known yet.
+// The number parameter that gives the lanes of a vector, like `lanes` in
+// `Vector<T, lanes>`; nothing when the lanes are a number.
+private String lane_param(ref Ty ty) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            if (ref args).len() == 2 {
+                switch by args[1] {
+                    Ty::Param found => { return new String(ref found); }
+                    default => {}
+                }
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+private bool same_lane_count(ref Ty a, ref Ty b) {
+    uint64 x = lane_count(ref a);
+    uint64 y = lane_count(ref b);
+    return x == 0 || y == 0 || x == y;
+}
+
+// `as` with a vector on one side: from an array, to an array, or from a vector with
+// other lanes.
+private void vector_cast(borrow Checker c, ref Module module, ref Ty from, ref Ty to, copy Span inner_span, copy Span span) {
+    bool from_vector = is_vector_here(ref c, ref from);
+    bool to_vector = is_vector_here(ref c, ref to);
+    if to_vector && !from_vector {
+        switch by from {
+            Ty::ArrayOf (element, length) => {
+                String lanes = lane_param(ref to);
+                if lanes != length {
+                    fail(borrow c, ref format "a `{to}` is made from an array with as many values as it has lanes, but this one has `{length}`", copy span);
+                    return;
+                }
+                Ty lane = lane_type(ref to);
+                if !assignable(ref lane, ref element) {
+                    fail(borrow c, ref format "the lanes of a `{to}` are `{lane}`, but the array holds `{element}`: convert the values with `as` first", copy span);
+                    return;
+                }
+                coerce(borrow c, ref module, Ty::ArrayOf(heap move lane, new String(ref length)), ref from, copy inner_span);
+                return;
+            }
+            Ty::Array (element, length) => {
+                if (ref lane_param(ref to)).len() > 0 {
+                    String lanes = lane_param(ref to);
+                    fail(borrow c, ref format "a `{to}` has `{lanes}` lanes, which is known only in each instance, so it is made from an array like `[value; {lanes}]`, not from one of {length} values", copy span);
+                    return;
+                }
+                uint64 count = lane_count(ref to);
+                if count > 0 && length != count {
+                    fail(borrow c, ref format "a `{to}` is made from an array of {count} values, but this one has {length}", copy span);
+                    return;
+                }
+                Ty lane = lane_type(ref to);
+                if !assignable(ref lane, ref element) {
+                    fail(borrow c, ref format "the lanes of a `{to}` are `{lane}`, but the array holds `{element}`: convert the values with `as` first", copy span);
+                    return;
+                }
+                coerce(borrow c, ref module, Ty::Array(heap move lane, copy length), ref from, copy inner_span);
+                return;
+            }
+            Ty::Unknown => { return; }
+            default => {}
+        }
+        fail(borrow c, ref format "a `{to}` is made from an array with `as`, not from a `{from}`", copy span);
+        return;
+    }
+    if from_vector && !to_vector {
+        switch by to {
+            Ty::ArrayOf (element, length) => {
+                String lanes = lane_param(ref from);
+                Ty lane = lane_type(ref from);
+                if lanes != length || !(assignable(ref element, ref lane) && assignable(ref lane, ref element)) {
+                    uint64 count = lane_count(ref from);
+                    String places = if (ref lanes).len() > 0 { new String(ref lanes); } else { format "{count}"; };
+                    fail(borrow c, ref format "`as` turns a `{from}` into an array of the same lanes, `{lane}[{places}]`, not into a `{to}`", copy span);
+                }
+                return;
+            }
+            Ty::Array (element, length) => {
+                uint64 count = lane_count(ref from);
+                Ty lane = lane_type(ref from);
+                if (count > 0 && length != count) || !(assignable(ref element, ref lane) && assignable(ref lane, ref element)) {
+                    fail(borrow c, ref format "`as` turns a `{from}` into an array of the same lanes, `{lane}[{count}]`, not into a `{to}`", copy span);
+                }
+                return;
+            }
+            Ty::Unknown => { return; }
+            default => {}
+        }
+        fail(borrow c, ref format "`as` turns a `{from}` into an array, not into a `{to}`", copy span);
+        return;
+    }
+    // From one vector to another: every lane is converted as `as` converts one value.
+    if !same_lane_count(ref from, ref to) {
+        fail(borrow c, ref format "`as` converts the lanes of a vector one by one, so both have the same number of lanes, but these are `{from}` and `{to}`", copy span);
+        return;
+    }
+    check_cast(borrow c, ref lane_type(ref from), ref lane_type(ref to), copy span);
+}
+
+// The lane an index names, when it is written as a number or a constant; -1 otherwise.
+private int constant_lane(ref Expr index) {
+    switch by index.kind {
+        ExprKind::Int value => {
+            if value > 2147483647 {
+                return 2147483647;
+            }
+            return value as int;
+        }
+        // Constants are put in as `value as type`.
+        ExprKind::Cast (inner, ty) => { return constant_lane(ref inner); }
+        default => {}
+    }
+    return -1;
+}
+
+// `v[i]` on a vector: one lane.
+private Ty vector_index(borrow Checker c, ref Ty vector, ref Expr index, ref Ty index_given, copy Span span) {
+    ref Ty index_ty = strip(ref index_given);
+    if is_range_type(ref index_ty) {
+        fail(borrow c, "a `Vector` gives one lane at a time: turn it into an array with `as` to take a part of it", copy span);
+        return Ty::Unknown;
+    }
+    if !is_unknown(ref index_ty) && !is_int(ref index_ty) {
+        fail(borrow c, ref format "an index must be a whole number, found `{index_ty}`", copy index.span);
+        return Ty::Unknown;
+    }
+    int lane = constant_lane(ref index);
+    uint64 count = lane_count(ref vector);
+    if lane >= 0 && count > 0 && (lane as uint64) >= count {
+        uint64 last = count - 1;
+        Ty shown = deep vector;
+        fail(borrow c, ref format "there is no lane {lane} in a `{shown}`: its lanes are 0 to {last}", copy index.span);
+    }
+    return lane_type(ref vector);
+}
+
+// The name in `std::simd` of the function that compares lane by lane.
+private str lanes_function(copy BinOp op) {
+    return switch by op {
+        BinOp::Lt => "less_lanes",
+        BinOp::Gt => "greater_lanes",
+        BinOp::Le => "less_or_equal_lanes",
+        default => "greater_or_equal_lanes",
+    };
+}
+
+// An operator with a vector on one side. Arithmetic works lane by lane on two vectors
+// of the same type; `==` and `!=` compare whole vectors.
+private Ty vector_binary(borrow Checker c, ref Module module, copy BinOp op, ref Ty l, ref Ty r, copy Span span) {
+    str word = op_word(copy op);
+    bool same = assignable(ref l, ref r) && assignable(ref r, ref l);
+    if op == BinOp::Eq || op == BinOp::Ne {
+        if !same {
+            fail(borrow c, ref format "a `{l}` cannot be compared with a `{r}`", copy span);
+        }
+        return bool_ty();
+    }
+    if op == BinOp::Lt || op == BinOp::Gt || op == BinOp::Le || op == BinOp::Ge {
+        str instead = lanes_function(copy op);
+        fail(borrow c, ref format "`{word}` does not compare vectors: `{instead}` in `std::simd` compares them lane by lane", copy span);
+        return bool_ty();
+    }
+    if !same {
+        fail(borrow c, ref format "`{word}` works lane by lane on two vectors of the same type, found `{l}` and `{r}`", copy span);
+        return Ty::Unknown;
+    }
+    Ty lane = lane_type(ref l);
+    if op == BinOp::BitAnd || op == BinOp::BitOr || op == BinOp::BitXor {
+        if !lanes_are(ref l, 3) {
+            fail(borrow c, ref format "`{word}` needs lanes that are whole numbers or `bool`, but the lanes of a `{l}` are `{lane}`", copy span);
+            return Ty::Unknown;
+        }
+        return deep l;
+    }
+    if op == BinOp::Shl || op == BinOp::Shr {
+        if !lanes_are(ref l, 1) {
+            fail(borrow c, ref format "`{word}` needs lanes that are whole numbers, but the lanes of a `{l}` are `{lane}`", copy span);
+            return Ty::Unknown;
+        }
+        return deep l;
+    }
+    if !lanes_are(ref l, 0) {
+        fail(borrow c, ref format "`{word}` needs lanes that are numbers, but the lanes of a `{l}` are `{lane}`", copy span);
+        return Ty::Unknown;
+    }
+    // Lanes of a generic type need the bound, as the operator on one value does.
+    switch by lane {
+        Ty::Param name => {
+            str wanted = operator_interface(copy op);
+            if !implements(ref c, ref module, ref lane, ref wanted) {
+                fail(borrow c, ref format "`{name}` has no `{word}` here: add the bound `{name}: {wanted}`", copy span);
+                return Ty::Unknown;
+            }
+        }
+        default => {}
+    }
+    return deep l;
+}
+
+// `-`, `~` and `!` on a vector, lane by lane.
+private Ty vector_unary(borrow Checker c, copy UnOp op, ref Ty value, copy Span span) {
+    Ty lane = lane_type(ref value);
+    if op == UnOp::Neg && !lanes_are(ref value, 0) {
+        fail(borrow c, ref format "`-` needs lanes that are numbers, but the lanes of a `{value}` are `{lane}`", copy span);
+        return Ty::Unknown;
+    }
+    if op == UnOp::BitNot && !lanes_are(ref value, 1) {
+        fail(borrow c, ref format "`~` needs lanes that are whole numbers, but the lanes of a `{value}` are `{lane}`", copy span);
+        return Ty::Unknown;
+    }
+    if op == UnOp::Not && !lanes_are(ref value, 2) {
+        fail(borrow c, ref format "`!` needs lanes that are `bool`, but the lanes of a `{value}` are `{lane}`", copy span);
+        return Ty::Unknown;
+    }
+    return deep value;
+}
+
 private Ty unary(borrow Checker c, ref Module module, copy UnOp op, ref Ty ty, copy Span span) {
     Ty value = stripped(ref ty);
     if is_unknown(ref value) {
         return Ty::Unknown;
+    }
+    if op != UnOp::Deref && is_vector_here(ref c, ref value) {
+        return vector_unary(borrow c, copy op, ref value, copy span);
     }
     if op == UnOp::Neg {
         if is_number(ref value) {
@@ -3645,6 +4181,9 @@ private Ty binary(borrow Checker c, ref Module module, copy BinOp op, ref Ty lef
         }
         return bool_ty();
     }
+    if is_vector_here(ref c, ref l) || is_vector_here(ref c, ref r) {
+        return vector_binary(borrow c, ref module, copy op, ref l, ref r, copy span);
+    }
     if op == BinOp::Eq || op == BinOp::Ne {
         if !assignable(ref l, ref r) && !assignable(ref r, ref l) {
             fail(borrow c, ref format "a `{l}` cannot be compared with a `{r}`", copy span);
@@ -3709,7 +4248,14 @@ private void check_assignable(borrow Checker c, ref Expr target) {
             }
         }
         ExprKind::Passed (passing, inner) => { kind = 0; }
-        ExprKind::Path segments => { kind = 1; }
+        ExprKind::Path segments => {
+            kind = 1;
+            String number = number_param_named(ref c, ref target);
+            if (ref number).len() > 0 {
+                fail(borrow c, ref format "`{number}` is a number parameter: it cannot be given another value", copy target.span);
+                return;
+            }
+        }
         ExprKind::SelfValue => { kind = 1; }
         ExprKind::Field (receiver, name) => { kind = 1; }
         ExprKind::TupleField (receiver, index) => { kind = 1; }
@@ -3830,6 +4376,95 @@ private bool generics_of(ref Checker c, ref Module module, ref str name, borrow 
     return false;
 }
 
+// Whether a generic parameter is a number parameter, for each one that is not a
+// lifetime, of the `type` or enum with a name.
+private List<bool> number_params_of(ref Checker c, ref Module module, ref str name) {
+    mut List<bool> out = new List<bool>();
+    int struct_item = index_of(ref c.structs, ref name);
+    int enum_item = index_of(ref c.enums, ref name);
+    if struct_item >= 0 {
+        ref TypeDecl decl = struct_at(ref module, copy struct_item);
+        for (int i in 0..(ref decl.generics).len()) {
+            if !decl.generics[i].is_lifetime {
+                (borrow out).push(copy decl.generics[i].is_number);
+            }
+        }
+    } else if enum_item >= 0 {
+        ref EnumDecl decl = enum_at(ref module, copy enum_item);
+        for (int i in 0..(ref decl.generics).len()) {
+            if !decl.generics[i].is_lifetime {
+                (borrow out).push(copy decl.generics[i].is_number);
+            }
+        }
+    }
+    return out;
+}
+
+// Whether a name is a number parameter of the generic code being checked, like
+// `lanes` in `<T, const int lanes>`, and not a variable that hides it.
+private bool is_number_param(ref Checker c, ref str name) {
+    return (ref name).len() > 0 && (ref name).byte(0) >= 'a' && (ref name).byte(0) <= 'z' && has_text(ref c.tparams, ref name) && !has_local(ref c, ref name);
+}
+
+// The name of the number parameter an expression is, or nothing.
+private String number_param_named(ref Checker c, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Path segments => {
+            if (ref segments).len() == 1 && (ref segments[0].generics).len() == 0 && is_number_param(ref c, ref segments[0].name) {
+                return new String(ref segments[0].name);
+            }
+        }
+        default => {}
+    }
+    return new String("");
+}
+
+// Whether a generic argument is a number: written as one, or a number parameter,
+// whose name starts lowercase where a type parameter's starts uppercase.
+private bool is_number_argument(ref Ty ty) {
+    return switch by ty {
+        Ty::Number number => true,
+        Ty::Param name => (ref name).len() > 0 && (ref name).as_str().byte(0) >= 'a' && (ref name).as_str().byte(0) <= 'z',
+        default => false,
+    };
+}
+
+private str ordinal(copy int index) {
+    return switch by index {
+        0 => "first",
+        1 => "second",
+        2 => "third",
+        3 => "fourth",
+        4 => "fifth",
+        default => "next",
+    };
+}
+
+// Checks that numbers are given where a type wants numbers, and types elsewhere.
+// False after an error.
+private bool argument_kinds(borrow Checker c, ref Module module, ref str name, ref List<Ty> args, copy Span span) {
+    List<bool> numbers = number_params_of(ref c, ref module, ref name);
+    if (ref numbers).len() != (ref args).len() {
+        return true;
+    }
+    mut bool fine = true;
+    for (int i in 0..(ref args).len()) {
+        if is_unknown(ref args[i]) {
+            continue;
+        }
+        str which = ordinal(copy i);
+        Ty shown = concrete(ref args[i]);
+        if numbers[i] && !is_number_argument(ref args[i]) {
+            fail(borrow c, ref format "the {which} generic argument of `{name}` is a number, like `4` or a constant, not `{shown}`", copy span);
+            fine = false;
+        } else if !numbers[i] && is_number_argument(ref args[i]) {
+            fail(borrow c, ref format "the {which} generic argument of `{name}` is a type, not the number `{shown}`", copy span);
+            fine = false;
+        }
+    }
+    return fine;
+}
+
 private void type_bounds_each(borrow Checker c, ref Module module, ref List<Ty> items, copy Span span) {
     for (int i in 0..(ref items).len()) {
         type_bounds(borrow c, ref module, ref items[i], copy span);
@@ -3844,6 +4479,12 @@ private void type_bounds(borrow Checker c, ref Module module, ref Ty ty, copy Sp
             mut Bounds bounds = no_bounds();
             mut List<String> names = new List<String>();
             if generics_of(ref c, ref module, ref name, borrow bounds, borrow names) && (ref names).len() == (ref args).len() {
+                if !argument_kinds(borrow c, ref module, ref name, ref args, copy span) {
+                    return;
+                }
+                if is_vector_here(ref c, ref ty) {
+                    check_vector_type(borrow c, ref ty, copy span);
+                }
                 for (int i in 0..(ref names).len()) {
                     int at = bounds_index(ref bounds, ref names[i]);
                     if at < 0 {
@@ -3869,6 +4510,7 @@ private void type_bounds(borrow Checker c, ref Module module, ref Ty ty, copy Sp
         Ty::Borrow inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
         Ty::Range inner => { type_bounds(borrow c, ref module, ref inner, copy span); }
         Ty::Array (inner, length) => { type_bounds(borrow c, ref module, ref inner, copy span); }
+        Ty::ArrayOf (inner, length) => { type_bounds(borrow c, ref module, ref inner, copy span); }
         Ty::Errorable (value, wrong) => {
             type_bounds(borrow c, ref module, ref value, copy span);
             type_bounds(borrow c, ref module, ref wrong, copy span);
@@ -4387,6 +5029,237 @@ private MethodAt interface_method(ref Checker c, ref Module module, ref str inte
     return new MethodAt(-1, 0);
 }
 
+// ----- the generic arguments of an interface -----
+//
+// `extend<T> List<T> with Seq<T>` implements `Seq<int>` for a `List<int>`. These
+// helpers work out such arguments: for a type from its `extend` blocks, for a generic
+// parameter from its bounds, and for an interface that another one requires.
+
+// Whether two lists of types are the same.
+private bool same_types(ref List<Ty> first, ref List<Ty> second) {
+    if (ref first).len() != (ref second).len() {
+        return false;
+    }
+    for (int i in 0..(ref first).len()) {
+        if first[i] != second[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Adds `args` to `out` unless the same are there already.
+private void add_args(borrow List<List<Ty>> out, move List<Ty> args) {
+    for (int i in 0..(ref out).len()) {
+        if same_types(ref out[i], ref args) {
+            return;
+        }
+    }
+    (borrow out).push(move args);
+}
+
+// The arguments of `wanted`, an interface that `have<have_args>` is or requires,
+// directly or through others. `none` if it does not require it.
+private List<Ty>? args_through(ref Checker c, ref Module module, ref str have, ref List<Ty> have_args, ref str wanted, borrow List<String> seen) {
+    if have == wanted {
+        return deep have_args;
+    }
+    if !see(borrow seen, ref have) {
+        return none;
+    }
+    int item = index_of(ref c.interfaces, ref have);
+    if item < 0 {
+        return none;
+    }
+    ref InterfaceDecl decl = interface_at(ref module, copy item);
+    List<String> tparams = type_param_names(ref decl.generics);
+    mut TyMap map = no_types();
+    for (int i in 0..(ref tparams).len()) {
+        if i < (ref have_args).len() {
+            map_set(borrow map, ref tparams[i], deep have_args[i]);
+        }
+    }
+    for (int i in 0..(ref decl.supers).len()) {
+        switch by decl.supers[i].kind {
+            TypeKind::Path path => {
+                List<Ty> written = lower_each(ref path.generics, ref tparams, false, Ty::Unknown);
+                mut List<Ty> super_args = new List<Ty>();
+                for (int k in 0..(ref written).len()) {
+                    (borrow super_args).push(subst(ref written[k], ref map));
+                }
+                switch by args_through(ref c, ref module, ref path.segments[0], ref super_args, ref wanted, borrow seen) {
+                    some found => { return found; }
+                    none => {}
+                }
+            }
+            default => {}
+        }
+    }
+    return none;
+}
+
+// The arguments with which the block at `item` implements its interface for `recv`.
+private List<Ty> extend_args(ref Checker c, ref Module module, copy int item, ref Ty recv) {
+    mut List<Ty> out = new List<Ty>();
+    switch by module.items[item].kind {
+        ItemKind::Extend decl => {
+            List<String> generics = type_param_names(ref decl.generics);
+            Ty pattern = lower(ref decl.target, ref generics, false, Ty::Unknown);
+            mut TyMap map = unknown_map(ref generics);
+            bind(ref pattern, ref recv, borrow map);
+            switch by decl.implements {
+                some implemented => {
+                    switch by implemented.kind {
+                        TypeKind::Path path => {
+                            List<Ty> written = lower_each(ref path.generics, ref generics, true, ref recv);
+                            for (int k in 0..(ref written).len()) {
+                                (borrow out).push(subst(ref written[k], ref map));
+                            }
+                        }
+                        default => {}
+                    }
+                }
+                none => {}
+            }
+        }
+        default => {}
+    }
+    return out;
+}
+
+// The bounds written for the generic parameter `name` where the code being checked
+// is: on the function, then on the block it is declared in. `Self` in a method of
+// an interface is bounded by the interface, with its own parameters as arguments.
+private List<Type> written_bounds(ref Checker c, ref Module module, ref str name) {
+    mut List<Type> out = new List<Type>();
+    if c.current_fn <= 0 || c.current_fn > (ref c.fn_ats).len() {
+        return out;
+    }
+    FnAt at = copy c.fn_ats[c.current_fn - 1];
+    ref FnDecl decl = fn_at(ref module, copy at.item, copy at.index);
+    for (int i in 0..(ref decl.generics).len()) {
+        if (ref decl.generics[i].name).equals(ref name) && !decl.generics[i].is_lifetime {
+            for (int k in 0..(ref decl.generics[i].bounds).len()) {
+                (borrow out).push(deep decl.generics[i].bounds[k]);
+            }
+        }
+    }
+    switch by module.items[at.item].kind {
+        ItemKind::Extend block => {
+            for (int i in 0..(ref block.generics).len()) {
+                if (ref block.generics[i].name).equals(ref name) && !block.generics[i].is_lifetime {
+                    for (int k in 0..(ref block.generics[i].bounds).len()) {
+                        (borrow out).push(deep block.generics[i].bounds[k]);
+                    }
+                }
+            }
+        }
+        ItemKind::Interface block => {
+            for (int i in 0..(ref block.generics).len()) {
+                if (ref block.generics[i].name).equals(ref name) && !block.generics[i].is_lifetime {
+                    for (int k in 0..(ref block.generics[i].bounds).len()) {
+                        (borrow out).push(deep block.generics[i].bounds[k]);
+                    }
+                }
+            }
+        }
+        default => {}
+    }
+    return out;
+}
+
+// The ways in which `ty` implements the interface `wanted`, each as the list of the
+// interface's arguments. For a type: from its `extend` blocks, also those of
+// interfaces that require `wanted`. For a generic parameter of the code being
+// checked: from its written bounds.
+private List<List<Ty>> interface_args(ref Checker c, ref Module module, ref Ty ty, ref str wanted) {
+    mut List<List<Ty>> out = new List<List<Ty>>();
+    Ty recv = stripped(ref ty);
+    switch by recv {
+        Ty::Param name => {
+            if (ref name).equals("Self") && c.current_fn > 0 && c.current_fn <= (ref c.fn_ats).len() {
+                // In a method of an interface: `Self` implements that interface.
+                FnAt at = copy c.fn_ats[c.current_fn - 1];
+                switch by module.items[at.item].kind {
+                    ItemKind::Interface block => {
+                        List<String> tparams = type_param_names(ref block.generics);
+                        mut List<Ty> own = new List<Ty>();
+                        for (int i in 0..(ref tparams).len()) {
+                            (borrow own).push(Ty::Param(new String(ref tparams[i])));
+                        }
+                        mut List<String> seen = new List<String>();
+                        switch by args_through(ref c, ref module, ref block.name, ref own, ref wanted, borrow seen) {
+                            some found => { add_args(borrow out, move found); }
+                            none => {}
+                        }
+                    }
+                    default => {}
+                }
+            }
+            List<Type> bounds = written_bounds(ref c, ref module, ref name);
+            for (int i in 0..(ref bounds).len()) {
+                switch by bounds[i].kind {
+                    TypeKind::Path path => {
+                        List<Ty> args = lower_each(ref path.generics, ref c.tparams, copy c.has_self_ty, ref c.self_ty);
+                        mut List<String> seen = new List<String>();
+                        switch by args_through(ref c, ref module, ref path.segments[0], ref args, ref wanted, borrow seen) {
+                            some found => { add_args(borrow out, move found); }
+                            none => {}
+                        }
+                    }
+                    default => {}
+                }
+            }
+            return out;
+        }
+        default => {}
+    }
+    String key = key_of(ref recv);
+    if (ref key).len() == 0 {
+        return out;
+    }
+    for (int i in 0..(ref c.impl_records).len()) {
+        if !(ref c.impl_records[i].key).equals(ref key) {
+            continue;
+        }
+        List<Ty> args = extend_args(ref c, ref module, copy c.impl_records[i].item, ref recv);
+        mut List<String> seen = new List<String>();
+        switch by args_through(ref c, ref module, ref c.impl_records[i].interface_name, ref args, ref wanted, borrow seen) {
+            some found => { add_args(borrow out, move found); }
+            none => {}
+        }
+    }
+    return out;
+}
+
+// The generic parameters of the interface declared at `item`, bound to `args`.
+private TyMap interface_map(ref Module module, copy int item, ref List<Ty> args) {
+    ref InterfaceDecl decl = interface_at(ref module, copy item);
+    List<String> tparams = type_param_names(ref decl.generics);
+    mut TyMap map = no_types();
+    for (int i in 0..(ref tparams).len()) {
+        if i < (ref args).len() {
+            map_set(borrow map, ref tparams[i], deep args[i]);
+        }
+    }
+    return map;
+}
+
+// The map for a method of the interface at `item` called on `ty`: the interface's
+// generic parameters bound to how `ty` implements it. Empty when that is not known
+// or not one way.
+private TyMap method_interface_map(ref Checker c, ref Module module, copy int item, ref Ty ty) {
+    ref InterfaceDecl decl = interface_at(ref module, copy item);
+    if (ref decl.generics).len() == 0 {
+        return no_types();
+    }
+    List<List<Ty>> ways = interface_args(ref c, ref module, ref ty, ref decl.name);
+    if (ref ways).len() != 1 {
+        return no_types();
+    }
+    return interface_map(ref module, copy item, ref ways[0]);
+}
+
 // The signature of an interface method, with `Self` standing for `self_ty`.
 private Sig interface_sig(ref Checker c, ref Module module, copy MethodAt at, ref Ty self_ty) {
     ref InterfaceDecl decl = interface_at(ref module, copy at.item);
@@ -4407,6 +5280,7 @@ private Method find_method(borrow Checker c, ref Module module, ref Ty given, re
     // Arrays and slices know their length.
     bool is_sequence = switch by recv {
         Ty::Array (inner, length) => true,
+        Ty::ArrayOf (inner, length) => true,
         Ty::Slice inner => true,
         default => false,
     };
@@ -4430,7 +5304,7 @@ private Method find_method(borrow Checker c, ref Module module, ref Ty given, re
             mut List<String> seen = new List<String>();
             MethodAt found = interface_method(ref c, ref module, ref bounds[i], ref name, borrow seen);
             if found.item >= 0 {
-                return Method::Found(interface_sig(ref c, ref module, copy found, ref recv), no_types());
+                return Method::Found(interface_sig(ref c, ref module, copy found, ref recv), method_interface_map(ref c, ref module, copy found.item, ref recv));
             }
         }
         // Built-in interfaces have no declaration to look at.
@@ -4474,7 +5348,21 @@ private Method find_method(borrow Checker c, ref Module module, ref Ty given, re
             fail(borrow c, ref format "`{name}` cannot be called on a value of the interface `{interface_name}`: {why}", copy span);
             return Method::Opaque;
         }
-        return Method::Found(move sig, no_types());
+        // `Seq<int>` says what the interface's parameters are; for a method of an
+        // interface it requires, they are carried over.
+        mut TyMap value_map = no_types();
+        switch by recv {
+            Ty::Named (found_name, value_args) => {
+                ref String declaring = ref interface_at(ref module, copy found.item).name;
+                mut List<String> through = new List<String>();
+                switch by args_through(ref c, ref module, ref found_name, ref value_args, ref declaring, borrow through) {
+                    some args => { value_map = interface_map(ref module, copy found.item, ref args); }
+                    none => {}
+                }
+            }
+            default => {}
+        }
+        return Method::Found(move sig, move value_map);
     }
 
     String key = key_of(ref recv);
@@ -4514,7 +5402,7 @@ private Method find_method(borrow Checker c, ref Module module, ref Ty given, re
         mut List<String> seen = new List<String>();
         MethodAt found = interface_method(ref c, ref module, ref implemented[order[i]], ref name, borrow seen);
         if found.item >= 0 {
-            return Method::Found(interface_sig(ref c, ref module, copy found, ref recv), no_types());
+            return Method::Found(interface_sig(ref c, ref module, copy found, ref recv), method_interface_map(ref c, ref module, copy found.item, ref recv));
         }
     }
 

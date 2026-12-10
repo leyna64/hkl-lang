@@ -1,5 +1,7 @@
-// `std::string`: owned text.
+// `std::string`: owned text. A `String` is a `Container` of bytes (see
+// `std::container`).
 
+import std::container;
 import std::list;
 
 // Owned UTF-8 text.
@@ -12,15 +14,6 @@ extend String {
         mut String result = String { bytes = new List<uint8>(); };
         (borrow result).push_str(ref text);
         return result;
-    }
-
-    // The number of bytes.
-    public int len(ref self) {
-        return (ref self.bytes).len();
-    }
-
-    public bool is_empty(ref self) {
-        return (ref self.bytes).len() == 0;
     }
 
     public void push_byte(borrow self, copy uint8 byte) {
@@ -79,6 +72,17 @@ extend String with Equal {
 extend String with Ordered {
     bool less(ref self, ref String other) {
         return (ref self).as_str() < (ref other).as_str();
+    }
+}
+
+extend String with Container {
+    // The number of bytes.
+    int len(ref self) {
+        return (ref self.bytes).len();
+    }
+
+    bool is_empty(ref self) {
+        return (ref self.bytes).len() == 0;
     }
 }
 

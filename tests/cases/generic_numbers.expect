@@ -1,0 +1,6 @@
+check: 0
+tests/cases/generic_numbers.hkl: ok, 6 declarations
+--- messages
+--- run: 0
+15
+--- messages

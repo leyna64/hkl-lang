@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/auto_parts_as_fields_errors.hkl:36:1: error: a `int` has no method named `update`, in what `auto` writes for the field `serial` of `Broken`
+    |
+ 36 | extend Broken with Parts auto;
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/auto_parts_as_fields_errors.hkl:36:1: error: a `int` does not implement `Part`, in what `auto` writes for the field `serial` of `Broken`
+    |
+ 36 | extend Broken with Parts auto;
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+2 errors

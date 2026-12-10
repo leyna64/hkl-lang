@@ -1,0 +1,9 @@
+// The smallest number has no positive counterpart.
+
+import std::simd;
+
+int main() {
+    Vector<int16, 2> a = [-32768, 5] as Vector<int16, 2>;
+    Vector<int16, 2> b = -a;
+    return 0;
+}

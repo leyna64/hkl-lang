@@ -1,0 +1,18 @@
+// Loading lanes past the end of a slice stops the program: the lanes are checked once
+// for the whole load, not lane by lane.
+import std::io;
+import std::list;
+import std::string;
+import std::simd;
+
+int main() {
+    mut List<int32> xs = new List<int32>();
+    for (int i in 0..10) {
+        (borrow xs).push(i as int32);
+    }
+    Vector<int32, 8> fine = load::<int32, 8>(ref (ref xs).as_slice(), 2);
+    println(ref format "{fine[7]}");
+    Vector<int32, 8> past = load::<int32, 8>(ref (ref xs).as_slice(), 3);
+    println(ref format "{past[0]}");
+    return 0;
+}

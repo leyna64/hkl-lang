@@ -1,0 +1,24 @@
+// The name of a number parameter: it is no function, nothing else in the code takes
+// it, and the code outside does not know it.
+
+int called<const int n>() {
+    return n();
+}
+
+int named<const int n>(copy int n) {
+    int n = 2;
+    return n;
+}
+
+int closure<const int n>() {
+    function<int(copy int)> f = function int(copy int n) { return n; };
+    return f(1);
+}
+
+int outside() {
+    return lanes;
+}
+
+int main() {
+    return 0;
+}

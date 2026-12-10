@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/simd_vector_import.hkl:4:5: error: cannot find the type `Vector`: add `import std::simd;`
+   |
+ 4 |     Vector<float32, 4> a;
+   |     ^^^^^^^^^^^^^^^^^^
+

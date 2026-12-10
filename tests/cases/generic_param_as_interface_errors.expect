@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/generic_param_as_interface_errors.hkl:16:14: error: `T` is not known to implement `Part`: declare it `T: Part` to use it as one
+    |
+ 16 |     describe(ref value);
+    |              ^^^^^^^^^
+
+tests/cases/generic_param_as_interface_errors.hkl:20:14: error: `T` is not known to implement `Part`: declare it `T: Part` to use it as one
+    |
+ 20 |     describe(ref value);
+    |              ^^^^^^^^^
+
+2 errors

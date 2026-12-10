@@ -1,0 +1,6 @@
+check: 0
+tests/cases/simd_negate_smallest.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+--- messages
+hkl: a whole number left the range of its type

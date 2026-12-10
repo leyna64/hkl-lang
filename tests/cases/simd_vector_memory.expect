@@ -1,0 +1,7 @@
+check: 0
+tests/cases/simd_vector_memory.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+36 1296
+16
+--- messages

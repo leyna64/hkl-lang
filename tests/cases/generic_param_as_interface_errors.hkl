@@ -1,0 +1,25 @@
+// A generic type without the bound does not fit where a value of an interface is
+// wanted.
+
+interface Part {
+    int weight(ref self);
+}
+
+interface Other {
+    int size(ref self);
+}
+
+void describe(ref Part part) {
+}
+
+void plain<T>(ref T value) {
+    describe(ref value);
+}
+
+void wrong<T: Other>(ref T value) {
+    describe(ref value);
+}
+
+int main() {
+    return 0;
+}

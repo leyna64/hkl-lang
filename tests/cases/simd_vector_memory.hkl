@@ -1,0 +1,27 @@
+// Vectors in memory that `malloc` gives: in a list and behind `heap`. A vector may be
+// at any address, also where an aligned load of its width would not work.
+
+import std::io;
+import std::list;
+import std::simd;
+
+int main() {
+    mut List<Vector<float32, 16>> rows = new List<Vector<float32, 16>>();
+    for (int i in 0..9) {
+        (borrow rows).push([i as float32; 16] as Vector<float32, 16>);
+    }
+    mut Vector<float32, 16> total = [0.0; 16] as Vector<float32, 16>;
+    for (Vector<float32, 16> row in ref rows) {
+        total += row;
+    }
+    rows[3] = total * total;
+    print_float(total[15] as float);
+    print(" ");
+    print_float(rows[3][0] as float);
+    println("");
+    heap<Vector<int64, 8>> boxed = heap ([1, 2, 3, 4, 5, 6, 7, 8] as Vector<int64, 8>);
+    Vector<int64, 8> sum = *boxed + *boxed;
+    print_int(copy sum[7]);
+    println("");
+    return 0;
+}

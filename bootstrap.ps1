@@ -38,7 +38,9 @@ $stage0 = Join-Path $build 'hklc0.exe'
 $stage1 = Join-Path $build 'hklc1.exe'
 $final = Join-Path $build 'hklc.exe'
 
-Invoke-Step "stage 0: clang builds bootstrap\$ir" { cmd /c "$clang -w -O1 `"$(Join-Path $root "bootstrap\$ir")`" -o `"$stage0`"" }
+# The compiler goes deep into its own calls: like every hkl program, it gets 8 MB of
+# stack, which Windows only gives when it is asked for.
+Invoke-Step "stage 0: clang builds bootstrap\$ir" { cmd /c "$clang -w -O1 `"$(Join-Path $root "bootstrap\$ir")`" -Wl,/STACK:8388608 -o `"$stage0`"" }
 Invoke-Step 'stage 1: it builds the compiler from src\' { & $stage0 build $main -o $stage1 }
 Invoke-Step 'stage 2: the compiler builds itself' { & $stage1 build $main -o $final }
 Remove-Item $stage0, $stage1 -Force

@@ -20,6 +20,11 @@ public str std_text(ref str name) {
         "sync" => embed "../std/sync.hkl",
         "memory" => embed "../std/memory.hkl",
         "json" => embed "../std/json.hkl",
+        "container" => embed "../std/container.hkl",
+        "sort" => embed "../std/sort.hkl",
+        "set" => embed "../std/set.hkl",
+        "deque" => embed "../std/deque.hkl",
+        "simd" => embed "../std/simd.hkl",
         default => "",
     };
 }

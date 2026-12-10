@@ -1,0 +1,21 @@
+check: 0
+tests/cases/simd_vector.hkl: ok, 5 declarations
+--- messages
+--- run: 0
+11 42 93 164 
+12 44 3.5 168 
+168
+0 -2 -4 -8 -12 -18 -24 -32 
+14
+8
+2
+2
+equal works
+0100 yes yes
+15 0 4294967294
+96
+16 1
+12
+same particle
+2 6.25
+--- messages

@@ -116,6 +116,25 @@ type Pair<T> = (T, T);
   `int[cells] grid = [0; cells];`. The count is a whole number, a constant, or
   arithmetic on those. The value is copied into every place, so its type must be one
   that can be copied.
+- A generic parameter can be a number: `type Lanes<T, const int count> { ... }` is used
+  as `Lanes<float32, 4>`. The argument is a whole number that is not negative, a
+  constant (`Lanes<float32, width>`, `Lanes<float32, geo::size>`), or a number parameter
+  of the code around it: `Lanes<T, count> again<T, const int count>(ref Lanes<T, count> l)`.
+  A call works the number out from its arguments, as it does a type. `Lanes<int, 4>`
+  and `Lanes<int, 8>` are different types. A type is given where the declaration asks
+  for a type, and a number where it asks for a number; anything else is an error that
+  says which argument is wrong.
+- In the code it belongs to (a generic function, the methods of an `extend<T, const int
+  lanes>` block, and closures in them), a number parameter is also a value: an `int`
+  that is a constant, like a module-level `const`. It works in arithmetic, comparisons
+  and conditions, as a range (`for (int i in 0..lanes)`), as an argument, in `format`,
+  as the count of `[value; lanes]`, and as the length of an array type, `T[lanes]`.
+  `[value; lanes] as Vector<T, lanes>` makes a vector of those lanes, and `size_of::<
+  Vector<T, lanes>>()` is known. Each instance has its own number written into the
+  code, so a loop over `0..lanes` runs a known number of times. The parameter is not a
+  place: it cannot be given another value or passed with `borrow` or `move`, no
+  variable or parameter of that code takes its name, and the name is unknown outside
+  that code.
 - `type Name = Type;` gives a type another name. The alias and the type are the same
   type everywhere: `Grid` is `int[32]`. An alias may have generic parameters, and
   `Alias::Variant` and `new Alias(...)` work where the alias names an enum or a type.
@@ -574,6 +593,55 @@ extend Player with Weight auto;
   makes `format "{player}"` give `Player { name: Ann hp: 10 }`, and an enum
   `Shape::Circle { 0: 3 }`.
 
+### A type made of parts
+
+```
+interface Part {
+    void update(borrow self) {}
+}
+
+interface Parts {
+    void update(borrow self);
+    void each(borrow self, copy function<void(borrow Part)> visit);
+
+    auto void update(borrow self) {
+        for field in self {
+            (borrow field.value).update();
+        }
+    }
+
+    auto void each(borrow self, copy function<void(borrow Part)> visit) {
+        for field in self {
+            visit(borrow field.value);
+        }
+    }
+}
+
+type Cart { Wheel left; Wheel right; Seat seat; }
+extend Cart with Parts auto;
+
+type Vehicle<P: Parts> { int number; P parts; }
+```
+
+- This is how a type is put together from parts that are known when the program is
+  compiled, where a `List<heap<Part>>` holds parts that are only known while it runs.
+  The interface says with `auto` what is done with all parts; a type lists its parts
+  as fields and gets the methods with one line.
+- What `auto` writes calls every field as the type it is, so the calls are direct
+  and the compiler can put them in line. Nothing is allocated and nothing is looked
+  up.
+- A field is also there under its name, with its type: `cart.left.turns`. Nothing has
+  to be asked or searched for.
+- Inside the loop a field fits where a value of the interface is wanted:
+  `visit(borrow field.value)` hands every part on as a `borrow Part`, for code that
+  does not know the types.
+- Code that works for every such type takes it as a generic parameter with the
+  interface as its bound: `Vehicle<P: Parts>`. It is compiled once for every set of
+  parts it is used with.
+- A field that cannot do what the loop asks is an error at the `extend ... auto;`
+  line that names the field, as for every `auto`.
+- `examples/components.hkl` shows both ways side by side.
+
 ## Values of an interface
 
 ```
@@ -600,6 +668,10 @@ measure(ref some_square);
   `borrow square` as a `borrow Shape`. A `heap<Shape>` passed with `ref` or `borrow`
   is a `ref Shape` or `borrow Shape`. Nothing is allocated by this; `heap<Shape>`
   needs a `heap` value to start from.
+- In generic code, a value of a generic type fits the same way if the bounds of the
+  type say that it implements the interface: with `<T: Shape>`, a `ref T` is a
+  `ref Shape` and a `heap<T>` a `heap<Shape>`. Without the bound it is an error that
+  names the bound to declare.
 - The methods of the interface can be called on it, also the ones whose body is
   written in the interface, and the methods of the interfaces it requires: with
   `interface Component: EventHandler`, a `heap<Component>` has the methods of
@@ -759,21 +831,29 @@ The standard library:
 | Module | What it has |
 |---|---|
 | `std::io` | `print`, `println`, `print_int`, `print_float`, `print_char`, `read_line`, `eprint`, `eprintln` |
-| `std::list` | `List<T>` |
+| `std::container` | the interfaces of all containers: `Container`, `Sequence<T>`, `Contiguous<T>`, `Growable<T>`, `Lookup<K>`, `Associative<K, V>`, `Iterator<T>`; `collect`, `count`; see "Containers" |
+| `std::list` | `List<T>`, and `Drain<T>`, which takes its elements out |
+| `std::deque` | `Deque<T>`: a queue open at both ends |
+| `std::set` | `Set<T>`: elements that are each there once |
+| `std::sort` | `sort`, `stable_sort`, `sort_by`, `sort_by_key`, `sort_with`, `select_nth`, `is_sorted`, `lower_bound`, `upper_bound`, `binary_search`, `reverse`; the orders `Natural`, `Descending`, `ByFunction`, `ByKey` and the interface `Order<T>`; the interface `Sortable<T>`; see "Containers" |
 | `std::string` | `String` with `push_str`, `push_byte`, `push_char`, `push_int`, `push_uint`, `push_float`; the interface `Show` behind `format` |
 | `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
 | `std::fs` | `read_file`, `write_file`, `file_exists`, `remove_file`, `is_dir`, `list_dir` (the names in a directory, sorted), `set_current_dir` |
 | `std::env` | `args`, `env_var` |
 | `std::process` | `exit`, `run` |
 | `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan` (angles in radians), `pi` |
-| `std::time` | `now_ms`, `cpu_ms` |
-| `std::map` | `Map<K, V>` with `insert`, `remove`, `contains`, `map[key]`, `clear`, `len`, `is_empty`, `key_at`, `value_at`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
+| `std::time` | `now_ms`, `cpu_ms`, `steady_us` (microseconds on a clock that only goes forward, for measuring), `pause` |
+| `std::map` | `Map<K, V>` with `insert`, `remove`, `swap_remove`, `contains`, `map[key]`, `index_of`, `clear`, `len`, `is_empty`, `key_at`, `value_at`, `entries`, `drain`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
 | `std::sync` | `Atomic`, `Lock<T>`, `Channel<T>`, `Shared<T>` and `Weak<T>`, `cancelled`; see "Concurrency" and "Values with several owners" |
 | `std::memory` | `Checked<T>`; see "Values with several owners" |
+| `std::simd` | `Vector<T, lanes>`, `load`/`store`, lane-wise compare and select, `sum`, `dot`, `mul_add_into` and other whole-slice helpers; see "Vectors" |
 | `std::json` | `JsonValue`; `json_parse` and `json_try_parse` read a text; `json_get`, `json_item`, `json_path`, `json_len`, `json_text`, `json_int`, `json_float`, `json_bool` look into a value, and give a null value, "", 0 or false for what is not there; `json_object`, `json_array`, `json_of_...`, `json_set`, `json_push` build one; `json_to_text` writes it |
-- `List<T>` has `push`, `pop`, `insert`, `remove`, `swap`, `reverse`, `contains`, `clear`,
-  `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `sort` (for an ordered `T`) and
-  `sort_by` (with a function that says which element comes first).
+- `List<T>` has `push`, `pop`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`,
+  `append`, `retain`, `first`, `last`, `contains`, `index_of`, `clear`, `reserve`,
+  `capacity`, `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `as_mut_slice`,
+  `drain`, `sort` and `stable_sort` (for an ordered `T`), and `sort_by`,
+  `stable_sort_by` and `reverse` (from `Sortable`). `List::with_capacity(n)` makes
+  one with room for `n` elements. An empty list has no memory yet.
 - `String` has `push_str`, `push_byte`, `push_char`, `clear`, `len`, `is_empty`, `as_str`,
   `==` and `<`. Text is UTF-8; `len` and positions count bytes, `chars` gives characters.
 - A `Map` keeps its entries in the order they were added. A loop walks them through
@@ -786,6 +866,97 @@ The standard library:
 - All of it is written in hkl, the runtime included. There is no C code in the
   compiler or in a program: where something needs the operating system, it calls the
   C library (`malloc`, `putchar`, `fopen`, ...) through `extern "C"`.
+
+## Containers
+
+```
+import std::container;
+import std::list;
+import std::sort;
+
+int total<C: Sequence<int>>(ref C numbers) {
+    mut int sum = 0;
+    for (int x in ref numbers) {
+        sum += x;
+    }
+    return sum;
+}
+
+mut List<int> scores = new List<int>();
+(borrow scores).push(42);
+sort(borrow (borrow scores).as_mut_slice());
+(borrow names).sort_by(shorter);
+for (String name in (borrow names).drain()) { ... }
+```
+
+Every container of the standard library is built on interfaces of `std::container`,
+one on top of the other:
+
+| Interface | What it has | Who has it |
+|---|---|---|
+| `Container` | `len`, `is_empty` | all of them, and `String` |
+| `Sequence<T>: Container` | `at`: `xs[i]`, and `for` loops that walk the elements in order | `List`, `Deque`, `Set` |
+| `Contiguous<T>: Sequence<T>` | `as_slice`, `as_mut_slice`: the elements side by side in memory | `List` |
+| `Growable<T>: Container` | `push`, `pop`, `clear`, `reserve` | `List`, `Deque` |
+| `Lookup<K>: Container` | `contains` | `Map`, `Set` |
+| `Associative<K, V>: Lookup<K>` | `at`: `map[key]`, `insert`, `remove`, `clear` | `Map` |
+| `Iterator<T>` | `next`: hands out values one by one, for `for` loops | the drains |
+
+- Code that works on any container asks for the interface:
+  `int total<C: Sequence<int>>(ref C numbers)` takes a list, a deque or a set of
+  numbers. It is generated once for every type it is used with, so nothing is looked
+  up while it runs. A `for` loop walks a `C: Sequence<T>` by its places, and takes
+  the values of an `I: Iterator<T>` one by one.
+- A type of your own that implements these interfaces works with all of it.
+- An iterator hands out values that belong to whoever takes them. `drain` takes every
+  element out of a `List`, `Deque`, `Set` or `Map`, in order, and leaves it empty:
+  `for (T value in (borrow list).drain())`. What the loop does not take is released.
+  `collect(borrow source)` takes all into a list; `count(borrow source)` counts them.
+- A slice is the fastest way to walk elements, and what sorting and searching work
+  on: `(ref list).as_slice()` to read them, `(borrow list).as_mut_slice()` to change
+  them in their places. Nothing can be added or taken away through a slice.
+- A `Deque<T>` takes and gives elements at both ends, each in the same short time:
+  `push_front`, `push_back`, `pop_front`, `pop_back`, `front`, `back`, `deque[i]`
+  counted from the front.
+- A `Set<T>` holds each element once: `insert` says whether it was new, `remove`
+  whether it was there, `contains`, and `set[i]` and `for` loops walk the elements
+  in the order they were added. It is a `Map` underneath.
+- A `Map<K, V>` keeps its entries side by side, in the order they were added. A table
+  of slots finds them; each slot holds the place of an entry and half of its key's
+  hash, so that most keys that do not match are told apart without looking at the
+  entry. `map[key]` looks once. `remove` keeps the order of the others;
+  `swap_remove` is quicker and puts the last entry in the place of the one taken out.
+  `index_of(key)` gives the place of an entry, or -1.
+
+Sorting and searching (`std::sort`):
+
+- `sort(borrow xs)` sorts in the order of `<`. It is an introsort: it divides around
+  the median of three elements, sorts small parts by insertion, and switches to heap
+  sort for a part that was divided too often, so it never takes more than about
+  n log n steps. Equal elements may change places.
+- `stable_sort(borrow xs)` keeps equal elements in the order they had: it sorts short
+  runs by insertion and merges them. It needs room for a copy of the elements while
+  it works.
+- `sort_by(borrow xs, less)` sorts with a function: `less(a, b)` says whether `a`
+  belongs before `b`. `sort_by_key(borrow xs, key)` sorts by a key that can be
+  ordered.
+- `select_nth(borrow xs, n)` puts the element that belongs at place `n` there, smaller
+  ones before it and larger ones after it: quicker than sorting when one place
+  matters, like the median.
+- `is_sorted`, `lower_bound`, `upper_bound` and `binary_search` work on sorted
+  elements; `binary_search` gives a place as an `int?`. `reverse` turns the order
+  round.
+- How elements are ordered is an `Order<T>`: a type with
+  `bool less(ref self, ref T first, ref T second)`. `Natural<T>` is the order of `<`,
+  `Descending<T>` the other way round, `ByFunction<T>` and `ByKey<T, K>` hold a
+  function. Every function above has a form that takes one, ending in `_with`:
+  `sort_with(borrow xs, new Descending<int>())`. A type of your own that implements
+  `Order<T>` works as well. The code is generated once for every order, so the
+  natural order compares directly, without a call.
+- `Sortable<T>: Contiguous<T>` is the interface of a container that can be sorted
+  where it is. It gives `sort_by`, `stable_sort_by` and `reverse` as methods, written
+  once in the interface; a container that implements it has them:
+  `extend<T> List<T> with Sortable<T> { }`.
 
 ## Values with several owners
 
@@ -836,15 +1007,90 @@ manager, their parent and the code of the game all hold, these types are for it.
   put a new value in, and `get()` gives a deep copy.
 - One task has all of a `Checked`; it cannot be shared between tasks. What tasks
   change together goes into a `Lock`.
-- Counting the owners costs next to nothing in a program that never starts a task:
-  the counts of `Shared` and `Weak`, and the count of what is allocated, are kept the
-  plain way until the first `invoke`, and as a whole (like an `Atomic`) from then on.
+- Counting the owners costs next to nothing while only one task runs: the counts of
+  `Shared` and `Weak`, and the count of what is allocated, are kept the plain way
+  while no other task runs, and as a whole (like an `Atomic`) while one does. A
+  program that runs an `invoke for` now and then counts the plain way again once its
+  parts are done.
   The built-in `count_add`, `count_load` and `count_claim` do this, for types that
   keep such a count themselves. A thread that C code starts on its own is not known
   to hkl: what it calls must not touch a `Shared` of the program.
 - A `Cell<T>` holds a value that can be copied, like a number: `get()` gives a copy
   and `set` puts a new value in, without any check, because nothing can refer into
   it. It is the type everything above is built on.
+
+## Vectors
+
+```
+import std::simd;
+
+Vector<float32, 4> a = [1.0, 2.0, 3.0, 4.0] as Vector<float32, 4>;
+Vector<float32, 4> b = a * a + a;        // every lane at once
+b[0] = 0.5;                              // one lane
+float32[4] back = b as float32[4];
+```
+
+A `Vector<T, lanes>` (`std::simd`) is a fixed number of values of one type, its lanes,
+that the processor works on all at once. The compiler keeps it in the vector registers
+(SSE and AVX on x64, NEON on arm64).
+
+- The lanes are whole numbers, `float32`, `float64` or `bool`. There are 1, 2, 4, 8, 16,
+  32 or 64 of them, written as a number or a constant: `Vector<float32, width>`. Any of
+  these works on every processor; where the processor has no instruction that wide,
+  the work is split into smaller steps.
+- A vector is made from an array of the same length with `as`, and turned back into
+  one the same way: `[1, 2, 3, 4] as Vector<int32, 4>`, `v as int32[4]`. The values
+  of the array must fit the lanes without `as`.
+- `v[i]` reads or sets one lane. The index is checked: a constant while compiling, any
+  other while the program runs, which stops it with exit code 101 when out of range.
+  A range does not take a part of a vector: turn it into an array first.
+- `+`, `-`, `*`, `/` and `%` work lane by lane on two vectors of the same type with
+  number lanes, and so does `-` in front of one. Whole-number lanes follow the rules
+  of single numbers: a lane that does not fit its type, a division by zero and the
+  smallest number divided by -1 stop the program, and `--release` leaves these checks
+  out.
+- `&`, `|`, `^`, `<<`, `>>` and `~` work lane by lane on whole-number lanes. On `bool`
+  lanes, `&`, `|`, `^` and `!` combine masks lane by lane.
+- `as` from one vector to another with the same number of lanes converts every lane
+  as `as` converts one value: `ints as Vector<float32, 4>`.
+- `==` and `!=` compare whole vectors: `a == b` is true when every lane is equal. `<`,
+  `>`, `<=` and `>=` do not compare vectors.
+- A vector can be copied, has no owner to release, and can be a field, a list
+  element or a generic argument. Generic code takes it as
+  `Vector<T, lanes>` with `<T: Add, const int lanes>`; arithmetic on lanes of a
+  generic type needs the same bounds as on single values.
+- Its size is that of its lanes: a `Vector<float32, 4>` takes 16 bytes, and a `bool`
+  lane takes one byte. It may be at any address in memory.
+
+`std::simd` also has the pieces that loops over many numbers are made of, and helpers
+that work on whole slices with them:
+
+```
+float32 total = sum((ref speeds).as_slice());
+mul_add_into((borrow xs).as_mut_slice(), (ref vxs).as_slice(), copy dt);   // xs[i] += vxs[i] * dt
+Vector<float32, 8> eight = load::<float32, 8>(ref (ref xs).as_slice(), 16);
+```
+
+- `load::<T, lanes>(ref items, at)` gives the `lanes` elements from `at` on as one
+  vector, and `store(borrow items, at, v)` puts them back. Both check once that all
+  the lanes are in the slice, and stop the program if not.
+- `splat::<T, lanes>(x)` has `x` in every lane. `less_lanes`, `greater_lanes` and
+  `equal_lanes` compare two vectors lane by lane and give a `Vector<bool, lanes>`;
+  `select(mask, yes, no)` takes each lane from `yes` where the mask is true, else from
+  `no`. `lane_min` and `lane_max` are the smaller and larger lane of two vectors;
+  `any_lane` and `all_lanes` look at a mask.
+- `lane_sum`, `lane_smallest` and `lane_largest` bring the lanes of one vector to one
+  number.
+- On whole slices: `sum`, `dot`, `min_of` and `max_of` (`none` for an empty slice);
+  `fill`, `scale` and `clamp_all` change every element; `add_into`, `sub_into`,
+  `mul_into` and `mul_add_into` change the elements of one slice by those of another
+  of the same length, and stop the program if the lengths differ.
+- The helpers take `slice_lanes` (8) elements at a time and the few left over one by
+  one, so a slice of any length works. Their arithmetic is the same as a loop over the
+  elements, except that `sum` and `dot` add the lanes in another order: with `float`
+  elements, the last bits of the result can differ from adding one after another.
+  That order is also what makes them faster than a plain loop, which the compiler may
+  not reorder.
 
 ## Namespaces
 
@@ -963,9 +1209,15 @@ How the implementation differs from the text below so far:
   variable from around the loop, or a field of one (`self.pixels[i]`), indexed right
   there with the loop variable. `grid[i][j]` in an inner `invoke for` over `j` is
   not such a place: borrow the row first (`borrow int[5] row = borrow grid[i];`).
-- A part of an `invoke for` always runs on a thread of its own, also when there is
-  only one part. The number of threads is worked out the first time an
-  `invoke for` runs, and kept from then on.
+- A part of an `invoke for` always runs on a thread other than the one of the loop,
+  also when there is only one part. The number of threads is worked out the first
+  time an `invoke for` runs, and kept from then on.
+- The threads that run the parts are started the first time an `invoke for` needs
+  them, and wait for the next loop after that: one thread for each part, every time,
+  would cost more than many loops take. A thread that is done looks for the next loop
+  for some tens of microseconds before it sleeps, and so does the loop while its parts
+  run. One loop uses these threads at a time; a loop that starts while another uses
+  them, in a part of it or in another task, starts threads of its own.
 - The `mut` module-level variables that the body of an `invoke for` uses are warned
   about where the body uses them. Calls are not followed, as they are for a routine.
 
@@ -1247,8 +1499,8 @@ invoke for (int i in 0..1000) {
   of threads is fixed when the program starts: the number of processors of the
   machine, or the whole number in the environment variable `HKL_THREADS`. An empty
   range does nothing.
-- A part is a task like any other. It has its own `mut` module-level variables,
-  which start with the declared value; the compiler warns where the body uses one,
+- A part is a task like any other, also on a thread that ran parts before. It has its
+  own `mut` module-level variables, which start with the declared value; the compiler warns where the body uses one,
   because what the loop does to it is not seen after the loop. `cancelled()` works
   in a part: the parts are in a group that is in the group of the task that runs
   the loop, so what stops that task stops them. `panic` stops the whole program.
@@ -1321,7 +1573,7 @@ several tasks run at once:
 - For code at this level the built-in declarations have: `str_start(ref text)` and
   `str_from(start, len)` to get at the bytes of a text and to make a text from bytes;
   `hkl_mem_alloc`, `hkl_mem_realloc` and `hkl_mem_free` for raw memory that the leak
-  check counts; `wrapping_add`, `wrapping_sub` and `wrapping_mul` on `uint64`, which
+  check counts (`hkl_mem_realloc` of a null pointer is new memory); `wrapping_add`, `wrapping_sub` and `wrapping_mul` on `uint64`, which
   wrap around instead of stopping the program; `on_windows()` and `on_macos()`; and `program_args()`.
 
 ## Provisional syntax chosen while writing the parser
@@ -1416,6 +1668,31 @@ unknown type, which fits everywhere.
   The requirement passes through generic callers.
 - A `copy` parameter of a type that owns a resource is an error at the declaration; a
   `deep` parameter needs `Deepcopy`, for a generic `T` as the bound `T: Deepcopy`.
+- An interface can have generic parameters: `interface Seq<T> { ref T at(ref self, copy int index); }`.
+  A type implements it for some arguments, `extend<T> List<T> with Seq<T>` or
+  `extend Bag with Seq<int>`, and an interface can require one with arguments,
+  `interface Contiguous<T>: Seq<T>`, which the implementing type then implements as
+  well. As a bound it is written with its arguments: `<T, C: Seq<T>>`.
+- A method with a body in a generic interface works for every type that implements
+  the interface: in the body, the interface's parameters are the arguments with which
+  the type implements it. For a `List<int>` and `extend<T> List<T> with Seq<T>`, the
+  `T` of a method of `Seq` is `int`. The same holds for the methods of an interface
+  that the bound of a generic parameter requires.
+- A generic argument that only a bound names follows from the others: with
+  `int count<T, C: Seq<T>>(ref C c)`, `count(ref list)` for a `List<int>` makes `C` a
+  `List<int>` and, through how a `List<int>` implements `Seq`, `T` an `int`. It also
+  follows through a generic parameter of the caller, from the caller's own bounds.
+- A type can implement one generic interface for several arguments. Then a call
+  whose argument follows from a bound cannot tell which is meant: "`count` cannot
+  tell which `Seq` of `Twice` is meant, as it implements `Seq<int>` and `Seq<bool>`:
+  write the generic arguments out, as in `name::<...>(...)`". Written out, as
+  `count::<int, Twice>(ref twice)`, it is fine.
+- A `for` loop walks a generic parameter by position when an interface of its bounds
+  has `int len(ref self)` and `ref T at(ref self, copy int index)`
+  (`for (T x in ref c)`), and takes values out of it when one has
+  `T? next(borrow self)` (`for (T x in borrow it)`).
+- A generic interface cannot yet be used as the type of a value: `heap<Seq<int>>` is
+  an error. Use a generic parameter with the bound instead.
 - `auto` is accepted for: `Deepcopy`, when every field or payload can be deep-copied;
   `Drop`; `From<E>`, on an enum with exactly one variant that carries just an `E`, which
   then wraps the error; and a user interface whose methods all have bodies.
@@ -1618,6 +1895,16 @@ How values are represented:
   function cannot go to C, because C would not get what it captured.
 - Arithmetic on whole numbers uses LLVM's overflow-checking operations; `--release`
   generates the plain ones.
+- The function of the runtime that stops the program is marked `cold` and `noinline`
+  for LLVM. A check that may stop the program (an index, a `Checked` value, `panic`)
+  is then a compare and a jump to a call at the end of the function, out of the way
+  of the work, so the code that checks stays small enough to be put in line where it
+  is used.
+- A `Vector<T, N>` is the LLVM vector `<N x T>` inside a packed struct, `<{ <N x T> }>`,
+  which gives it alignment 1: memory from `malloc` is only aligned for 16 bytes. A
+  `bool` lane is an `i8` that is 0 or 1. A whole-number lane is checked by working out
+  whether it fits, not with LLVM's overflow operations on vectors, which LLVM 12 cannot
+  always compile; a mask is tested by reading its lanes as the bits of one number.
 - `hklc build --debug` adds debug information to the IR: every function, the line of
   every statement, and every variable with its type.
 
@@ -1700,7 +1987,10 @@ The compiler is written in hkl. Its source is the package in `src/`.
   from the cache, and how long the steps took. `hklc cache` says where the cache is,
   how many compiled units it holds and how big they are; `hklc cache clear` empties
   it. A `--debug` build compiles the whole program as one text, as its debug
-  information belongs to the whole program, and does not use the cache. Each stage
+  information belongs to the whole program, and does not use the cache. A `--release`
+  build does the same, for speed: only within one text can a call from one file into
+  another be put in line, which a call between units never is. It takes longer to
+  build for that. Each stage
   can also print its result in a fixed form: `tokens`, `tree`, `linked`, `resolved`,
   `expanded`, `typed`, `borrowed`, `ir`. `ir` prints the whole program as one text
   that clang can compile by itself, which is what `bootstrap/` holds;

@@ -1,0 +1,119 @@
+// A number parameter is a whole number in the code it belongs to: in arithmetic,
+// conditions, ranges, calls, `format`, the count of `[value; n]`, the length of
+// `T[n]`, and in closures and methods. Every instance has its own number.
+
+import std::io;
+import std::string;
+import std::simd;
+
+type Lanes<T, const int count> {
+    T value;
+}
+
+extend<T, const int count> Lanes<T, count> {
+    // How many values the lanes stand for.
+    int total(ref self) {
+        return count * 10;
+    }
+
+    // An array of `count` copies of the value.
+    T[count] spread(ref self) {
+        return [copy self.value; count];
+    }
+}
+
+int twice(copy int n) {
+    return n * 2;
+}
+
+// Arithmetic, a comparison, a condition and a call.
+int describe<const int n>() {
+    mut int result = n + 1;
+    if n > 4 {
+        result = result * 100;
+    }
+    return result + twice(n) + twice(copy n);
+}
+
+// A range and an array as long as the number.
+int sum_up<const int n>() {
+    int[n] places = [1; n];
+    mut int total = 0;
+    for (int i in 0..n) {
+        total += places[i] * i;
+    }
+    return total;
+}
+
+// The number in a text.
+String named<T, const int lanes>() {
+    return format "{lanes} lanes";
+}
+
+// A closure sees the number of the function it is in.
+int scaled<const int n>(copy int x) {
+    function<int(copy int)> scale = function int(copy int y) { return y * n; };
+    return scale(copy x);
+}
+
+// Generic code that calls generic code with its own number.
+int inner<const int n>() {
+    return n;
+}
+
+int outer<const int m>() {
+    return inner::<m>() + sum_up::<m>();
+}
+
+// A vector with as many lanes as the number.
+T lane_sum<T: Add, const int lanes>(copy Vector<T, lanes> v) {
+    mut T total = copy v[0];
+    for (int i in 1..lanes) {
+        total = total + v[i];
+    }
+    return total;
+}
+
+Vector<T, lanes> splat<T, const int lanes>(copy T value) {
+    return [copy value; lanes] as Vector<T, lanes>;
+}
+
+T[lanes] lanes_of<T, const int lanes>(copy Vector<T, lanes> v) {
+    return v as T[lanes];
+}
+
+int vector_size<T, const int lanes>() {
+    return size_of::<Vector<T, lanes>>();
+}
+
+int main() {
+    print_int(describe::<3>());
+    println("");
+    print_int(describe::<8>());
+    println("");
+    print_int(sum_up::<4>() + sum_up::<6>());
+    println("");
+    println(ref named::<float32, 8>());
+    println(ref named::<int, 2>());
+    print_int(scaled::<3>(5) + scaled::<5>(5));
+    println("");
+    print_int(outer::<3>() + outer::<5>());
+    println("");
+
+    Lanes<int, 4> four = new Lanes<int, 4>(7);
+    Lanes<bool, 2> two = new Lanes<bool, 2>(true);
+    print_int((ref four).total() + (ref two).total());
+    println("");
+    int[4] spread = (ref four).spread();
+    print_int(spread[0] + spread[3]);
+    println("");
+
+    print_int(lane_sum(splat::<int, 4>(3)) + lane_sum(splat::<int, 16>(2)));
+    println("");
+    println(ref format "{lane_sum(splat::<float32, 8>(0.5))} {lane_sum(splat::<float64, 2>(1.25))}");
+    float32[8] all = lanes_of(splat::<float32, 8>(1.5));
+    println(ref format "{all[7]}");
+    print_int(vector_size::<float32, 4>() + vector_size::<float64, 8>() + vector_size::<int8, 16>());
+    println("");
+    return 0;
+}

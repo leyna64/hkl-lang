@@ -1,0 +1,9 @@
+// Subtracting below zero in unsigned lanes stops the program.
+
+import std::simd;
+
+int main() {
+    Vector<uint8, 2> a = [1, 2] as Vector<uint8, 2>;
+    Vector<uint8, 2> b = a - ([0, 3] as Vector<uint8, 2>);
+    return 0;
+}

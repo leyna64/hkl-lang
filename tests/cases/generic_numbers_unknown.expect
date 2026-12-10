@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/generic_numbers_unknown.hkl:11:16: error: the lifetime `missing` is not declared: add it to the generic parameters, like `<missing>`
+    |
+ 11 |     Lanes<int, missing> a = new Lanes<int, 4>(1);
+    |                ^^^^^^^
+
+tests/cases/generic_numbers_unknown.hkl:12:16: error: a number as a generic argument is a whole number or a constant, and `count` is not a constant
+    |
+ 12 |     Lanes<int, count> b = new Lanes<int, 4>(1);
+    |                ^^^^^
+
+2 errors

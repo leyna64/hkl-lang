@@ -353,6 +353,8 @@ public type GenericParam {
     // Lowercase name: `a` in `ref<a> str longest<a>(...)`. Otherwise a type
     // parameter, with optional interface bounds: `T: Ordered + Deepcopy`.
     public bool is_lifetime;
+    // `const int lanes`: a whole number given as the argument, like `4` or a constant.
+    public bool is_number;
     public List<Type> bounds;
     public Span span;
 }
@@ -511,6 +513,12 @@ public enum TypeKind {
     FunctionType Function,
     // A lifetime used as a generic argument: `a` in `Parser<a>`.
     String Lifetime,
+    // A whole number used as a generic argument: `4` in `Vector<float32, 4>`.
+    uint64 Number,
+    // A number given by name as a generic argument: a constant (`width`, `geo::size`)
+    // or a number parameter of the code around it (`lanes`). Linking makes it out of a
+    // lowercase name; after constants are put in, only number parameters are left.
+    String NumberNamed,
 }
 
 public type FunctionType {

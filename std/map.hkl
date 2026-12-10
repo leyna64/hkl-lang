@@ -1,13 +1,23 @@
 // `std::map`: a map from keys to values.
+//
+// A `Map<K, V>` is `Associative` (see `std::container`). Its entries keep the order in
+// which they were added and lie side by side, so walking them is walking a list. A
+// table of slots finds them by key: one number per slot, which holds the place of the
+// entry and part of the key's hash, so that most keys that do not match are told
+// apart without looking at the entry.
 
+import std::container;
 import std::list;
 import std::string;
 
 // FNV-1a.
 private uint64 hash_text(ref str text) {
     mut uint64 hash = 0xcbf29ce484222325;
+    ptr<uint8> bytes = str_start(ref text);
     for (int i in 0..(ref text).len()) {
-        hash = hash ^ ((ref text).byte(copy i) as uint64);
+        unsafe {
+            hash = hash ^ (bytes[i] as uint64);
+        }
         hash = wrapping_mul(copy hash, 0x100000001b3);
     }
     return hash;
@@ -107,112 +117,187 @@ public type Entry<K, V> {
     public V value;
 }
 
+// The high half of a hash, kept in a slot next to the place of the entry.
+private const uint64 tag_bits = 0xffffffff00000000;
+private const uint64 place_bits = 0x00000000ffffffff;
+
 // Keys are compared with `==`. The entries keep the order in which they were added.
 public type Map<K, V> {
     private List<Entry<K, V>> entries;
-    // For each slot, the index of an entry, or -1 if the slot is free.
-    private List<int> slots;
+    // The hash of every entry's key, in the order of the entries.
+    private List<uint64> hashes;
+    // A power of two of slots. A free slot holds 0; a used one the high half of the
+    // hash, and the place of the entry plus one in the low half.
+    private List<uint64> slots;
 }
 
 extend<K: Hash, V> Map<K, V> {
     public Map<K, V> new() {
-        return Map<K, V> { entries = new List<Entry<K, V>>(); slots = new List<int>(); };
+        return Map<K, V> { entries = new List<Entry<K, V>>(); hashes = new List<uint64>(); slots = new List<uint64>(); };
     }
 
-    public int len(ref self) {
-        return (ref self.entries).len();
-    }
-
-    public bool is_empty(ref self) {
-        return (ref self.entries).len() == 0;
+    // An empty map with room for `capacity` entries.
+    public Map<K, V> with_capacity(copy int capacity) {
+        mut Map<K, V> map = new Map<K, V>();
+        (borrow map.entries).reserve(copy capacity);
+        (borrow map.hashes).reserve(copy capacity);
+        mut int wanted = 8;
+        while wanted < capacity * 2 {
+            wanted = wanted * 2;
+        }
+        (borrow map).refill(copy wanted);
+        return map;
     }
 
     // The slot that holds `key`, or the free slot where it would go. There must be at
     // least one free slot.
-    private int slot_of(ref self, ref K key) {
-        int count = (ref self.slots).len();
-        mut int slot = ((ref key).hash() % (count as uint64)) as int;
+    private int probe(ref self, ref K key, copy uint64 hash) {
+        ptr<uint64> slots = (ref self.slots).as_ptr();
+        ptr<Entry<K, V>> entries = (ref self.entries).as_ptr();
+        uint64 mask = ((ref self.slots).len() - 1) as uint64;
+        mut uint64 at = hash & mask;
         while true {
-            int index = copy self.slots[slot];
-            if index < 0 {
-                return slot;
+            uint64 slot = unsafe { copy slots[at as int]; };
+            if slot == 0 {
+                return at as int;
             }
-            if self.entries[index].key == key {
-                return slot;
+            if ((slot ^ hash) & tag_bits) == 0 {
+                int index = ((slot & place_bits) - 1) as int;
+                if unsafe { entries[index].key == key; } {
+                    return at as int;
+                }
             }
-            slot = (slot + 1) % count;
+            at = (at + 1) & mask;
         }
-        return slot;
+        return 0;
     }
 
-    // Doubles the number of slots.
-    private void grow(borrow self) {
-        int wanted = if (ref self.slots).len() == 0 { 8; } else { (ref self.slots).len() * 2; };
-        (borrow self).refill(copy wanted);
-    }
-
-    // Makes `wanted` slots and puts every entry into its slot.
+    // Makes `wanted` slots, a power of two, and puts every entry into its slot. The
+    // hashes are kept, so no key is hashed again.
     private void refill(borrow self, copy int wanted) {
         (borrow self.slots).clear();
+        (borrow self.slots).reserve(copy wanted);
         for (int i in 0..wanted) {
-            (borrow self.slots).push(-1);
+            (borrow self.slots).push(0);
         }
+        ptr<uint64> slots = (ref self.slots).as_ptr();
+        ptr<uint64> hashes = (ref self.hashes).as_ptr();
+        uint64 mask = (wanted - 1) as uint64;
         for (int i in 0..(ref self.entries).len()) {
-            int slot = (ref self).slot_of(ref self.entries[i].key);
-            self.slots[slot] = copy i;
+            uint64 hash = unsafe { copy hashes[i]; };
+            mut uint64 at = hash & mask;
+            unsafe {
+                while slots[at as int] != 0 {
+                    at = (at + 1) & mask;
+                }
+                slots[at as int] = (hash & tag_bits) | ((i + 1) as uint64);
+            }
         }
     }
 
-    // Stores `value` under `key`. A value already stored under an equal key is replaced.
-    public void insert(borrow self, move K key, move V value) {
-        // At least half of the slots stay free, so that looking a key up stays quick.
-        if ((ref self.entries).len() + 1) * 2 > (ref self.slots).len() {
-            (borrow self).grow();
-        }
-        int slot = (ref self).slot_of(ref key);
-        int index = copy self.slots[slot];
-        if index >= 0 {
-            self.entries[index].value = move value;
-            return;
-        }
-        self.slots[slot] = (ref self.entries).len();
-        (borrow self.entries).push(new Entry<K, V>(move key, move value));
-    }
-
-    public bool contains(ref self, ref K key) {
+    // The place of the entry whose key equals `key`, or -1.
+    public int index_of(ref self, ref K key) {
         if (ref self.slots).len() == 0 {
-            return false;
+            return -1;
         }
-        return self.slots[(ref self).slot_of(ref key)] >= 0;
+        int at = (ref self).probe(ref key, (ref key).hash());
+        uint64 slot = copy self.slots[at];
+        if slot == 0 {
+            return -1;
+        }
+        return ((slot & place_bits) - 1) as int;
     }
 
-    // The value stored under `key`. This is what `map[key]` uses. It stops the program
-    // if there is no such key: ask `contains` first.
-    public ref V at(ref self, ref K key) {
-        if !(ref self).contains(ref key) {
-            panic("this key is not in the map");
+    // Empties the slot `hole`, and moves the slots after it back where a search
+    // would no longer find them past the hole.
+    private void free_slot(borrow self, copy int hole) {
+        ptr<uint64> slots = (ref self.slots).as_ptr();
+        ptr<uint64> hashes = (ref self.hashes).as_ptr();
+        int mask = (ref self.slots).len() - 1;
+        mut int empty = copy hole;
+        mut int next = copy hole;
+        unsafe {
+            while true {
+                next = (next + 1) & mask;
+                uint64 slot = copy slots[next];
+                if slot == 0 {
+                    break;
+                }
+                int home = (hashes[((slot & place_bits) - 1) as int] & (mask as uint64)) as int;
+                // The entry stays if its home lies after the hole, up to where it is
+                // now; otherwise it moves back into the hole.
+                bool stays = if empty <= next { home > empty && home <= next; } else { home > empty || home <= next; };
+                if !stays {
+                    slots[empty] = copy slot;
+                    empty = copy next;
+                }
+            }
+            slots[empty] = 0;
         }
-        int index = copy self.slots[(ref self).slot_of(ref key)];
-        return self.entries[index].value;
     }
 
-    // Takes the value stored under `key` out of the map, together with its key.
-    // Gives `none` if there is no such key.
-    public V? remove(borrow self, ref K key) {
-        if !(ref self).contains(ref key) {
+    // Takes the entry at `index` out, keeping the order of the others.
+    private Entry<K, V> take_entry(borrow self, copy int index, copy int at) {
+        (borrow self).free_slot(copy at);
+        // The entries after it move down by one place.
+        ptr<uint64> slots = (ref self.slots).as_ptr();
+        uint64 moved = (index + 1) as uint64;
+        for (int i in 0..(ref self.slots).len()) {
+            unsafe {
+                uint64 slot = copy slots[i];
+                if (slot & place_bits) > moved {
+                    slots[i] = slot - 1;
+                }
+            }
+        }
+        (borrow self.hashes).remove(copy index);
+        return (borrow self.entries).remove(copy index);
+    }
+
+    // Takes the value stored under `key` out of the map, and keeps the order of the
+    // others. Gives `none` if there is no such key.
+    public V? remove_entry(borrow self, ref K key) {
+        if (ref self.slots).len() == 0 {
             return none;
         }
-        int index = copy self.slots[(ref self).slot_of(ref key)];
-        V value = (borrow self.entries).remove(copy index).value;
-        // The entries after the removed one have moved, so every slot is set again.
-        (borrow self).refill((ref self.slots).len());
-        return value;
+        int at = (ref self).probe(ref key, (ref key).hash());
+        uint64 slot = copy self.slots[at];
+        if slot == 0 {
+            return none;
+        }
+        int index = ((slot & place_bits) - 1) as int;
+        return (borrow self).take_entry(copy index, copy at).value;
     }
 
-    // Removes every entry.
-    public void clear(borrow self) {
-        (borrow self.entries).clear();
-        (borrow self.slots).clear();
+    // The same, quicker: the last entry takes the place of the one taken out, so the
+    // order changes.
+    public V? swap_remove(borrow self, ref K key) {
+        if (ref self.slots).len() == 0 {
+            return none;
+        }
+        int at = (ref self).probe(ref key, (ref key).hash());
+        uint64 slot = copy self.slots[at];
+        if slot == 0 {
+            return none;
+        }
+        int index = ((slot & place_bits) - 1) as int;
+        (borrow self).free_slot(copy at);
+        int last = (ref self.entries).len() - 1;
+        if index != last {
+            // The slot of the last entry now points at `index`.
+            uint64 hash = copy self.hashes[last];
+            ptr<uint64> slots = (ref self.slots).as_ptr();
+            uint64 mask = ((ref self.slots).len() - 1) as uint64;
+            mut uint64 place = hash & mask;
+            unsafe {
+                while (slots[place as int] & place_bits) != (last + 1) as uint64 {
+                    place = (place + 1) & mask;
+                }
+                slots[place as int] = (hash & tag_bits) | ((index + 1) as uint64);
+            }
+        }
+        (borrow self.hashes).swap_remove(copy index);
+        return (borrow self.entries).swap_remove(copy index).value;
     }
 
     // The key and the value of the entry that was added as number `index`, counted from
@@ -229,5 +314,76 @@ extend<K: Hash, V> Map<K, V> {
     // `for (Entry<K, V> entry in (ref map).entries()) { ... entry.key ... entry.value ... }`
     public ref List<Entry<K, V>> entries(ref self) {
         return self.entries;
+    }
+
+    // Takes every entry out, in order, for a `for` loop. The map is empty from the start.
+    public Drain<Entry<K, V>> drain(borrow self) {
+        (borrow self.hashes).clear();
+        (borrow self.slots).clear();
+        return (borrow self.entries).drain();
+    }
+}
+
+extend<K: Hash, V> Map<K, V> with Container {
+    int len(ref self) {
+        return (ref self.entries).len();
+    }
+
+    bool is_empty(ref self) {
+        return (ref self.entries).len() == 0;
+    }
+}
+
+extend<K: Hash, V> Map<K, V> with Lookup<K> {
+    bool contains(ref self, ref K key) {
+        if (ref self.slots).len() == 0 {
+            return false;
+        }
+        return self.slots[(ref self).probe(ref key, (ref key).hash())] != 0;
+    }
+}
+
+extend<K: Hash, V> Map<K, V> with Associative<K, V> {
+    // The value stored under `key`. This is what `map[key]` uses. It stops the program
+    // if there is no such key: ask `contains` first, or use `index_of`.
+    ref V at(ref self, ref K key) {
+        int index = (ref self).index_of(ref key);
+        if index < 0 {
+            panic("this key is not in the map");
+        }
+        return self.entries[index].value;
+    }
+
+    // Stores `value` under `key`. A value already stored under an equal key is replaced.
+    void insert(borrow self, move K key, move V value) {
+        // At least half of the slots stay free, so that looking a key up stays quick.
+        if ((ref self.entries).len() + 1) * 2 > (ref self.slots).len() {
+            int wanted = if (ref self.slots).len() == 0 { 8; } else { (ref self.slots).len() * 2; };
+            (borrow self).refill(copy wanted);
+        }
+        uint64 hash = (ref key).hash();
+        int at = (ref self).probe(ref key, copy hash);
+        uint64 slot = copy self.slots[at];
+        if slot != 0 {
+            self.entries[((slot & place_bits) - 1) as int].value = move value;
+            return;
+        }
+        int index = (ref self.entries).len();
+        self.slots[at] = (hash & tag_bits) | ((index + 1) as uint64);
+        (borrow self.entries).push(new Entry<K, V>(move key, move value));
+        (borrow self.hashes).push(copy hash);
+    }
+
+    // Takes the value stored under `key` out of the map, together with its key.
+    // Gives `none` if there is no such key. The other entries keep their order.
+    V? remove(borrow self, ref K key) {
+        return (borrow self).remove_entry(ref key);
+    }
+
+    // Removes every entry.
+    void clear(borrow self) {
+        (borrow self.entries).clear();
+        (borrow self.hashes).clear();
+        (borrow self.slots).clear();
     }
 }

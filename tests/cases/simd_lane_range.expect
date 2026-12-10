@@ -1,0 +1,6 @@
+check: 0
+tests/cases/simd_lane_range.hkl: ok, 1 declarations
+--- messages
+--- run: 101
+--- messages
+hkl: index out of range

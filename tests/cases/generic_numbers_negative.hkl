@@ -1,0 +1,12 @@
+// A constant given as a number argument must not be negative.
+
+type Lanes<T, const int count> {
+    T value;
+}
+
+const int minus = -1;
+
+int main() {
+    Lanes<int, minus> c = new Lanes<int, 4>(1);
+    return 0;
+}

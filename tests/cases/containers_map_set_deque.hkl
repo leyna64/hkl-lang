@@ -1,0 +1,138 @@
+import std::io;
+import std::list;
+import std::map;
+import std::set;
+import std::deque;
+import std::string;
+import std::sort;
+import std::container;
+
+// Keys that all land in few slots, so that removing has to move others back.
+type Crowd {
+    int value;
+}
+
+extend Crowd with Hash {
+    uint64 hash(ref self) {
+        return (self.value % 3) as uint64;
+    }
+}
+
+int sumAll<C: Sequence<int>>(ref C items) {
+    mut int sum = 0;
+    for (int x in ref items) {
+        sum += x;
+    }
+    return sum;
+}
+
+int howMany<C: Container>(ref C items) {
+    return (ref items).len();
+}
+
+void fill<G: Growable<int>>(borrow G target, copy int count) {
+    (borrow target).reserve(copy count);
+    for (int i in 0..count) {
+        (borrow target).push(copy i);
+    }
+}
+
+bool has<K, L: Lookup<K>>(ref L lookup, ref K key) {
+    return (ref lookup).contains(ref key);
+}
+
+int main() {
+    // ----- map -----
+    mut Map<String, int> ages = new Map<String, int>();
+    (borrow ages).insert(new String("ann"), 31);
+    (borrow ages).insert(new String("bob"), 42);
+    (borrow ages).insert(new String("cy"), 7);
+    (borrow ages).insert(new String("bob"), 43);
+    println(ref format "{(ref ages).len()} {ages[new String("bob")]} {(ref ages).index_of(new String("cy"))} {(ref ages).index_of(new String("zed"))}");
+    switch by (borrow ages).remove(new String("ann")) {
+        some age => { println(ref format "removed ann {age}"); }
+        none => { println("no ann"); }
+    }
+    for (Entry<String, int> e in (ref ages).entries()) {
+        println(ref format "  {e.key} {e.value}");
+    }
+
+    // Removing among colliding keys, in order and by swapping.
+    mut Map<Crowd, int> crowd = new Map<Crowd, int>();
+    for (int i in 0..200) {
+        (borrow crowd).insert(new Crowd(copy i), i * 10);
+    }
+    mut int gone = 0;
+    for (int i in 0..200) {
+        if i % 3 == 0 {
+            switch by (borrow crowd).remove(new Crowd(copy i)) {
+                some v => { gone += 1; }
+                none => {}
+            }
+        } else if i % 3 == 1 {
+            switch by (borrow crowd).swap_remove(new Crowd(copy i)) {
+                some v => { gone += 1; }
+                none => {}
+            }
+        }
+    }
+    mut bool right = true;
+    for (int i in 0..200) {
+        bool should = i % 3 == 2;
+        if (ref crowd).contains(new Crowd(copy i)) != should {
+            right = false;
+        }
+        if should && crowd[new Crowd(copy i)] != i * 10 {
+            right = false;
+        }
+    }
+    println(ref format "crowd: removed {gone}, left {(ref crowd).len()}, all right {right}");
+
+    mut Map<int, int> numbers = Map<int, int>::with_capacity(1000);
+    for (int i in 0..1000) {
+        (borrow numbers).insert(i * 7, copy i);
+    }
+    mut int drained = 0;
+    for (Entry<int, int> e in (borrow numbers).drain()) {
+        drained += e.value;
+    }
+    println(ref format "drained {drained}, left {(ref numbers).len()}, contains {has(ref numbers, 7)}");
+
+    // ----- set -----
+    mut Set<String> seen = new Set<String>();
+    println(ref format "{(borrow seen).insert(new String("x"))} {(borrow seen).insert(new String("y"))} {(borrow seen).insert(new String("x"))} {(ref seen).len()}");
+    println(ref format "{has(ref seen, new String("y"))} {(borrow seen).remove(new String("x"))} {seen[0]} {howMany(ref seen)}");
+    for (String s in (borrow seen).drain()) {
+        println(ref format "set drained {s}");
+    }
+
+    // ----- deque -----
+    mut Deque<int> queue = new Deque<int>();
+    for (int i in 0..20) {
+        (borrow queue).push_back(copy i);
+        (borrow queue).push_front(0 - i);
+    }
+    mut int fronts = 0;
+    for (int i in 0..5) {
+        switch by (borrow queue).pop_front() {
+            some v => { fronts += v; }
+            none => {}
+        }
+    }
+    println(ref format "deque {(ref queue).len()} front {(ref queue).front()} back {(ref queue).back()} popped {fronts} at3 {queue[3]} sum {sumAll(ref queue)}");
+    mut int left = 0;
+    for (int v in (borrow queue).drain()) {
+        left += 1;
+    }
+    println(ref format "deque drained {left}, now {(ref queue).len()}");
+
+    // ----- generic code over the interfaces -----
+    mut List<int> list = new List<int>();
+    mut Deque<int> other = new Deque<int>();
+    fill(borrow list, 100);
+    fill(borrow other, 50);
+    println(ref format "sums {sumAll(ref list)} {sumAll(ref other)} counts {howMany(ref list)} {howMany(ref other)}");
+    List<int> collected = collect((borrow list).drain());
+    println(ref format "collected {(ref collected).len()} counted {count((borrow other).drain())}");
+    return 0;
+}

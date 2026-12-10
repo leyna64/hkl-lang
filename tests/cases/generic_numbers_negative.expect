@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/generic_numbers_negative.hkl:10:16: error: a number as a generic argument is a whole number that is not negative, but `minus` is not
+    |
+ 10 |     Lanes<int, minus> c = new Lanes<int, 4>(1);
+    |                ^^^^^
+

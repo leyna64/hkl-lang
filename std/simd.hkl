@@ -1,0 +1,368 @@
+// `std::simd`: values that are worked on several at a time.
+//
+// A `Vector<T, lanes>` holds a fixed number of values of one type, its lanes, and
+// arithmetic works on all of them at once. On top of it, this module has the pieces
+// that loops are made of (loading lanes from a slice, storing them back, comparing
+// and choosing lane by lane, adding the lanes up), and whole-slice helpers built from
+// them: `sum`, `dot`, `scale`, `add_into`, `mul_add_into`, `min_of`, `clamp_all` and
+// the others. A helper works `slice_lanes` elements at a time and the few that are
+// left over one by one, so a slice of any length works.
+//
+// The helpers do the arithmetic of the elements in the same order as a loop would,
+// with one exception: `sum`, `dot` and `lane_sum` add the lanes in a different order
+// than a loop over the elements, which can change the last bits of a `float` result.
+
+// A fixed number of values of one type, its lanes, that arithmetic works on all at
+// once: `a + b` adds every lane of `a` to the same lane of `b`. The lanes are whole
+// numbers, `float32`, `float64` or `bool`, and there are 1, 2, 4, 8, 16, 32 or 64 of
+// them. A vector is made from an array, `[1.0, 2.0, 3.0, 4.0] as Vector<float32, 4>`,
+// and turned back into one with `as float32[4]`; `v[i]` reads or sets one lane.
+//
+// The compiler keeps a vector in the vector registers of the processor, so it has no
+// fields of its own.
+public type Vector<T, const int lanes> {}
+
+// How many elements the whole-slice helpers take at a time. Eight lanes fill the
+// vector registers of every processor hkl builds for, or two of them where they are
+// narrower; the compiler splits what does not fit.
+public const int slice_lanes = 8;
+
+// ----- the pieces -----
+
+// The `lanes` elements of `items` from `at` on, as one vector. Stops the program if
+// they are not all there.
+public Vector<T, lanes> load<T, const int lanes>(ref T[] items, copy int at) {
+    if at < 0 || at + lanes > (ref items).len() {
+        panic("load: the lanes are not all in the slice");
+    }
+    ptr<Vector<T, lanes>> place = ((ref items[at]) as ptr<T>) as ptr<Vector<T, lanes>>;
+    return unsafe { copy place[0]; };
+}
+
+// Puts the lanes of `value` into the elements of `items` from `at` on. Stops the
+// program if they are not all there.
+public void store<T, const int lanes>(borrow T[] items, copy int at, copy Vector<T, lanes> value) {
+    if at < 0 || at + lanes > (ref items).len() {
+        panic("store: the lanes are not all in the slice");
+    }
+    ptr<Vector<T, lanes>> place = ((ref items[at]) as ptr<T>) as ptr<Vector<T, lanes>>;
+    unsafe {
+        place[0] = copy value;
+    }
+}
+
+// The same without the check, for the helpers below: their loops only reach places
+// that are there, and the slices are not empty when they load.
+private Vector<T, lanes> load_unchecked<T, const int lanes>(ref T[] items, copy int at) {
+    ptr<Vector<T, lanes>> place = (((ref items[0]) as ptr<T>) as int + at * size_of::<T>()) as ptr<Vector<T, lanes>>;
+    return unsafe { copy place[0]; };
+}
+
+private void store_unchecked<T, const int lanes>(borrow T[] items, copy int at, copy Vector<T, lanes> value) {
+    ptr<Vector<T, lanes>> place = (((ref items[0]) as ptr<T>) as int + at * size_of::<T>()) as ptr<Vector<T, lanes>>;
+    unsafe {
+        place[0] = copy value;
+    }
+}
+
+// A vector with `value` in every lane.
+public Vector<T, lanes> splat<T, const int lanes>(copy T value) {
+    return [copy value; lanes] as Vector<T, lanes>;
+}
+
+// Lane by lane: whether the lane of `a` is less than the lane of `b`, and so on.
+public Vector<bool, lanes> less_lanes<T: Ordered, const int lanes>(copy Vector<T, lanes> a, copy Vector<T, lanes> b) {
+    mut Vector<bool, lanes> out = [false; lanes] as Vector<bool, lanes>;
+    for (int i in 0..lanes) {
+        out[i] = a[i] < b[i];
+    }
+    return out;
+}
+
+public Vector<bool, lanes> greater_lanes<T: Ordered, const int lanes>(copy Vector<T, lanes> a, copy Vector<T, lanes> b) {
+    return less_lanes(copy b, copy a);
+}
+
+public Vector<bool, lanes> equal_lanes<T, const int lanes>(copy Vector<T, lanes> a, copy Vector<T, lanes> b) {
+    mut Vector<bool, lanes> out = [false; lanes] as Vector<bool, lanes>;
+    for (int i in 0..lanes) {
+        out[i] = a[i] == b[i];
+    }
+    return out;
+}
+
+// Lane by lane: the lane of `yes` where `mask` is true, else the lane of `no`.
+public Vector<T, lanes> select<T, const int lanes>(copy Vector<bool, lanes> mask, copy Vector<T, lanes> yes, copy Vector<T, lanes> no) {
+    mut Vector<T, lanes> out = copy no;
+    for (int i in 0..lanes) {
+        if mask[i] {
+            out[i] = copy yes[i];
+        }
+    }
+    return out;
+}
+
+// Lane by lane: the smaller and the larger of the two lanes.
+public Vector<T, lanes> lane_min<T: Ordered, const int lanes>(copy Vector<T, lanes> a, copy Vector<T, lanes> b) {
+    return select(less_lanes(copy b, copy a), copy b, copy a);
+}
+
+public Vector<T, lanes> lane_max<T: Ordered, const int lanes>(copy Vector<T, lanes> a, copy Vector<T, lanes> b) {
+    return select(less_lanes(copy a, copy b), copy b, copy a);
+}
+
+// The lanes added up, the first lane first.
+public T lane_sum<T: Add, const int lanes>(copy Vector<T, lanes> v) {
+    mut T total = copy v[0];
+    for (int i in 1..lanes) {
+        total = total + v[i];
+    }
+    return total;
+}
+
+// The smallest and the largest lane.
+public T lane_smallest<T: Ordered, const int lanes>(copy Vector<T, lanes> v) {
+    mut T best = copy v[0];
+    for (int i in 1..lanes) {
+        if v[i] < best {
+            best = copy v[i];
+        }
+    }
+    return best;
+}
+
+public T lane_largest<T: Ordered, const int lanes>(copy Vector<T, lanes> v) {
+    mut T best = copy v[0];
+    for (int i in 1..lanes) {
+        if best < v[i] {
+            best = copy v[i];
+        }
+    }
+    return best;
+}
+
+// Whether any lane, or every lane, of a mask is true.
+public bool any_lane<const int lanes>(copy Vector<bool, lanes> mask) {
+    for (int i in 0..lanes) {
+        if mask[i] {
+            return true;
+        }
+    }
+    return false;
+}
+
+public bool all_lanes<const int lanes>(copy Vector<bool, lanes> mask) {
+    for (int i in 0..lanes) {
+        if !mask[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ----- whole slices -----
+
+// Stops the program unless two slices have the same length.
+private void same_length<T>(ref T[] a, ref T[] b, ref str what) {
+    if (ref a).len() != (ref b).len() {
+        panic(ref what);
+    }
+}
+
+// All elements added up; 0 for an empty slice.
+public T sum<T: Add>(ref T[] items) {
+    int count = (ref items).len();
+    mut Vector<T, slice_lanes> lanes = splat::<T, slice_lanes>(hkl_empty::<T>());
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        lanes = lanes + load_unchecked::<T, slice_lanes>(ref items, copy at);
+        at += slice_lanes;
+    }
+    mut T total = lane_sum(copy lanes);
+    while at < count {
+        total = total + items[at];
+        at += 1;
+    }
+    return total;
+}
+
+// The elements of `a` times those of `b`, added up. The slices have the same length.
+public T dot<T: Add + Mul>(ref T[] a, ref T[] b) {
+    same_length(ref a, ref b, "dot: the slices are not of the same length");
+    int count = (ref a).len();
+    mut Vector<T, slice_lanes> lanes = splat::<T, slice_lanes>(hkl_empty::<T>());
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        lanes = lanes + load_unchecked::<T, slice_lanes>(ref a, copy at) * load_unchecked::<T, slice_lanes>(ref b, copy at);
+        at += slice_lanes;
+    }
+    mut T total = lane_sum(copy lanes);
+    while at < count {
+        total = total + a[at] * b[at];
+        at += 1;
+    }
+    return total;
+}
+
+// Every element set to `value`.
+public void fill<T>(borrow T[] items, copy T value) {
+    int count = (ref items).len();
+    Vector<T, slice_lanes> lanes = splat::<T, slice_lanes>(copy value);
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow items, copy at, copy lanes);
+        at += slice_lanes;
+    }
+    while at < count {
+        items[at] = copy value;
+        at += 1;
+    }
+}
+
+// Every element times `factor`.
+public void scale<T: Mul>(borrow T[] items, copy T factor) {
+    int count = (ref items).len();
+    Vector<T, slice_lanes> factors = splat::<T, slice_lanes>(copy factor);
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow items, copy at, load_unchecked::<T, slice_lanes>(ref items, copy at) * factors);
+        at += slice_lanes;
+    }
+    while at < count {
+        items[at] = items[at] * factor;
+        at += 1;
+    }
+}
+
+// `target[i] = target[i] + other[i]` for every place. The slices have the same length.
+public void add_into<T: Add>(borrow T[] target, ref T[] other) {
+    same_length(ref target, ref other, "add_into: the slices are not of the same length");
+    int count = (ref target).len();
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow target, copy at, load_unchecked::<T, slice_lanes>(ref target, copy at) + load_unchecked::<T, slice_lanes>(ref other, copy at));
+        at += slice_lanes;
+    }
+    while at < count {
+        target[at] = target[at] + other[at];
+        at += 1;
+    }
+}
+
+// `target[i] = target[i] - other[i]` for every place.
+public void sub_into<T: Sub>(borrow T[] target, ref T[] other) {
+    same_length(ref target, ref other, "sub_into: the slices are not of the same length");
+    int count = (ref target).len();
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow target, copy at, load_unchecked::<T, slice_lanes>(ref target, copy at) - load_unchecked::<T, slice_lanes>(ref other, copy at));
+        at += slice_lanes;
+    }
+    while at < count {
+        target[at] = target[at] - other[at];
+        at += 1;
+    }
+}
+
+// `target[i] = target[i] * other[i]` for every place.
+public void mul_into<T: Mul>(borrow T[] target, ref T[] other) {
+    same_length(ref target, ref other, "mul_into: the slices are not of the same length");
+    int count = (ref target).len();
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow target, copy at, load_unchecked::<T, slice_lanes>(ref target, copy at) * load_unchecked::<T, slice_lanes>(ref other, copy at));
+        at += slice_lanes;
+    }
+    while at < count {
+        target[at] = target[at] * other[at];
+        at += 1;
+    }
+}
+
+// `target[i] = target[i] + other[i] * factor` for every place: moving positions by
+// velocities times a step of time, for example.
+public void mul_add_into<T: Add + Mul>(borrow T[] target, ref T[] other, copy T factor) {
+    same_length(ref target, ref other, "mul_add_into: the slices are not of the same length");
+    int count = (ref target).len();
+    Vector<T, slice_lanes> factors = splat::<T, slice_lanes>(copy factor);
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow target, copy at, load_unchecked::<T, slice_lanes>(ref target, copy at) + load_unchecked::<T, slice_lanes>(ref other, copy at) * factors);
+        at += slice_lanes;
+    }
+    while at < count {
+        target[at] = target[at] + other[at] * factor;
+        at += 1;
+    }
+}
+
+// The smallest and the largest element, or `none` for an empty slice.
+public T? min_of<T: Ordered>(ref T[] items) {
+    int count = (ref items).len();
+    if count == 0 {
+        return none;
+    }
+    mut T best = copy items[0];
+    mut int at = 0;
+    if count >= slice_lanes {
+        mut Vector<T, slice_lanes> lanes = load_unchecked::<T, slice_lanes>(ref items, 0);
+        at = slice_lanes;
+        while at + slice_lanes <= count {
+            lanes = lane_min(copy lanes, load_unchecked::<T, slice_lanes>(ref items, copy at));
+            at += slice_lanes;
+        }
+        best = lane_smallest(copy lanes);
+    }
+    while at < count {
+        if items[at] < best {
+            best = copy items[at];
+        }
+        at += 1;
+    }
+    return best;
+}
+
+public T? max_of<T: Ordered>(ref T[] items) {
+    int count = (ref items).len();
+    if count == 0 {
+        return none;
+    }
+    mut T best = copy items[0];
+    mut int at = 0;
+    if count >= slice_lanes {
+        mut Vector<T, slice_lanes> lanes = load_unchecked::<T, slice_lanes>(ref items, 0);
+        at = slice_lanes;
+        while at + slice_lanes <= count {
+            lanes = lane_max(copy lanes, load_unchecked::<T, slice_lanes>(ref items, copy at));
+            at += slice_lanes;
+        }
+        best = lane_largest(copy lanes);
+    }
+    while at < count {
+        if best < items[at] {
+            best = copy items[at];
+        }
+        at += 1;
+    }
+    return best;
+}
+
+// Every element brought into `low..high`, both ends included.
+public void clamp_all<T: Ordered>(borrow T[] items, copy T low, copy T high) {
+    int count = (ref items).len();
+    Vector<T, slice_lanes> lows = splat::<T, slice_lanes>(copy low);
+    Vector<T, slice_lanes> highs = splat::<T, slice_lanes>(copy high);
+    mut int at = 0;
+    while at + slice_lanes <= count {
+        store_unchecked(borrow items, copy at, lane_min(lane_max(load_unchecked::<T, slice_lanes>(ref items, copy at), copy lows), copy highs));
+        at += slice_lanes;
+    }
+    while at < count {
+        if items[at] < low {
+            items[at] = copy low;
+        } else if high < items[at] {
+            items[at] = copy high;
+        }
+        at += 1;
+    }
+}

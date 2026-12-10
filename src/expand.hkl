@@ -70,6 +70,11 @@ private type Expander {
     int builtin_file;
     // The file of the item being gone through.
     int current_file;
+    // The number parameters of the `extend` block being gone through, and those of
+    // the function in it as well: `lanes` in `<T, const int lanes>`. Such a name is
+    // the parameter, even if a constant has the same name.
+    List<String> owner_numbers;
+    List<String> numbers;
 }
 
 // Where a name is in a table, or -1.
@@ -117,7 +122,7 @@ public List<Diag> expand(borrow Module module) {
         (borrow file_packages).push(copy module.file_packages[i]);
     }
     mut Expander x = new Expander(new Map<String, int>(), new List<AliasDecl>(), new Map<String, int>(), new List<VarDecl>(), new Map<String, int>(), new List<Value>(), new List<String>(), new List<Diag>(), 0, new List<String>(),
-        new List<int>(), new List<Visibility>(), move file_packages, move file_starts, deep module.file_imports, copy module.builtin_file, 0);
+        new List<int>(), new List<Visibility>(), move file_packages, move file_starts, deep module.file_imports, copy module.builtin_file, 0, new List<String>(), new List<String>());
     for (int i in 0..(ref module.items).len()) {
         switch by module.items[i].kind {
             ItemKind::Alias decl => {
@@ -396,7 +401,7 @@ private const str unknown = "a constant must be known when the program is compil
 private String const_name(ref Expander x, ref Expr expr) {
     switch by expr.kind {
         ExprKind::Path segments => {
-            if (ref segments).len() == 1 && index_in(ref x.const_at, ref segments[0].name) >= 0 && !(ref x.locals).contains(ref segments[0].name) {
+            if (ref segments).len() == 1 && index_in(ref x.const_at, ref segments[0].name) >= 0 && !(ref x.locals).contains(ref segments[0].name) && !(ref x.numbers).contains(ref segments[0].name) {
                 return new String(ref segments[0].name);
             }
         }
@@ -708,6 +713,14 @@ extend Substituter with TypeWalker {
                     }
                 }
             }
+            // A number parameter of the alias.
+            TypeKind::NumberNamed name => {
+                for (int i in 0..(ref self.params).len()) {
+                    if at < 0 && self.params[i] == name {
+                        at = copy i;
+                    }
+                }
+            }
             default => {}
         }
         if at >= 0 {
@@ -787,6 +800,7 @@ private int type_shape(ref Type ty) {
     return switch by ty.kind {
         TypeKind::Path path => 0,
         TypeKind::ArrayNamed (held, length) => 1,
+        TypeKind::NumberNamed name => 3,
         default => 2,
     };
 }
@@ -794,6 +808,31 @@ private int type_shape(ref Type ty) {
 private void expand_type(borrow Expander x, borrow Type ty) {
     Span span = copy ty.span;
     int shape = type_shape(ref ty);
+    if shape == 3 {
+        // A constant as a generic argument becomes its value. A number parameter
+        // stays as it is.
+        String name = switch by ty.kind {
+            TypeKind::NumberNamed name => new String(ref name),
+            default => new String(""),
+        };
+        if (ref x.numbers).contains(ref name) {
+            return;
+        }
+        Value value = value_of(borrow x, ref name, copy span);
+        switch by value {
+            Value::Int found => {
+                if !found.negative {
+                    ty.kind = TypeKind::Number(copy found.lo);
+                    return;
+                }
+            }
+            default => {}
+        }
+        if !is_nothing(ref value) {
+            fail(borrow x, ref format "a number as a generic argument is a whole number that is not negative, but `{name}` is not", copy span);
+        }
+        return;
+    }
     if shape == 2 {
         each_inner(borrow x, borrow ty);
         return;
@@ -805,6 +844,9 @@ private void expand_type(borrow Expander x, borrow Type ty) {
         switch by borrow ty.kind {
             TypeKind::ArrayNamed (held, length) => {
                 expand_type(borrow x, borrow held);
+                if (ref x.numbers).contains(ref length) {
+                    return;
+                }
                 Value value = value_of(borrow x, ref length, copy span);
                 mut bool wrong = !is_nothing(ref value);
                 switch by value {
@@ -1093,6 +1135,10 @@ private void expand_expr(borrow Expander x, borrow Expr expr) {
         ExprKind::Array items => { expand_exprs(borrow x, borrow items); }
         ExprKind::Repeat (value, count) => {
             expand_expr(borrow x, borrow value);
+            // A number parameter is a number only in each instance.
+            if is_number_param(ref x, ref count) {
+                return;
+            }
             // How many places there are is worked out here.
             Value places = eval(borrow x, ref count);
             mut bool fits = false;
@@ -1258,6 +1304,8 @@ private void local_pattern_names(ref Pattern pattern, borrow List<String> out) {
 
 private void expand_function(borrow Expander x, borrow FnDecl decl) {
     x.locals = new List<String>();
+    x.numbers = deep x.owner_numbers;
+    push_numbers(ref decl.generics, borrow x.numbers);
     // The live values of a routine are variables of it.
     switch by borrow decl.as_routine {
         some spec => {
@@ -1300,9 +1348,31 @@ private void expand_functions(borrow Expander x, borrow List<FnDecl> functions) 
     }
 }
 
+// The names of the number parameters among some generic parameters.
+private void push_numbers(ref List<GenericParam> generics, borrow List<String> out) {
+    for (int i in 0..(ref generics).len()) {
+        if generics[i].is_number {
+            (borrow out).push(new String(ref generics[i].name));
+        }
+    }
+}
+
+// Whether an expression is a lone number parameter of the code around it.
+private bool is_number_param(ref Expander x, ref Expr expr) {
+    switch by expr.kind {
+        ExprKind::Path segments => {
+            return (ref segments).len() == 1 && (ref segments[0].generics).len() == 0 && (ref x.numbers).contains(ref segments[0].name) && !(ref x.locals).contains(ref segments[0].name);
+        }
+        default => {}
+    }
+    return false;
+}
+
 // Puts constants and aliases into one declaration.
 private void expand_item(borrow Expander x, borrow Item item) {
     x.current_file = file_of(ref x, copy item.span);
+    x.owner_numbers = new List<String>();
+    x.numbers = new List<String>();
     switch by borrow item.kind {
         ItemKind::Import decl => {}
         ItemKind::Alias decl => { expand_type(borrow x, borrow decl.target); }
@@ -1318,6 +1388,8 @@ private void expand_item(borrow Expander x, borrow Item item) {
         }
         ItemKind::Interface decl => { expand_functions(borrow x, borrow decl.methods); }
         ItemKind::Extend decl => {
+            push_numbers(ref decl.generics, borrow x.owner_numbers);
+            x.numbers = deep x.owner_numbers;
             expand_type(borrow x, borrow decl.target);
             switch by borrow decl.implements {
                 some interface_type => { expand_type(borrow x, borrow interface_type); }

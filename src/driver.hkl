@@ -193,7 +193,7 @@ private Checked? check_program(borrow Loaded loaded) {
     if only_warnings(ref diags) {
         add_diags(borrow diags, expand(borrow loaded.module));
     }
-    mut TypeInfo info = new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>());
+    mut TypeInfo info = new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>(), new String(""));
     // Types are only checked once every name is known.
     if only_warnings(ref diags) {
         mut Typed result = check_types(ref loaded.module, ref names.block_modes);
@@ -804,7 +804,7 @@ private Generated? compile(borrow Loaded loaded, copy BuildKind kind, copy bool 
             }
             GenOptions options = new GenOptions(copy opaque, kind == BuildKind::Release, move debug, false, replace(borrow loaded.units, no_units()), copy split, copy whole);
             mut Checked found = move checked;
-            TypeInfo info = replace(borrow found.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>()));
+            TypeInfo info = replace(borrow found.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>(), new String("")));
             mut Generated made = generate(ref loaded.module, move info, ref found.block_modes, move options);
             if (ref made.diags).len() > 0 {
                 report(ref made.diags, ref loaded);
@@ -900,6 +900,35 @@ private void push_system_libraries(borrow List<String> words) {
     if !target_windows() {
         (borrow words).push(new String("-lm"));
         (borrow words).push(new String("-pthread"));
+        return;
+    }
+    // The main thread of a program gets 8 MB of stack on Windows too, as on the other
+    // systems; Windows itself gives it 1 MB. The memory is only taken as it is used.
+    if windows_gnu_linker() {
+        (borrow words).push(new String("-Wl,--stack,8388608"));
+    } else {
+        (borrow words).push(new String("-Wl,/STACK:8388608"));
+    }
+}
+
+// Whether a program for Windows is linked by the GNU tools, which take their words in
+// another form than Microsoft's linker: a target that names them, or `zig cc`, which
+// builds with them.
+private bool windows_gnu_linker() {
+    if !target_codeview() {
+        return true;
+    }
+    switch by env_var("HKL_CC") {
+        some cc => {
+            str text = (ref cc).as_str();
+            for (int i in 0..(ref text).len() - 2) {
+                if text[i] == 'z' && text[i + 1] == 'i' && text[i + 2] == 'g' {
+                    return true;
+                }
+            }
+            return false;
+        }
+        none => { return false; }
     }
 }
 
@@ -939,7 +968,7 @@ private void push_linking(borrow List<String> words, ref Loaded loaded, copy boo
 }
 
 // Compiles a whole program in one text with clang, straight to the program: the way
-// a debug build is made, whose debug information belongs to the whole program.
+// a debug build and a release build are made.
 private bool build_whole(ref Loaded loaded, ref str ir, ref str exe, ref BuildSetup setup, ref Clang clang) {
     PathParts parts = path_parts(ref exe);
     ref String dir = ref parts.dir;
@@ -1428,12 +1457,14 @@ private bool cache_off(ref BuildSetup setup) {
 }
 
 // Builds a program: every unit compiled on its own, or taken from the cache, and
-// linked. A debug build is compiled as one text.
+// linked. A debug build is compiled as one text, because its debug information
+// belongs to the whole program, and so is a release build, so that a call from one
+// file into another can be put in line: between units nothing can.
 private bool build(ref str file, ref str exe, ref BuildSetup given) {
     mut BuildSetup setup = new BuildSetup(copy given.kind, copy given.shared_libc, copy given.keep, cache_off(ref given), copy given.verbose);
     int started = now_ms();
     mut Loaded loaded = load(ref file);
-    bool whole_only = setup.kind == BuildKind::Debug;
+    bool whole_only = setup.kind == BuildKind::Debug || setup.kind == BuildKind::Release;
     Clang clang = ask_clang(!whole_only, !setup.no_cache);
     switch by compile(borrow loaded, copy setup.kind, copy clang.opaque, !whole_only, whole_only || setup.keep) {
         some made => {

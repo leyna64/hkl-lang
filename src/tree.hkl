@@ -217,7 +217,7 @@ public void ir(borrow Loaded loaded, ref str how, borrow String out) {
                 (borrow options.debug).push(debug_file(ref loaded.files[i].name, copy loaded.files[i].start, ref loaded.files[i].text));
             }
         }
-        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>()));
+        TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>(), new String("")));
         mut Generated made = generate(ref loaded.module, move info, ref names.block_modes, move options);
         diags = replace(borrow made.diags, new List<Diag>());
         text = replace(borrow made.text, new String(""));
@@ -634,6 +634,8 @@ private void dump_generics(borrow String out, copy int depth, ref List<GenericPa
         put(borrow out, ref generic.name);
         if generic.is_lifetime {
             put(borrow out, " lifetime");
+        } else if generic.is_number {
+            put(borrow out, " number");
         } else {
             put(borrow out, " type");
         }
@@ -812,6 +814,16 @@ private void dump_type(borrow String out, copy int depth, ref Type ty) {
         }
         TypeKind::Lifetime name => {
             put(borrow out, "lifetime ");
+            put(borrow out, ref name);
+            close(borrow out, copy ty.span);
+        }
+        TypeKind::Number number => {
+            put(borrow out, "number ");
+            put(borrow out, ref format "{number}");
+            close(borrow out, copy ty.span);
+        }
+        TypeKind::NumberNamed name => {
+            put(borrow out, "number ");
             put(borrow out, ref name);
             close(borrow out, copy ty.span);
         }

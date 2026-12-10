@@ -1,0 +1,7 @@
+check: 0
+tests/cases/time_steady_clock.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+forward: true
+in microseconds: true
+--- messages

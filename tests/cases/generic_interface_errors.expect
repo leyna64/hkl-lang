@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/generic_interface_errors.hkl:36:13: error: `count_of` cannot tell which `Seq` of `Twice` is meant, as it implements `Seq<int>` and `Seq<bool>`: write the generic arguments out, as in `name::<...>(...)`
+    |
+ 36 |     int a = count_of(ref t);
+    |             ^^^^^^^^^^^^^^^
+
+tests/cases/generic_interface_errors.hkl:39:13: error: `count_of` needs `S` to implement `Seq`, but `Plain` does not
+    |
+ 39 |     int b = count_of(ref p);
+    |             ^^^^^^^^^^^^^^^
+
+2 errors

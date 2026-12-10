@@ -1,0 +1,16 @@
+check: 0
+tests/cases/containers_list_sort.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+empty: 0 true 0
+0 3 6 9 22 25 28 31 41 44 47 50 63 66 69 72 82 85 88 91 
+total 922 sorted true first 0 last 91
+1000 22 0 19 0
+not found
+banana pear kiwi fig 
+fig
+drained 17, left 0
+2 0
+true true 0 500048 999980
+nth 5026 = 5026
+--- messages

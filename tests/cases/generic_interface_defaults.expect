@@ -1,0 +1,9 @@
+check: 0
+tests/cases/generic_interface_defaults.hkl: ok, 19 declarations
+--- messages
+--- run: 0
+12 3 3 false 3
+5 true false 3
+3 31 3 6
+a true 2
+--- messages

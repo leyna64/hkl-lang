@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/generic_numbers_syntax.hkl:3:21: error: expected `int` after `const` in the generic parameters, like `const int lanes`, found `float`
+   |
+ 3 | type Lanes<T, const float count> {
+   |                     ^^^^^
+

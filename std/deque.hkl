@@ -1,0 +1,257 @@
+// `std::deque`: a queue open at both ends.
+//
+// A `Deque<T>` takes and gives elements at the front and at the back, each in the
+// same short time: a queue of events, the open places of a search. It is a
+// `Sequence` and `Growable` (see `std::container`): `deque[i]` counts from the
+// front, `push` and `pop` work at the back. The elements lie in a ring in one block
+// of memory, so they are not always side by side, and there is no slice of them.
+
+import std::container;
+
+public type Deque<T> {
+    private ptr<T> data;
+    // Where the front element is.
+    private int head;
+    private int len;
+    // A power of two, or 0 while there is no memory yet.
+    private int cap;
+}
+
+extend<T> Deque<T> {
+    public Deque<T> new() {
+        return Deque<T> { data = 0 as ptr<T>; head = 0; len = 0; cap = 0; };
+    }
+
+    // An empty deque with room for `capacity` elements.
+    public Deque<T> with_capacity(copy int capacity) {
+        mut Deque<T> deque = new Deque<T>();
+        (borrow deque).reserve(copy capacity);
+        return deque;
+    }
+
+    // Where element `index`, counted from the front, is in the ring.
+    private int place(ref self, copy int index) {
+        return (self.head + index) & (self.cap - 1);
+    }
+
+    // Moves the elements, in order, into a block for `wanted` elements.
+    private void resize_block(borrow self, copy int wanted) {
+        ptr<T> block = hkl_mem_alloc(wanted * size_of::<T>()) as ptr<T>;
+        unsafe {
+            for (int i in 0..self.len) {
+                block[i] = move self.data[(ref self).place(copy i)];
+            }
+        }
+        if self.cap > 0 {
+            hkl_mem_free(self.data as ptr<uint8>);
+        }
+        self.data = copy block;
+        self.head = 0;
+        self.cap = copy wanted;
+    }
+
+    private void make_room(borrow self) {
+        if self.len == self.cap {
+            int wanted = if self.cap == 0 { 8; } else { self.cap * 2; };
+            (borrow self).resize_block(copy wanted);
+        }
+    }
+
+    public void push_back(borrow self, move T value) {
+        (borrow self).make_room();
+        int at = (ref self).place(copy self.len);
+        unsafe {
+            self.data[at] = move value;
+        }
+        self.len += 1;
+    }
+
+    public void push_front(borrow self, move T value) {
+        (borrow self).make_room();
+        self.head = (self.head - 1) & (self.cap - 1);
+        unsafe {
+            self.data[self.head] = move value;
+        }
+        self.len += 1;
+    }
+
+    // Takes the back element out, or gives `none` if there is none.
+    public T? pop_back(borrow self) {
+        if self.len == 0 {
+            return none;
+        }
+        self.len -= 1;
+        int at = (ref self).place(copy self.len);
+        unsafe {
+            return move self.data[at];
+        }
+    }
+
+    // Takes the front element out, or gives `none` if there is none.
+    public T? pop_front(borrow self) {
+        if self.len == 0 {
+            return none;
+        }
+        int at = copy self.head;
+        self.head = (self.head + 1) & (self.cap - 1);
+        self.len -= 1;
+        unsafe {
+            return move self.data[at];
+        }
+    }
+
+    // The front and the back element. They stop the program for an empty deque.
+    public ref T front(ref self) {
+        if self.len == 0 {
+            panic("the deque is empty");
+        }
+        unsafe {
+            return self.data[self.head];
+        }
+    }
+
+    public ref T back(ref self) {
+        if self.len == 0 {
+            panic("the deque is empty");
+        }
+        unsafe {
+            return self.data[(ref self).place(self.len - 1)];
+        }
+    }
+
+    // Takes every element out, front first, for a `for` loop. The deque is empty from
+    // the start.
+    public DequeDrain<T> drain(borrow self) {
+        DequeDrain<T> taken = DequeDrain<T>::taking(copy self.data, copy self.head, copy self.len, copy self.cap);
+        self.data = 0 as ptr<T>;
+        self.head = 0;
+        self.len = 0;
+        self.cap = 0;
+        return taken;
+    }
+}
+
+extend<T> Deque<T> with Container {
+    int len(ref self) {
+        return self.len;
+    }
+
+    bool is_empty(ref self) {
+        return self.len == 0;
+    }
+}
+
+extend<T> Deque<T> with Sequence<T> {
+    // The element at `index`, counted from the front.
+    ref T at(ref self, copy int index) {
+        if index < 0 || index >= self.len {
+            panic("deque index out of range");
+        }
+        unsafe {
+            return self.data[(ref self).place(copy index)];
+        }
+    }
+}
+
+extend<T> Deque<T> with Growable<T> {
+    // Adds at the back.
+    void push(borrow self, move T value) {
+        (borrow self).push_back(move value);
+    }
+
+    // Takes from the back.
+    T? pop(borrow self) {
+        return (borrow self).pop_back();
+    }
+
+    void clear(borrow self) {
+        while self.len > 0 {
+            self.len -= 1;
+            unsafe {
+                T removed = move self.data[(ref self).place(copy self.len)];
+            }
+        }
+        self.head = 0;
+    }
+
+    void reserve(borrow self, copy int additional) {
+        int needed = self.len + additional;
+        if needed > self.cap {
+            mut int wanted = if self.cap == 0 { 8; } else { copy self.cap; };
+            while wanted < needed {
+                wanted = wanted * 2;
+            }
+            (borrow self).resize_block(copy wanted);
+        }
+    }
+}
+
+extend<T> Deque<T> with Drop {
+    void drop(borrow self) {
+        (borrow self).clear();
+        if self.cap > 0 {
+            hkl_mem_free(self.data as ptr<uint8>);
+        }
+    }
+}
+
+extend<T: Deepcopy> Deque<T> with Deepcopy {
+    Deque<T> deepcopy(ref self) {
+        mut Deque<T> result = Deque<T>::with_capacity(copy self.len);
+        for (int i in 0..self.len) {
+            unsafe {
+                (borrow result).push_back(deep self.data[(ref self).place(copy i)]);
+            }
+        }
+        return result;
+    }
+}
+
+extend<T: Send> Deque<T> with Send {
+}
+
+extend<T: Share> Deque<T> with Share {
+}
+
+// The elements of a deque, handed out front first: what `drain` gives.
+public type DequeDrain<T> {
+    private ptr<T> data;
+    private int head;
+    private int len;
+    private int cap;
+}
+
+extend<T> DequeDrain<T> {
+    DequeDrain<T> taking(copy ptr<T> data, copy int head, copy int len, copy int cap) {
+        return DequeDrain<T> { data = copy data; head = copy head; len = copy len; cap = copy cap; };
+    }
+}
+
+extend<T> DequeDrain<T> with Iterator<T> {
+    T? next(borrow self) {
+        if self.len == 0 {
+            return none;
+        }
+        int at = copy self.head;
+        self.head = (self.head + 1) & (self.cap - 1);
+        self.len -= 1;
+        unsafe {
+            return move self.data[at];
+        }
+    }
+}
+
+extend<T> DequeDrain<T> with Drop {
+    void drop(borrow self) {
+        while self.len > 0 {
+            unsafe {
+                T left = move self.data[self.head];
+            }
+            self.head = (self.head + 1) & (self.cap - 1);
+            self.len -= 1;
+        }
+        if self.cap > 0 {
+            hkl_mem_free(self.data as ptr<uint8>);
+        }
+    }
+}

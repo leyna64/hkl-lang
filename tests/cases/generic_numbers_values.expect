@@ -1,0 +1,18 @@
+check: 0
+tests/cases/generic_numbers_values.hkl: ok, 14 declarations
+--- messages
+--- run: 0
+16
+932
+21
+8 lanes
+2 lanes
+40
+21
+60
+14
+44
+4 2.5
+1.5
+96
+--- messages

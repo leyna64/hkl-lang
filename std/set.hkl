@@ -1,0 +1,106 @@
+// `std::set`: elements that are each there once.
+//
+// A `Set<T>` is a `Lookup` and a `Sequence` of its elements (see `std::container`):
+// `contains` says whether an element is there, and `set[i]` and `for` loops walk the
+// elements in the order they were added. It is a `Map` underneath, and finds an
+// element as quickly.
+
+import std::container;
+import std::list;
+import std::map;
+
+public type Set<T> {
+    private Map<T, bool> map;
+}
+
+extend<T: Hash> Set<T> {
+    public Set<T> new() {
+        return Set<T> { map = new Map<T, bool>(); };
+    }
+
+    // An empty set with room for `capacity` elements.
+    public Set<T> with_capacity(copy int capacity) {
+        return Set<T> { map = Map<T, bool>::with_capacity(copy capacity); };
+    }
+
+    // Adds `value`, and says whether it was new. One that was there already stays,
+    // and the new one is released.
+    public bool insert(borrow self, move T value) {
+        if (ref self.map).contains(ref value) {
+            return false;
+        }
+        (borrow self.map).insert(move value, true);
+        return true;
+    }
+
+    // Takes `value` out, and says whether it was there. The other elements keep their
+    // order.
+    public bool remove(borrow self, ref T value) {
+        switch by (borrow self.map).remove(ref value) {
+            some was => { return true; }
+            none => { return false; }
+        }
+    }
+
+    // The same, quicker: the last element takes the place of the one taken out.
+    public bool swap_remove(borrow self, ref T value) {
+        switch by (borrow self.map).swap_remove(ref value) {
+            some was => { return true; }
+            none => { return false; }
+        }
+    }
+
+    // The place of `value` among the elements, or -1.
+    public int index_of(ref self, ref T value) {
+        return (ref self.map).index_of(ref value);
+    }
+
+    public void clear(borrow self) {
+        (borrow self.map).clear();
+    }
+
+    // Takes every element out, in order, for a `for` loop. The set is empty from the start.
+    public SetDrain<T> drain(borrow self) {
+        return SetDrain<T>::taking((borrow self.map).drain());
+    }
+}
+
+extend<T: Hash> Set<T> with Container {
+    int len(ref self) {
+        return (ref self.map).len();
+    }
+
+    bool is_empty(ref self) {
+        return (ref self.map).is_empty();
+    }
+}
+
+extend<T: Hash> Set<T> with Lookup<T> {
+    bool contains(ref self, ref T value) {
+        return (ref self.map).contains(ref value);
+    }
+}
+
+extend<T: Hash> Set<T> with Sequence<T> {
+    // The element that was added as number `index`, counted from 0.
+    ref T at(ref self, copy int index) {
+        return (ref self.map).key_at(copy index);
+    }
+}
+
+// The elements of a set, handed out one by one: what `drain` gives.
+public type SetDrain<T> {
+    private Drain<Entry<T, bool>> entries;
+}
+
+extend<T> SetDrain<T> {
+    SetDrain<T> taking(move Drain<Entry<T, bool>> entries) {
+        return SetDrain<T> { entries = move entries; };
+    }
+}
+
+extend<T> SetDrain<T> with Iterator<T> {
+    T? next(borrow self) {
+        return (borrow self.entries).next()?.key;
+    }
+}

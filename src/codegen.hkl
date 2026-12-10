@@ -377,6 +377,8 @@ private type Gen {
     Map<String, bool> impls;
     List<String> impl_types;
     List<String> impl_interfaces;
+    // The `extend` block of each of them.
+    List<int> impl_items;
     TypeInfo info;
     Map<Span, Mode> block_modes;
     List<Diag> diags;
@@ -773,6 +775,9 @@ private Layout layout(ref Gen g, ref Module module, ref Ty ty) {
         Ty::Variant (name, variant) => { return layout(ref g, ref module, ref whole(ref ty)); }
         Ty::Dynamic options => { return layout(ref g, ref module, ref whole(ref ty)); }
         Ty::Named (name, args) => {
+            if is_vector_ty(ref g, ref ty) {
+                return new Layout(lane_bytes(ref ty) * (lane_count(ref ty) as int), 1);
+            }
             switch by fields_of(ref g, ref module, ref ty) {
                 some fields => {
                     if (ref fields).len() == 0 {
@@ -857,6 +862,12 @@ private String ll(borrow Gen g, ref Module module, ref Ty ty, copy Span span) {
             return new String("double");
         }
         Ty::Named (name, args) => {
+            if is_vector_ty(ref g, ref ty) && is_concrete(ref ty) {
+                if !vector_fits(borrow g, ref ty, copy span) {
+                    return new String("i64");
+                }
+                return vector_ll(ref ty);
+            }
             bool known = gen_index(ref g.structs, ref name) >= 0 || gen_index(ref g.enums, ref name) >= 0;
             if !known {
                 unsupported(borrow g, ref format "the type `{name}`, which needs the standard library", copy span);
@@ -1861,7 +1872,18 @@ private Ty lower(ref Type ty, ref Ty self_ty, ref TyMap map) {
         TypeKind::Dynamic options => { return Ty::Dynamic(lower_each(ref options, ref self_ty, ref map)); }
         TypeKind::Tuple items => { return Ty::Tuple(lower_each(ref items, ref self_ty, ref map)); }
         TypeKind::Array (inner, length) => { return Ty::Array(heap lower(ref inner, ref self_ty, ref map), copy length); }
-        TypeKind::ArrayNamed (inner, length) => { return Ty::Array(heap lower(ref inner, ref self_ty, ref map), 0); }
+        // A constant as the length is put in before; what is left is a number parameter.
+        TypeKind::ArrayNamed (inner, length) => {
+            Ty element = lower(ref inner, ref self_ty, ref map);
+            int bound = map_index(ref map, ref length);
+            if bound >= 0 {
+                switch by map.types[bound] {
+                    Ty::Number count => { return Ty::Array(heap move element, copy count); }
+                    default => {}
+                }
+            }
+            return Ty::Array(heap move element, 0);
+        }
         TypeKind::Slice inner => { return Ty::Slice(heap lower(ref inner, ref self_ty, ref map)); }
         TypeKind::Ref (lifetime, inner) => { return Ty::Ref(heap lower(ref inner, ref self_ty, ref map)); }
         TypeKind::Borrow (lifetime, inner) => { return Ty::Borrow(heap lower(ref inner, ref self_ty, ref map)); }
@@ -1874,6 +1896,14 @@ private Ty lower(ref Type ty, ref Ty self_ty, ref TyMap map) {
             return Ty::Function(move params, heap move result);
         }
         TypeKind::Lifetime name => {}
+        TypeKind::Number number => { return Ty::Number(copy number); }
+        // A number parameter: the number it stands for in this instance.
+        TypeKind::NumberNamed name => {
+            int bound = map_index(ref map, ref name);
+            if bound >= 0 {
+                return deep map.types[bound];
+            }
+        }
     }
     return Ty::Unknown;
 }
@@ -2047,6 +2077,7 @@ private void collect(borrow Gen g, ref Module module) {
                                     (borrow g.impls).insert(move pair, true);
                                     (borrow g.impl_types).push(new String(ref key));
                                     (borrow g.impl_interfaces).push(new String(ref interface_name));
+                                    (borrow g.impl_items).push(copy i);
                                 }
                             }
                             default => {}
@@ -2201,14 +2232,77 @@ private Instance? find_method(borrow Gen g, ref Module module, ref Ty receiver, 
                 continue;
             }
             List<String> own = type_param_names(ref decl.methods[k].generics);
+            // The interface's own parameters, as the type implements it: `Seq<int>`
+            // for a `List<int>` with `extend<T> List<T> with Seq<T>`.
+            mut TyMap map = gen_interface_map(borrow g, ref module, ref recv, ref key, ref implemented[i]);
+            for (int n in 0..(ref given.names).len()) {
+                map_set(borrow map, ref given.names[n], deep given.types[n]);
+            }
             String mangled = mangle(ref recv);
-            String tail = suffix(borrow g, ref own, ref given, copy span);
-            Instance instance = instance_of(new FnRef(copy item, copy k, false), ref format "hkl_m_{mangled}_{name}{tail}", deep recv, deep given);
+            String tail = suffix(borrow g, ref own, ref map, copy span);
+            Instance instance = instance_of(new FnRef(copy item, copy k, false), ref format "hkl_m_{mangled}_{name}{tail}", deep recv, move map);
             request(borrow g, deep instance);
             return instance;
         }
     }
     return none;
+}
+
+// The generic parameters of the interface `interface_name` bound to the arguments
+// with which the type `recv` (whose key is `key`) implements it.
+private TyMap gen_interface_map(borrow Gen g, ref Module module, ref Ty recv, ref str key, ref str interface_name) {
+    mut TyMap out = no_types();
+    int item = gen_index(ref g.interfaces, ref interface_name);
+    if item < 0 {
+        return out;
+    }
+    ref InterfaceDecl interface_decl = gen_interface_at(ref module, copy item);
+    List<String> interface_params = type_param_names(ref interface_decl.generics);
+    if (ref interface_params).len() == 0 {
+        return out;
+    }
+    for (int i in 0..(ref g.impl_types).len()) {
+        if !(ref g.impl_types[i]).equals(ref key) || !(ref g.impl_interfaces[i]).equals(ref interface_name) {
+            continue;
+        }
+        switch by module.items[g.impl_items[i]].kind {
+            ItemKind::Extend decl => {
+                List<String> tparams = type_param_names(ref decl.generics);
+                mut TyMap own = no_types();
+                for (int k in 0..(ref tparams).len()) {
+                    map_set(borrow own, ref tparams[k], Ty::Param(new String(ref tparams[k])));
+                }
+                Ty no_self = Ty::Unknown;
+                Ty pattern = lower(ref decl.target, ref no_self, ref own);
+                mut TyMap bound = no_types();
+                for (int k in 0..(ref tparams).len()) {
+                    map_set(borrow bound, ref tparams[k], Ty::Unknown);
+                }
+                bind(ref pattern, ref recv, borrow bound);
+                switch by decl.implements {
+                    some implemented => {
+                        switch by implemented.kind {
+                            TypeKind::Path path => {
+                                for (int k in 0..(ref path.generics).len()) {
+                                    if k >= (ref interface_params).len() {
+                                        break;
+                                    }
+                                    Ty written = lower(ref path.generics[k], ref recv, ref own);
+                                    Ty put = subst(ref written, ref bound);
+                                    map_set(borrow out, ref interface_params[k], settle(ref put, false));
+                                }
+                            }
+                            default => {}
+                        }
+                    }
+                    none => {}
+                }
+            }
+            default => {}
+        }
+        return out;
+    }
+    return out;
 }
 
 // A name fragment that identifies a type inside generated C names. A declared type
@@ -2287,6 +2381,7 @@ private String mangle(ref Ty ty) {
         }
         Ty::IntLit => { return new String("int64"); }
         Ty::FloatLit => { return new String("float64"); }
+        Ty::Number number => { return format "n{number}"; }
         default => {}
     }
     return new String("unknown");
@@ -3101,6 +3196,12 @@ private String eq_at(borrow Gen g, ref Module module, ref str a, ref str b, ref 
         ref String second = ref equal_parts[1];
         return def(borrow g, ref format "and i1 {first}, {second}");
     }
+    if is_vector_ty(ref g, ref ty) {
+        String vector_type = ll(borrow g, ref module, ref ty, copy span);
+        String x = load(borrow g, ref vector_type, ref a);
+        String y = load(borrow g, ref vector_type, ref b);
+        return vector_equal(borrow g, ref ty, ref x, ref y, copy span);
+    }
     Num n = num(ref ty);
     if n.is_num {
         String num_type = ll(borrow g, ref module, ref ty, copy span);
@@ -3822,7 +3923,14 @@ private void glue_function(borrow Gen g, ref Module module, ref Instance instanc
             drops_down_to(borrow g, ref module, 0);
             String c = new String(ref instance.c);
             String joined = join_texts(ref list, ", ");
-            String head = format "define internal {ret_ll} @{c}({joined})";
+            mut String head = format "define internal {ret_ll} @{c}({joined})";
+            // What stops the program is kept out of the code around it: it is never put
+            // in line, so the checks that call it stay small enough to be put in line
+            // themselves, and a branch to it is taken to be rare, so it is laid out at
+            // the end of the function instead of in the middle of the work.
+            if (ref c).equals("hkl_f_hkl_stop") {
+                (borrow head).push_str(" cold noinline");
+            }
             String text = leave_fn(borrow g, move saved, ref head, ref ret_ll);
             add_function(borrow g, ref c, copy home, ref head, ref text);
         }
@@ -5657,6 +5765,10 @@ private Val expr1_unary(borrow Gen g, ref Module module, copy UnOp op, ref Expr 
     Val value = value_of(borrow g, ref module, ref inner);
     Ty ty = ty_of(ref g, ref expr);
     String operand_op = operand(borrow g, ref module, ref value, copy span);
+    if op != UnOp::Deref && is_vector_ty(ref g, ref ty) {
+        String result = vector_unary(borrow g, copy op, ref ty, ref operand_op, copy span);
+        return immediate(ref result, move ty);
+    }
     if op == UnOp::Neg && !is_num(ref ty) {
         // Anything but a number is negated by the type itself.
         switch by find_method(borrow g, ref module, ref value.ty, "negate", no_types(), copy span) {
@@ -5857,6 +5969,9 @@ private bool expr1_is_pointer(ref Ty ty) {
 
 // `value as Type`.
 private String expr1_cast(borrow Gen g, ref Module module, ref str op, ref Ty from, ref Ty to, copy Span span) {
+    if is_vector_ty(ref g, ref from) || is_vector_ty(ref g, ref to) {
+        return vector_cast(borrow g, ref module, ref op, ref from, ref to, copy span);
+    }
     String pointer = p(ref g);
     bool from_num = is_num(ref from);
     bool to_num = is_num(ref to);
@@ -6042,8 +6157,413 @@ private String checked_op(copy BinOp op, ref Ty ty) {
     return new String("");
 }
 
+// ----- SIMD vectors -----
+//
+// A `Vector<T, N>` of `std::simd` is an LLVM vector `<N x T>`, which clang turns into
+// the vector instructions of the processor. In memory it is wrapped in a packed
+// struct, `<{ <N x T> }>`: that gives it alignment 1 and a size of exactly N lanes, so
+// it may be anywhere, also in memory from `malloc`, which is only aligned for 16 bytes.
+// A `bool` lane is kept as an `i8` that is 0 or 1, because the size of an `<N x i1>`
+// in memory differs between versions of LLVM.
+
+private bool is_vector_ty(ref Gen g, ref Ty ty) {
+    return is_vector(ref ty, ref g.info.vector_name);
+}
+
+private bool bool_lanes(ref Ty vector) {
+    return is_prim(ref lane_type(ref vector), Prim::Bool);
+}
+
+// The LLVM type of one lane as the vector keeps it.
+private String lane_ll(ref Ty vector) {
+    if bool_lanes(ref vector) {
+        return new String("i8");
+    }
+    Num lane = num(ref lane_type(ref vector));
+    return num_ll(ref lane);
+}
+
+// How many bytes one lane takes.
+private int lane_bytes(ref Ty vector) {
+    if bool_lanes(ref vector) {
+        return 1;
+    }
+    Num lane = num(ref lane_type(ref vector));
+    return (lane.bits + 7) / 8;
+}
+
+// The vector itself, without the struct around it: `<4 x float>`.
+private String raw_ll(ref Ty vector) {
+    uint64 count = lane_count(ref vector);
+    String lane = lane_ll(ref vector);
+    return format "<{count} x {lane}>";
+}
+
+private String vector_ll(ref Ty vector) {
+    String raw = raw_ll(ref vector);
+    return format "<{{ {raw} }}>";
+}
+
+// The vector inside a value of type `vector`.
+private String unwrap_vector(borrow Gen g, ref Ty vector, ref str op) {
+    String whole = vector_ll(ref vector);
+    return def(borrow g, ref format "extractvalue {whole} {op}, 0");
+}
+
+// A value of type `vector` around a vector.
+private String wrap_vector(borrow Gen g, ref Ty vector, ref str raw) {
+    String whole = vector_ll(ref vector);
+    String inner = raw_ll(ref vector);
+    return def(borrow g, ref format "insertvalue {whole} undef, {inner} {raw}, 0");
+}
+
+// Whether a `Vector` can be compiled: lanes of a kind it allows, and a count of lanes
+// it allows. Reports it if not.
+private bool vector_fits(borrow Gen g, ref Ty vector, copy Span span) {
+    Ty lane = lane_type(ref vector);
+    bool lane_fits = switch by lane {
+        Ty::Primitive prim => int_bits(copy prim) > 0 || prim == Prim::Float32 || prim == Prim::Float64 || prim == Prim::Bool,
+        default => false,
+    };
+    uint64 count = lane_count(ref vector);
+    bool count_fits = count > 0 && count <= 64 && (count & (count - 1)) == 0;
+    if !lane_fits || !count_fits {
+        (borrow g.diags).push(problem(ref format "a `Vector` has 1, 2, 4, 8, 16, 32 or 64 lanes of whole numbers, `float32`, `float64` or `bool`, not `{vector}`", copy span));
+        return false;
+    }
+    return true;
+}
+
+// The ending LLVM gives the name of an intrinsic for a vector: `v4f32`.
+private String vector_suffix(copy uint64 count, ref str lane) {
+    if lane == "float" {
+        return format "v{count}f32";
+    }
+    if lane == "double" {
+        return format "v{count}f64";
+    }
+    return format "v{count}{lane}";
+}
+
+// The same constant in every lane: `<i32 -1, i32 -1>`.
+private String splat(copy uint64 count, ref str lane, ref str value) {
+    mut String out = new String("<");
+    for (uint64 i in 0..count) {
+        if i > 0 {
+            (borrow out).push_str(", ");
+        }
+        (borrow out).push_str(ref format "{lane} {value}");
+    }
+    (borrow out).push_str(">");
+    return out;
+}
+
+// Adds a piece of the output once.
+private void piece_once(borrow Gen g, ref str name, copy PieceKind kind, ref str text) {
+    String key = new String(ref name);
+    if !(ref g.piece_at).contains(ref key) {
+        add_piece(borrow g, ref name, copy kind, -1, "", ref text);
+    }
+}
+
+// Whether any lane (`how` is "or") or every lane ("and") of a mask of `count` lanes is
+// true. The mask is read as a whole number with one bit per lane, which works with
+// every version of LLVM; the processor tests it in one step.
+private String reduce_mask(borrow Gen g, ref str how, copy uint64 count, ref str mask) {
+    String bits = def(borrow g, ref format "bitcast <{count} x i1> {mask} to i{count}");
+    if how == "or" {
+        return def(borrow g, ref format "icmp ne i{count} {bits}, 0");
+    }
+    return def(borrow g, ref format "icmp eq i{count} {bits}, -1");
+}
+
+// The smallest number of a signed whole-number type of this many bits.
+private str smallest_signed(copy int bits) {
+    return switch by bits {
+        8 => "-128",
+        16 => "-32768",
+        32 => "-2147483648",
+        default => "-9223372036854775808",
+    };
+}
+
+// The helper that adds, subtracts or multiplies whole-number lanes and stops the
+// program when a lane does not fit, as the same operation on single numbers does. The
+// test is written out instead of using `llvm.sadd.with.overflow` and the others on
+// vectors, which LLVM 12 does not always compile.
+private String vector_overflow_helper(borrow Gen g, ref str op, ref Ty vector) {
+    String raw = raw_ll(ref vector);
+    String lane = lane_ll(ref vector);
+    uint64 count = lane_count(ref vector);
+    String suffix = vector_suffix(copy count, ref lane);
+    bool signed = !is_unsigned(ref lane_type(ref vector));
+    str sign = if signed { "s"; } else { "u"; };
+    String helper = format "hkl_v{op}_{sign}{suffix}";
+    if (ref g.piece_at).contains(ref helper) {
+        return helper;
+    }
+    String mask = format "<{count} x i1>";
+    mut String text = format "define internal {raw} @{helper}({raw} %a, {raw} %b) alwaysinline {{\n  %v = {op} {raw} %a, %b\n";
+    if op == "mul" {
+        // Worked out with twice as many bits: the lane fits if the narrow result,
+        // widened again, is the same.
+        Num lane_num = num(ref lane_type(ref vector));
+        int wide_bits = lane_num.bits * 2;
+        String wide = format "<{count} x i{wide_bits}>";
+        str widen = if signed { "sext"; } else { "zext"; };
+        (borrow text).push_str(ref format "  %wa = {widen} {raw} %a to {wide}\n  %wb = {widen} {raw} %b to {wide}\n  %wv = mul {wide} %wa, %wb\n  %back = {widen} {raw} %v to {wide}\n  %o = icmp ne {wide} %wv, %back\n");
+    } else if signed && op == "add" {
+        // The sign of the result differs from the signs of both sides.
+        (borrow text).push_str(ref format "  %x = xor {raw} %a, %v\n  %y = xor {raw} %b, %v\n  %xy = and {raw} %x, %y\n  %o = icmp slt {raw} %xy, zeroinitializer\n");
+    } else if signed {
+        // The sides have different signs, and the result has not the sign of `a`.
+        (borrow text).push_str(ref format "  %x = xor {raw} %a, %b\n  %y = xor {raw} %a, %v\n  %xy = and {raw} %x, %y\n  %o = icmp slt {raw} %xy, zeroinitializer\n");
+    } else if op == "add" {
+        (borrow text).push_str(ref format "  %o = icmp ult {raw} %v, %a\n");
+    } else {
+        (borrow text).push_str(ref format "  %o = icmp ult {raw} %a, %b\n");
+    }
+    (borrow text).push_str(ref format "  %ob = bitcast {mask} %o to i{count}\n  %any = icmp ne i{count} %ob, 0\n  br i1 %any, label %bad, label %ok\nbad:\n  call void @hkl_f_hkl_overflow()\n  br label %ok\nok:\n  ret {raw} %v\n}}\n\n");
+    add_piece(borrow g, ref helper, PieceKind::Helper, -1, "", ref text);
+    return helper;
+}
+
+// The helper that divides whole-number lanes, or takes the remainder, and stops the
+// program for a lane divided by zero, or the smallest number divided by -1.
+private String vector_division_helper(borrow Gen g, ref str op, ref Ty vector) {
+    String raw = raw_ll(ref vector);
+    String lane = lane_ll(ref vector);
+    uint64 count = lane_count(ref vector);
+    String suffix = vector_suffix(copy count, ref lane);
+    bool signed = !is_unsigned(ref lane_type(ref vector));
+    str sign = if signed { "s"; } else { "u"; };
+    String helper = format "hkl_v{op}_{sign}{suffix}";
+    if (ref g.piece_at).contains(ref helper) {
+        return helper;
+    }
+    String ones = splat(copy count, ref lane, "1");
+    mut String text = format "define internal {raw} @{helper}({raw} %a, {raw} %b) alwaysinline {{\n  %z = icmp eq {raw} %b, zeroinitializer\n  %zb = bitcast <{count} x i1> %z to i{count}\n  %anyz = icmp ne i{count} %zb, 0\n  br i1 %anyz, label %zero, label %some\nzero:\n  call void @hkl_f_hkl_div_zero()\n  br label %some\nsome:\n";
+    if signed {
+        String minus = splat(copy count, ref lane, "-1");
+        Num lane_num = num(ref lane_type(ref vector));
+        String least = splat(copy count, ref lane, smallest_signed(copy lane_num.bits));
+        // A lane that divides by -1 is negated instead, which stops the program for
+        // the smallest number; its remainder is 0.
+        (borrow text).push_str(ref format "  %m = icmp eq {raw} %b, {minus}\n  %l = icmp eq {raw} %a, {least}\n  %ml = and <{count} x i1> %m, %l\n  %mlb = bitcast <{count} x i1> %ml to i{count}\n  %anyml = icmp ne i{count} %mlb, 0\n  br i1 %anyml, label %bad, label %fine\nbad:\n  call void @hkl_f_hkl_overflow()\n  br label %fine\nfine:\n  %zm = or <{count} x i1> %z, %m\n  %d = select <{count} x i1> %zm, {raw} {ones}, {raw} %b\n  %q = {sign}{op} {raw} %a, %d\n");
+        if op == "div" {
+            (borrow text).push_str(ref format "  %n = sub {raw} zeroinitializer, %a\n  %v = select <{count} x i1> %m, {raw} %n, {raw} %q\n");
+        } else {
+            (borrow text).push_str(ref format "  %v = select <{count} x i1> %m, {raw} zeroinitializer, {raw} %q\n");
+        }
+    } else {
+        (borrow text).push_str(ref format "  %d = select <{count} x i1> %z, {raw} {ones}, {raw} %b\n  %v = {sign}{op} {raw} %a, %d\n");
+    }
+    (borrow text).push_str(ref format "  ret {raw} %v\n}}\n\n");
+    add_piece(borrow g, ref helper, PieceKind::Helper, -1, "", ref text);
+    return helper;
+}
+
+// `left op right` lane by lane, for two values of the vector type `vector`.
+private String vector_arithmetic(borrow Gen g, copy BinOp op, ref Ty vector, ref str left, ref str right, copy Span span) {
+    if !vector_fits(borrow g, ref vector, copy span) {
+        return new String("undef");
+    }
+    String raw = raw_ll(ref vector);
+    String a = unwrap_vector(borrow g, ref vector, ref left);
+    String b = unwrap_vector(borrow g, ref vector, ref right);
+    Ty lane = lane_type(ref vector);
+    bool is_float = is_float_num(ref lane);
+    bool is_signed = !is_unsigned(ref lane) && !bool_lanes(ref vector);
+    bool checked = !g.options.release && !is_float;
+    mut String result = new String("");
+    if op == BinOp::Add || op == BinOp::Sub || op == BinOp::Mul {
+        str name = if op == BinOp::Add { "add"; } else if op == BinOp::Sub { "sub"; } else { "mul"; };
+        if checked {
+            String helper = vector_overflow_helper(borrow g, ref name, ref vector);
+            result = call(borrow g, ref raw, ref format "@{helper}", ref two_args(ref raw, ref a, ref raw, ref b));
+        } else {
+            str prefix = if is_float { "f"; } else { ""; };
+            result = def(borrow g, ref format "{prefix}{name} {raw} {a}, {b}");
+        }
+    } else if op == BinOp::Div || op == BinOp::Rem {
+        str name = if op == BinOp::Div { "div"; } else { "rem"; };
+        if checked {
+            String helper = vector_division_helper(borrow g, ref name, ref vector);
+            result = call(borrow g, ref raw, ref format "@{helper}", ref two_args(ref raw, ref a, ref raw, ref b));
+        } else {
+            str prefix = if is_float { "f"; } else if is_signed { "s"; } else { "u"; };
+            result = def(borrow g, ref format "{prefix}{name} {raw} {a}, {b}");
+        }
+    } else {
+        mut str how = "";
+        if op == BinOp::BitAnd {
+            how = "and";
+        } else if op == BinOp::BitOr {
+            how = "or";
+        } else if op == BinOp::BitXor {
+            how = "xor";
+        } else if op == BinOp::Shl {
+            how = "shl";
+        } else if op == BinOp::Shr {
+            how = if is_signed { "ashr"; } else { "lshr"; };
+        } else {
+            unsupported(borrow g, "this operator on vectors", copy span);
+            return new String("undef");
+        }
+        result = def(borrow g, ref format "{how} {raw} {a}, {b}");
+    }
+    return wrap_vector(borrow g, ref vector, ref result);
+}
+
+// `-v`, `~v` and `!v`, lane by lane.
+private String vector_unary(borrow Gen g, copy UnOp op, ref Ty vector, ref str value, copy Span span) {
+    if !vector_fits(borrow g, ref vector, copy span) {
+        return new String("undef");
+    }
+    String raw = raw_ll(ref vector);
+    String lane = lane_ll(ref vector);
+    uint64 count = lane_count(ref vector);
+    String a = unwrap_vector(borrow g, ref vector, ref value);
+    mut String result = new String("");
+    if op == UnOp::Neg {
+        if is_float_num(ref lane_type(ref vector)) {
+            result = def(borrow g, ref format "fneg {raw} {a}");
+        } else if !g.options.release {
+            // The smallest number of a type has no positive counterpart.
+            String helper = vector_overflow_helper(borrow g, "sub", ref vector);
+            result = call(borrow g, ref raw, ref format "@{helper}", ref two_args(ref raw, "zeroinitializer", ref raw, ref a));
+        } else {
+            result = def(borrow g, ref format "sub {raw} zeroinitializer, {a}");
+        }
+    } else if op == UnOp::BitNot {
+        String all = splat(copy count, ref lane, "-1");
+        result = def(borrow g, ref format "xor {raw} {a}, {all}");
+    } else {
+        // `!` on `bool` lanes, which are 0 or 1.
+        String ones = splat(copy count, ref lane, "1");
+        result = def(borrow g, ref format "xor {raw} {a}, {ones}");
+    }
+    return wrap_vector(borrow g, ref vector, ref result);
+}
+
+// Whether two vectors are equal in every lane.
+private String vector_equal(borrow Gen g, ref Ty vector, ref str left, ref str right, copy Span span) {
+    if !vector_fits(borrow g, ref vector, copy span) {
+        return new String("false");
+    }
+    String raw = raw_ll(ref vector);
+    String a = unwrap_vector(borrow g, ref vector, ref left);
+    String b = unwrap_vector(borrow g, ref vector, ref right);
+    str how = if is_float_num(ref lane_type(ref vector)) { "fcmp oeq"; } else { "icmp eq"; };
+    String lanes = def(borrow g, ref format "{how} {raw} {a}, {b}");
+    uint64 count = lane_count(ref vector);
+    return reduce_mask(borrow g, "and", copy count, ref lanes);
+}
+
+// Converts every lane of `raw`, a vector of lanes of type `from`, to the type `to`.
+private String vector_convert(borrow Gen g, ref str raw, ref Ty from, ref Ty to, copy uint64 count) {
+    bool from_bool = is_prim(ref from, Prim::Bool);
+    bool to_bool = is_prim(ref to, Prim::Bool);
+    // A `bool` lane is an `i8` that is 0 or 1: as a number it is a `uint8`.
+    Ty a_ty = if from_bool { prim_ty(Prim::Uint8); } else { deep from; };
+    Num a = num(ref a_ty);
+    String a_ll = num_ll(ref a);
+    String from_ll = format "<{count} x {a_ll}>";
+    if to_bool {
+        if from_bool {
+            return new String(ref raw);
+        }
+        // Anything but zero is true.
+        str how = if a.is_float { "fcmp une"; } else { "icmp ne"; };
+        String mask = def(borrow g, ref format "{how} {from_ll} {raw}, zeroinitializer");
+        return def(borrow g, ref format "zext <{count} x i1> {mask} to <{count} x i8>");
+    }
+    Num b = num(ref to);
+    String b_ll = num_ll(ref b);
+    if a_ll == b_ll {
+        return new String(ref raw);
+    }
+    mut str how = "";
+    if !a.is_float && !b.is_float {
+        if a.bits > b.bits {
+            how = "trunc";
+        } else if a.signed {
+            how = "sext";
+        } else {
+            how = "zext";
+        }
+    } else if !a.is_float && b.is_float {
+        how = if a.signed { "sitofp"; } else { "uitofp"; };
+    } else if a.is_float && !b.is_float {
+        how = if b.signed { "fptosi"; } else { "fptoui"; };
+    } else {
+        how = if a.bits > b.bits { "fptrunc"; } else { "fpext"; };
+    }
+    return def(borrow g, ref format "{how} {from_ll} {raw} to <{count} x {b_ll}>");
+}
+
+// `as` with a vector on one side: from an array, into an array, or from a vector with
+// other lanes.
+private String vector_cast(borrow Gen g, ref Module module, ref str op, ref Ty from, ref Ty to, copy Span span) {
+    bool from_vector = is_vector_ty(ref g, ref from);
+    bool to_vector = is_vector_ty(ref g, ref to);
+    if to_vector && !vector_fits(borrow g, ref to, copy span) {
+        return new String("undef");
+    }
+    if from_vector && !vector_fits(borrow g, ref from, copy span) {
+        return new String("undef");
+    }
+    if to_vector && from_vector {
+        uint64 count = lane_count(ref to);
+        String raw = unwrap_vector(borrow g, ref from, ref op);
+        String converted = vector_convert(borrow g, ref raw, ref lane_type(ref from), ref lane_type(ref to), copy count);
+        return wrap_vector(borrow g, ref to, ref converted);
+    }
+    if to_vector {
+        // From an array: lane by lane.
+        mut Ty element = Ty::Unknown;
+        switch by from {
+            Ty::Array (inner, length) => { element = same(ref inner); }
+            default => {}
+        }
+        String array_ll = ll(borrow g, ref module, ref from, copy span);
+        String element_ll = ll(borrow g, ref module, ref element, copy span);
+        String raw = raw_ll(ref to);
+        String lane = lane_ll(ref to);
+        Ty lane_ty = lane_type(ref to);
+        mut String built = new String("undef");
+        for (uint64 i in 0..lane_count(ref to)) {
+            String part = def(borrow g, ref format "extractvalue {array_ll} {op}, {i}");
+            mut String value = convert(borrow g, ref part, ref element, ref lane_ty);
+            if bool_lanes(ref to) {
+                value = def(borrow g, ref format "zext i1 {value} to i8");
+            }
+            built = def(borrow g, ref format "insertelement {raw} {built}, {lane} {value}, i64 {i}");
+        }
+        return wrap_vector(borrow g, ref to, ref built);
+    }
+    // Into an array.
+    String raw = unwrap_vector(borrow g, ref from, ref op);
+    String raw_type = raw_ll(ref from);
+    String array_ll = ll(borrow g, ref module, ref to, copy span);
+    Ty lane_ty = lane_type(ref from);
+    String element_ll = ll(borrow g, ref module, ref lane_ty, copy span);
+    mut String built = new String("undef");
+    for (uint64 i in 0..lane_count(ref from)) {
+        mut String value = def(borrow g, ref format "extractelement {raw_type} {raw}, i64 {i}");
+        if bool_lanes(ref from) {
+            value = def(borrow g, ref format "trunc i8 {value} to i1");
+        }
+        built = def(borrow g, ref format "insertvalue {array_ll} {built}, {element_ll} {value}, {i}");
+    }
+    return built;
+}
+
 // `left op right` for two numbers of type `ty`.
 private String arithmetic(borrow Gen g, ref Module module, copy BinOp op, ref Ty ty, ref str left, ref str right, copy Span span) {
+    if is_vector_ty(ref g, ref ty) {
+        return vector_arithmetic(borrow g, copy op, ref ty, ref left, ref right, copy span);
+    }
     // Computed as `float32` and rounded once more: the same result as computing with
     // `float16` itself.
     if is_half(ref ty) {
@@ -6277,6 +6797,18 @@ private Val expr1_index(borrow Gen g, ref Module module, ref Expr recv, ref Expr
             return place(ref at, same(ref inner));
         }
         Ty::Named (name, targs) => {
+            if is_vector_ty(ref g, ref recv_ty) {
+                // One lane, checked like an element of an array.
+                Val r = in_place(borrow g, ref module, move recv_val, copy span);
+                String i = expr1_number(borrow g, ref module, ref index_val, copy span);
+                uint64 count = lane_count(ref recv_ty);
+                String len_text = format "{count}";
+                List<Arg> checks = two_args("i64", ref i, "i64", ref len_text);
+                String checked = call(borrow g, "i64", "@hkl_f_hkl_index", ref checks);
+                String lane = lane_ll(ref recv_ty);
+                String at = element(borrow g, ref lane, ref r.op, ref checked);
+                return place(ref at, lane_type(ref recv_ty));
+            }
             switch by find_method(borrow g, ref module, ref recv_ty, "at", no_types(), copy span) {
                 some at_method => {
                     GenSig sig = signature_of(ref module, ref at_method);
@@ -6560,6 +7092,15 @@ private Val path_value(borrow Gen g, ref Module module, ref List<PathSegment> se
         switch by find_local(ref g, ref first) {
             some local => { return place(ref local.c, deep local.ty); }
             none => {}
+        }
+        // A number parameter: the number it stands for in this instance, written out,
+        // so that LLVM knows it.
+        int bound = map_index(ref g.subst, ref first);
+        if bound >= 0 {
+            switch by g.subst.types[bound] {
+                Ty::Number count => { return immediate(ref format "{count}", int_ty()); }
+                default => {}
+            }
         }
         String global_key = new String(ref first);
         if (ref g.globals).contains(ref global_key) {
@@ -7485,6 +8026,20 @@ private Val binary(borrow Gen g, ref Module module, copy BinOp op, ref Expr lhs,
         String made = def(borrow g, ref format "{how} {ll_type} {a}, {b}");
         return immediate(ref made, move ty);
     }
+    if is_vector_ty(ref g, ref left.ty) && is_vector_ty(ref g, ref right.ty) {
+        String a = operand(borrow g, ref module, ref left, copy span);
+        String b = operand(borrow g, ref module, ref right, copy span);
+        if op == BinOp::Eq || op == BinOp::Ne {
+            String same_op = vector_equal(borrow g, ref left.ty, ref a, ref b, copy span);
+            if op == BinOp::Ne {
+                String flipped = def(borrow g, ref format "xor i1 {same_op}, true");
+                return immediate(ref flipped, move ty);
+            }
+            return immediate(ref same_op, move ty);
+        }
+        String result = vector_arithmetic(borrow g, copy op, ref left.ty, ref a, ref b, copy span);
+        return immediate(ref result, move ty);
+    }
     if op == BinOp::Eq || op == BinOp::Ne {
         mut String same_op = new String("");
         if is_prim(ref left.ty, Prim::Str) || is_prim(ref right.ty, Prim::Str) {
@@ -7590,7 +8145,7 @@ private void assign(borrow Gen g, ref Module module, ref BinOp? op, ref Expr tar
     String ll_type = ll(borrow g, ref module, ref target_val.ty, copy span);
     switch by op {
         some found => {
-            if !is_num(ref target_val.ty) {
+            if !is_num(ref target_val.ty) && !is_vector_ty(ref g, ref target_val.ty) {
                 // `a += b` on a type of its own: `a = a + b`, through the type's method.
                 Val right_val = value_of(borrow g, ref module, ref value);
                 Val result = expr2_operator(borrow g, ref module, copy found, deep target_val, move right_val, copy span);
@@ -8021,7 +8576,7 @@ public Generated generate(ref Module module, move TypeInfo info, ref List<BlockM
         new Map<String, FnRef>(), new Map<String, bool>(),
         new Map<String, int>(), new List<List<GenMethod>>(),
         new Map<String, Ty>(),
-        new Map<String, bool>(), new List<String>(), new List<String>(),
+        new Map<String, bool>(), new List<String>(), new List<String>(), new List<int>(),
         move info, move modes, new List<Diag>(), move options,
         new List<Piece>(), new Map<String, int>(), new Map<String, String>(), new Map<String, String>(), move item_units, copy program_unit, move by_symbol, new String(""), 0, -1,
         new Map<String, bool>(), new List<Instance>(),

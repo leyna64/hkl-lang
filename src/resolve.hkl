@@ -217,7 +217,8 @@ private str std_hint(ref str name) {
         "List" => ": add `import std::list;`",
         "String" => ": add `import std::string;`",
         "Map" => ": add `import std::map;`",
-        "print" => ": add `import std::io;`",
+        "Vector" => ": add `import std::simd;`",
+        "print" =>": add `import std::io;`",
         "println" => ": add `import std::io;`",
         "print_int" => ": add `import std::io;`",
         "print_float" => ": add `import std::io;`",
@@ -866,6 +867,10 @@ private void resolve_function(borrow Resolver r, ref FnDecl decl) {
                     str constant = (ref name).as_str();
                     fail(borrow r, ref format "`{constant}` is a constant: a parameter cannot have its name", copy param.span);
                 }
+                if has_name(ref r.type_params, ref name) {
+                    str number = (ref name).as_str();
+                    fail(borrow r, ref format "`{number}` is a number parameter: a parameter cannot have its name", copy param.span);
+                }
                 if has_name(ref scope, ref name) {
                     str twice = (ref name).as_str();
                     fail(borrow r, ref format "the parameter `{twice}` is declared twice", copy param.span);
@@ -1052,7 +1057,9 @@ private void resolve_type(borrow Resolver r, ref Type ty) {
             resolve_type(borrow r, ref held);
             str name = (ref length).as_str();
             String unreachable = out_of_reach(ref r, ref name);
-            if (ref unreachable).len() > 0 {
+            if has_name(ref r.type_params, ref name) {
+                // A number parameter of the code around it: known in every instance.
+            } else if (ref unreachable).len() > 0 {
                 fail(borrow r, ref unreachable, copy ty.span);
             } else if value_of(ref r, ref name) != is_const {
                 fail(borrow r, ref format "the length of an array is a whole number or a constant, and `{name}` is not a constant", copy ty.span);
@@ -1108,7 +1115,28 @@ private void resolve_type(borrow Resolver r, ref Type ty) {
             }
             resolve_moded_type(borrow r, copy function_type.ret_passing, ref function_type.ret);
         }
-        TypeKind::Lifetime name => { resolve_lifetime(borrow r, ref name, copy ty.span); }
+        // A lone lowercase generic argument that is not a number: linking has made
+        // a constant or a number parameter into one.
+        TypeKind::Lifetime name => {
+            // A variable or a function, where a number is wanted.
+            if !has_name(ref r.lifetimes, ref name) && value_of(ref r, ref name) != no_meaning {
+                fail(borrow r, ref format "a number as a generic argument is a whole number or a constant, and `{name}` is not a constant", copy ty.span);
+            } else {
+                resolve_lifetime(borrow r, ref name, copy ty.span);
+            }
+        }
+        TypeKind::Number number => {}
+        TypeKind::NumberNamed name => {
+            // A number parameter of the code around it, or a constant.
+            if !has_name(ref r.type_params, ref name) {
+                String unreachable = out_of_reach(ref r, ref name);
+                if (ref unreachable).len() > 0 {
+                    fail(borrow r, ref unreachable, copy ty.span);
+                } else if value_of(ref r, ref name) != is_const {
+                    fail(borrow r, ref format "a number as a generic argument is a whole number or a constant, and `{name}` is not a constant", copy ty.span);
+                }
+            }
+        }
     }
 }
 
@@ -1172,6 +1200,10 @@ private void declare_local(borrow Resolver r, ref str name, copy Span span) {
     // A constant this file cannot see is no obstacle: the variable is all the name means here.
     if value_of(ref r, ref name) == is_const && (ref out_of_reach(ref r, ref name)).len() == 0 {
         fail(borrow r, ref format "`{name}` is a constant: a variable cannot have its name", copy span);
+        return;
+    }
+    if has_name(ref r.type_params, ref name) {
+        fail(borrow r, ref format "`{name}` is a number parameter: a variable cannot have its name", copy span);
         return;
     }
     int last = (ref r.scopes).len() - 1;
@@ -1720,6 +1752,10 @@ private void resolve_closure(borrow Resolver r, ref Closure closure, copy bool o
                     str constant = (ref name).as_str();
                     fail(borrow r, ref format "`{constant}` is a constant: a parameter cannot have its name", copy param.span);
                 }
+                if has_name(ref r.type_params, ref name) {
+                    str number = (ref name).as_str();
+                    fail(borrow r, ref format "`{number}` is a number parameter: a parameter cannot have its name", copy param.span);
+                }
                 if has_name(ref scope, ref name) {
                     str twice = (ref name).as_str();
                     fail(borrow r, ref format "`{twice}` is already a parameter or a captured variable of this closure", copy param.span);
@@ -1830,6 +1866,13 @@ private int value_path(borrow Resolver r, ref List<PathSegment> segments, copy S
             return -1;
         }
         if is_local(ref r, ref first) {
+            return -1;
+        }
+        // A number parameter of the generic code around it is a whole number.
+        if has_name(ref r.type_params, ref first) {
+            if call >= 0 {
+                fail(borrow r, ref format "`{first}` is a number parameter, not a function", copy span);
+            }
             return -1;
         }
         // What an `auto` method knows about the type it is written for.

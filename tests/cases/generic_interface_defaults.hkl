@@ -1,0 +1,148 @@
+// Methods with a body in a generic interface, and generic arguments that only a bound
+// names: `C: Seq<T>` with `C` a `List<int>` makes `T` an `int`.
+
+import std::io;
+import std::list;
+import std::string;
+
+public interface Container {
+    int count(ref self);
+    bool empty(ref self) {
+        return (ref self).count() == 0;
+    }
+}
+
+public interface Seq<T>: Container {
+    ref T get(ref self, copy int index);
+
+    ref T first(ref self) {
+        return (ref self).get(0);
+    }
+
+    T copied_last(ref self) {
+        return copy (ref self).get((ref self).count() - 1);
+    }
+
+    bool has(ref self, ref T wanted) {
+        for (int i in 0..(ref self).count()) {
+            if (ref self).get(copy i) == wanted {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+public interface Contig<T>: Seq<T> {
+    T[] view(ref self);
+
+    int view_len(ref self) {
+        T[] v = (ref self).view();
+        return (ref v).len();
+    }
+}
+
+extend<T> List<T> with Container {
+    int count(ref self) { return (ref self).len(); }
+}
+
+extend<T> List<T> with Seq<T> {
+    ref T get(ref self, copy int index) { return self[index]; }
+}
+
+extend<T> List<T> with Contig<T> {
+    T[] view(ref self) { return (ref self).as_slice(); }
+}
+
+int total<C: Seq<int>>(ref C c) {
+    mut int sum = 0;
+    for (int i in 0..(ref c).count()) {
+        sum += (ref c).get(copy i);
+    }
+    return sum;
+}
+
+int total_view<T: Ordered, C: Contig<T>>(ref C c) {
+    T[] v = (ref c).view();
+    return (ref v).len();
+}
+
+// T only in the bound, used for the result.
+T first_of<T, C: Seq<T>>(ref C c) {
+    return copy (ref c).first();
+}
+
+public interface Indexed<T> {
+    int len(ref self);
+    ref T at(ref self, copy int index);
+}
+
+public interface Iterator<T> {
+    T? next(borrow self);
+}
+
+type Pile<T> {
+    List<T> items;
+}
+
+extend<T> Pile<T> with Indexed<T> {
+    int len(ref self) { return (ref self.items).len(); }
+    ref T at(ref self, copy int index) { return self.items[index]; }
+}
+
+type Countdown {
+    int left;
+}
+
+extend Countdown with Iterator<int> {
+    int? next(borrow self) {
+        if self.left == 0 {
+            return none;
+        }
+        self.left -= 1;
+        return copy self.left;
+    }
+}
+
+// The bound's parameter under another name, and a loop over the bound.
+U sum_all<U: Add, C: Indexed<U>>(ref C c, copy U start) {
+    mut U total = copy start;
+    for (U value in ref c) {
+        total = total + value;
+    }
+    return total;
+}
+
+int drain_all<I: Iterator<int>>(borrow I it) {
+    mut int total = 0;
+    for (int x in borrow it) {
+        total += x;
+    }
+    return total;
+}
+
+// Inference through a bound of a bound: the caller's parameter.
+int outer<V: Ordered, D: Contig<V>>(ref D d) {
+    return total_view(ref d);
+}
+
+int main() {
+    mut List<int> xs = new List<int>();
+    (borrow xs).push(3);
+    (borrow xs).push(4);
+    (borrow xs).push(5);
+    int f = (ref xs).first();
+    println(ref format "{total(ref xs)} {f} {(ref xs).first()} {(ref xs).empty()} {total_view(ref xs)}");
+    println(ref format "{(ref xs).copied_last()} {(ref xs).has(4)} {(ref xs).has(7)} {(ref xs).view_len()}");
+    mut Pile<int> pile = new Pile<int>(new List<int>());
+    (borrow pile.items).push(10);
+    (borrow pile.items).push(20);
+    mut Countdown down = new Countdown(4);
+    println(ref format "{first_of(ref xs)} {sum_all(ref pile, 1)} {outer(ref xs)} {drain_all(borrow down)}");
+    mut List<String> names = new List<String>();
+    (borrow names).push(new String("a"));
+    (borrow names).push(new String("b"));
+    String wanted = new String("b");
+    println(ref format "{(ref names).first()} {(ref names).has(ref wanted)} {(ref names).view_len()}");
+    return 0;
+}

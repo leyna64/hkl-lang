@@ -1,0 +1,23 @@
+check: 1
+--- messages
+tests/cases/generic_numbers_errors.hkl:10:23: error: expected `Lanes<int, 8>`, found `Lanes<int, 4>`
+    |
+ 10 |     Lanes<int, 8> a = new Lanes<int, width>(1);
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/generic_numbers_errors.hkl:11:5: error: the first generic argument of `Lanes` is a type, not the number `4`
+    |
+ 11 |     Lanes<4, int> b = new Lanes<int, 4>(1);
+    |     ^^^^^^^^^^^^^
+
+tests/cases/generic_numbers_errors.hkl:11:5: error: the second generic argument of `Lanes` is a number, like `4` or a constant, not `int`
+    |
+ 11 |     Lanes<4, int> b = new Lanes<int, 4>(1);
+    |     ^^^^^^^^^^^^^
+
+tests/cases/generic_numbers_errors.hkl:11:23: error: expected `Lanes<4, int>`, found `Lanes<int, 4>`
+    |
+ 11 |     Lanes<4, int> b = new Lanes<int, 4>(1);
+    |                       ^^^^^^^^^^^^^^^^^^^^
+
+4 errors

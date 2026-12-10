@@ -1,0 +1,13 @@
+// Numbers as generic arguments: what is wrong with them.
+
+type Lanes<T, const int count> {
+    T value;
+}
+
+const int width = 4;
+
+int main() {
+    Lanes<int, 8> a = new Lanes<int, width>(1);
+    Lanes<4, int> b = new Lanes<int, 4>(1);
+    return 0;
+}

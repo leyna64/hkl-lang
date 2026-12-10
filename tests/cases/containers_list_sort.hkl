@@ -1,0 +1,79 @@
+import std::io;
+import std::list;
+import std::string;
+import std::sort;
+import std::container;
+
+int total<C: Sequence<int>>(ref C numbers) {
+    mut int sum = 0;
+    for (int i in 0..(ref numbers).len()) {
+        sum += (ref numbers).at(copy i);
+    }
+    return sum;
+}
+
+bool longer(ref String a, ref String b) {
+    return (ref a).len() > (ref b).len();
+}
+
+int main() {
+    mut List<int> xs = new List<int>();
+    println(ref format "empty: {(ref xs).len()} {(ref xs).is_empty()} {(ref xs).capacity()}");
+    for (int i in 0..20) {
+        (borrow xs).push((i * 7919) % 101);
+    }
+    (borrow xs).sort();
+    mut String line = new String("");
+    for (int x in ref xs) {
+        (borrow line).push_int(copy x);
+        (borrow line).push_byte(' ');
+    }
+    println(ref line);
+    println(ref format "total {total(ref xs)} sorted {is_sorted((ref xs).as_slice())} first {(ref xs).first()} last {(ref xs).last()}");
+    (borrow xs).insert(0, 1000);
+    int removed = (borrow xs).remove(5);
+    int swapped = (borrow xs).swap_remove(1);
+    println(ref format "{xs[0]} {removed} {swapped} {(ref xs).len()} {(ref xs).index_of(1000)}");
+    switch by binary_search((ref xs).as_slice()[1..(ref xs).len()], 40) {
+        some at => { println(ref format "found at {at}"); }
+        none => { println("not found"); }
+    }
+
+    mut List<String> words = new List<String>();
+    (borrow words).push(new String("pear"));
+    (borrow words).push(new String("fig"));
+    (borrow words).push(new String("banana"));
+    (borrow words).push(new String("kiwi"));
+    (borrow words).sort_by(longer);
+    for (String w in ref words) {
+        print(ref w);
+        print(" ");
+    }
+    println("");
+    (borrow words).reverse();
+    println(ref words[0]);
+    mut int n = 0;
+    for (String w in (borrow words).drain()) {
+        n += (ref w).len();
+    }
+    println(ref format "drained {n}, left {(ref words).len()}");
+    (borrow words).push(new String("again"));
+    mut List<String> more = new List<String>();
+    (borrow more).push(new String("one"));
+    (borrow more).push(new String("two"));
+    (borrow words).append(borrow more);
+    (borrow words).retain(function bool(ref String w) { return (ref w).len() == 3; });
+    println(ref format "{(ref words).len()} {(ref more).len()}");
+
+    mut List<int> big = new List<int>();
+    for (int i in 0..100000) {
+        (borrow big).push((i * 2654435761) % 1000003);
+    }
+    mut List<int> copied = deep big;
+    (borrow big).sort();
+    (borrow copied).stable_sort();
+    println(ref format "{is_sorted((ref big).as_slice())} {big == copied} {big[0]} {big[50000]} {big[99999]}");
+    select_nth((borrow copied).as_mut_slice(), 500);
+    println(ref format "nth {copied[500]} = {big[500]}");
+    return 0;
+}

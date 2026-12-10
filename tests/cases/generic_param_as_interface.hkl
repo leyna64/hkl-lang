@@ -1,0 +1,89 @@
+// A value of a generic type fits where a value of an interface is wanted, if the
+// bounds of the type say that it implements the interface.
+
+import std::io;
+import std::list;
+import std::memory;
+import std::string;
+
+interface Named {
+    str name(ref self);
+}
+
+interface Part: Named {
+    void update(borrow self) {}
+    int weight(ref self);
+}
+
+type Wheel {
+    int turns;
+}
+
+extend Wheel with Named {
+    str name(ref self) { return "wheel"; }
+}
+
+extend Wheel with Part {
+    void update(borrow self) { self.turns += 1; }
+    int weight(ref self) { return 3; }
+}
+
+void describe(ref Part part) {
+    println(ref format "{(ref part).name()} weighs {(ref part).weight()}");
+}
+
+void poke(borrow Part part) {
+    (borrow part).update();
+}
+
+void say(ref Named named) {
+    println(ref format "named {(ref named).name()}");
+}
+
+// The bound is the interface itself ...
+void show<T: Part>(ref T value) {
+    describe(ref value);
+}
+
+void push<T: Part>(borrow T value) {
+    poke(borrow value);
+    // A `borrow` reads as well.
+    describe(ref value);
+}
+
+// ... or an interface that requires it.
+void announce<T: Part>(ref T value) {
+    say(ref value);
+}
+
+// Through a function value, inside a generic method of a type from elsewhere.
+extend<T: Part> Checked<T> {
+    void visit(ref self, copy function<void(borrow Part)> f) {
+        (ref self).change(function void(borrow T held) with (copy f) {
+            f(borrow held);
+        });
+    }
+}
+
+heap<Part> boxed<T: Part>(move T value) {
+    return heap move value;
+}
+
+int main() {
+    mut Wheel wheel = new Wheel(0);
+    show(ref wheel);
+    push(borrow wheel);
+    announce(ref wheel);
+    Checked<Wheel> kept = new Checked<Wheel>(new Wheel(5));
+    (ref kept).visit(function void(borrow Part part) {
+        (borrow part).update();
+        switch by ref part {
+            Wheel found => { println(ref format "a wheel with {found.turns} turns"); }
+            default => {}
+        }
+    });
+    heap<Part> part = boxed(new Wheel(9));
+    describe(ref part);
+    println(ref format "{wheel.turns}");
+    return 0;
+}

@@ -1,0 +1,9 @@
+// Dividing a lane by zero stops the program.
+
+import std::simd;
+
+int main() {
+    Vector<int32, 4> a = [1, 2, 3, 4] as Vector<int32, 4>;
+    Vector<int32, 4> b = a / ([1, 0, 1, 1] as Vector<int32, 4>);
+    return 0;
+}

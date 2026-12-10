@@ -1,0 +1,34 @@
+// A number parameter is a whole number, not a place: it cannot be changed, or passed
+// with `borrow` or `move`; and a vector with its lanes is made from an array as long.
+
+import std::simd;
+
+void change(borrow int place) {
+    place = 1;
+}
+
+void take(move int value) {}
+
+int assigned<const int n>() {
+    n = 3;
+    n += 1;
+    return n;
+}
+
+int passed<const int n>() {
+    change(borrow n);
+    take(move n);
+    return n;
+}
+
+Vector<int, lanes> made<const int lanes>() {
+    return [1, 2, 3, 4] as Vector<int, lanes>;
+}
+
+int[lanes] back<const int lanes>(copy Vector<int, 4> v) {
+    return v as int[lanes];
+}
+
+int main() {
+    return 0;
+}

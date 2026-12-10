@@ -1,0 +1,7 @@
+check: 0
+tests/cases/generic_interface_modules/main.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+2 2 true false
+42 1
+--- messages

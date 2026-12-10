@@ -1,0 +1,18 @@
+check: 0
+tests/cases/containers_map_set_deque.hkl: ok, 7 declarations
+--- messages
+--- run: 0
+3 43 2 -1
+removed ann 31
+  bob 43
+  cy 7
+crowd: removed 134, left 66, all right true
+drained 499500, left 0, contains false
+true true false 2
+true true y 1
+set drained y
+deque 35 front -14 back 19 popped -85 at3 -11 sum 85
+deque drained 35, now 0
+sums 4950 1225 counts 100 50
+collected 100 counted 50
+--- messages

@@ -1,0 +1,114 @@
+// `std::container`: what every container of the standard library is, and how its
+// elements are walked.
+//
+//   Container             len, is_empty
+//   ├─ Sequence<T>        at: `xs[i]`, and `for` loops that walk the elements in order
+//   │  └─ Contiguous<T>   as_slice, as_mut_slice: the elements side by side in memory
+//   ├─ Growable<T>        push, pop, clear, reserve
+//   └─ Lookup<K>          contains
+//      └─ Associative<K, V>   at, insert, remove: values found by their key
+//
+//   Iterator<T>           next: hands out values one by one, for `for` loops
+//
+// `List<T>` is a contiguous, growable sequence; `Deque<T>` a growable sequence open
+// at both ends; `Map<K, V>` associative; `Set<T>` a lookup and a sequence of its
+// elements; `String` a container of bytes. `std::sort` sorts and searches whatever
+// is contiguous.
+//
+// Code that works on any of them asks for the interface:
+// `int total<C: Sequence<int>>(ref C numbers)`.
+
+import std::list;
+
+// Anything that holds elements and knows how many.
+public interface Container {
+    int len(ref self);
+
+    bool is_empty(ref self) {
+        return (ref self).len() == 0;
+    }
+}
+
+// Elements in an order, reached by their place, counted from 0. `xs[i]` calls `at`,
+// and a `for` loop walks the places from 0 to `len()`.
+public interface Sequence<T>: Container {
+    // The element at `index`. Stops the program for a place that is not there.
+    ref T at(ref self, copy int index);
+}
+
+// A sequence whose elements lie side by side in memory. A slice of them is the
+// fastest way to walk them, and it is what sorting and searching work on.
+public interface Contiguous<T>: Sequence<T> {
+    // All elements, to read.
+    T[] as_slice(ref self);
+
+    // All elements, to change in their places: to sort them, for example. Nothing
+    // can be added or taken away through the slice.
+    T[] as_mut_slice(borrow self);
+}
+
+// A container that takes elements at its end and gives them back.
+public interface Growable<T>: Container {
+    void push(borrow self, move T value);
+
+    // Takes the last element out, or gives `none` if there is none.
+    T? pop(borrow self);
+
+    // Releases every element.
+    void clear(borrow self);
+
+    // Makes room for `additional` more elements, so that adding them needs no new
+    // memory.
+    void reserve(borrow self, copy int additional);
+}
+
+// A container that can say whether it holds something: a key, or an element.
+public interface Lookup<K>: Container {
+    bool contains(ref self, ref K key);
+}
+
+// Values found by their key.
+public interface Associative<K, V>: Lookup<K> {
+    // The value stored under `key`. Stops the program if there is none: ask
+    // `contains` first.
+    ref V at(ref self, ref K key);
+
+    // Stores `value` under `key`; a value already stored under an equal key is
+    // replaced.
+    void insert(borrow self, move K key, move V value);
+
+    // Takes the value stored under `key` out, or gives `none` if there is none.
+    V? remove(borrow self, ref K key);
+
+    void clear(borrow self);
+}
+
+// Hands out values one by one: `for (T value in borrow source)` takes them until
+// `next` gives `none`. A value that is handed out belongs to whoever took it.
+public interface Iterator<T> {
+    T? next(borrow self);
+}
+
+// Takes every value out of `source` and gives them in a list, in their order.
+public List<T> collect<T, I: Iterator<T>>(borrow I source) {
+    mut List<T> out = new List<T>();
+    while true {
+        switch by (borrow source).next() {
+            some value => { (borrow out).push(move value); }
+            none => { return out; }
+        }
+    }
+    return out;
+}
+
+// How many values `source` still hands out. They are released as they come.
+public int count<T, I: Iterator<T>>(borrow I source) {
+    mut int n = 0;
+    while true {
+        switch by (borrow source).next() {
+            some value => { n += 1; }
+            none => { return n; }
+        }
+    }
+    return n;
+}
