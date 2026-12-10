@@ -1,0 +1,56 @@
+// A parameter the function owns can be declared `mut`: the function may then change
+// the value it was handed, and borrow it for changing.
+import std::io;
+import std::list;
+import std::string;
+
+type Counter {
+    int count;
+}
+
+extend Counter {
+    // The counter is used up: it is changed and what it counted is handed back.
+    int finish(move mut self, copy int more) {
+        self.count += more;
+        return self.count;
+    }
+}
+
+int total(move mut List<int> numbers) {
+    (borrow numbers).push(4);
+    mut int sum = 0;
+    for (int n in ref numbers) {
+        sum += n;
+    }
+    return sum;
+}
+
+int doubled(copy mut int value) {
+    value *= 2;
+    return value;
+}
+
+String shouted(deep mut String text) {
+    (borrow text).push_str("!");
+    return text;
+}
+
+int main() {
+    mut List<int> xs = new List<int>();
+    (borrow xs).push(1);
+    (borrow xs).push(2);
+    int sum = total(move xs);
+
+    int seven = 7;
+    int fourteen = doubled(copy seven);
+
+    String word = new String("hey");
+    String loud = shouted(deep word);
+
+    int counted = (move new Counter(5)).finish(3);
+
+    // A closure's parameter too.
+    function<int(copy int)> next = function int(copy mut int n) { n += 1; return n; };
+    println(ref format "{sum} {seven} {fourteen} {word} {loud} {counted} {next(41)}");
+    return 0;
+}

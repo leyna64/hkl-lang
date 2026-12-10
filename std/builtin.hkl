@@ -180,6 +180,20 @@ public enum Error {
     Cancelled,
     // The other side of a channel is gone.
     Closed,
+    // What was to be made is there already.
+    AlreadyExists,
+    // It took longer than it was given.
+    TimedOut,
+    // Nothing listens at the address a connection was asked of.
+    ConnectionRefused,
+    // The other side ended the connection.
+    ConnectionLost,
+    // Another program has the address.
+    AddressInUse,
+    // What was read is not what it has to be.
+    InvalidData,
+    // The system this program runs on cannot do it.
+    Unsupported,
 }
 
 extend str {
@@ -1093,6 +1107,13 @@ private void hkl_main_failed(copy int error) {
         4 => "hkl: main returned the error Io\n",
         5 => "hkl: main returned the error Cancelled\n",
         6 => "hkl: main returned the error Closed\n",
+        7 => "hkl: main returned the error AlreadyExists\n",
+        8 => "hkl: main returned the error TimedOut\n",
+        9 => "hkl: main returned the error ConnectionRefused\n",
+        10 => "hkl: main returned the error ConnectionLost\n",
+        11 => "hkl: main returned the error AddressInUse\n",
+        12 => "hkl: main returned the error InvalidData\n",
+        13 => "hkl: main returned the error Unsupported\n",
         default => "hkl: main returned an error\n",
     };
     hkl_err(str_start(ref message), str_length(ref message));

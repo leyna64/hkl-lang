@@ -1,0 +1,99 @@
+// A listener in a `for` loop that starts a task for every connection, eight clients at
+// once, and `cancel` to end the loop: a task that waits for a connection finds out
+// that it was asked to stop.
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+import std::net;
+
+Atomic handled = new Atomic(0);
+
+// Reads four bytes that say how many more follow, reads those, and answers with their
+// sum as a text.
+routine void handle(move Connection connection) {
+    mut uint8[4] head = [0; 4];
+    switch by (ref connection).read_exact(borrow head) {
+        ok => {}
+        error why => { return; }
+    }
+    int count = (head[0] as int) * 16777216 + (head[1] as int) * 65536 + (head[2] as int) * 256 + (head[3] as int);
+    mut List<uint8> body = new List<uint8>();
+    for (int i in 0..count) {
+        (borrow body).push(0);
+    }
+    switch by (ref connection).read_exact((borrow body).as_mut_slice()) {
+        ok => {}
+        error why => { return; }
+    }
+    mut int sum = 0;
+    for (uint8 b in ref body) {
+        sum += b as int;
+    }
+    switch by (ref connection).write_text(ref format "{sum}") {
+        ok => {}
+        error why => {}
+    }
+    (ref handled).add(1);
+}
+
+routine void serve(ref group connections, move mut Listener listener) {
+    for (Connection connection in borrow listener) {
+        invoke handle(move connection) in connections;
+    }
+    println("the listener stopped");
+}
+
+// Sends `count` bytes that are all `value`, and says whether the answer is their sum.
+routine bool ask(copy int port, copy int count, copy uint8 value) {
+    mut List<uint8> message = new List<uint8>();
+    (borrow message).push(((count >> 24) & 255) as uint8);
+    (borrow message).push(((count >> 16) & 255) as uint8);
+    (borrow message).push(((count >> 8) & 255) as uint8);
+    (borrow message).push((count & 255) as uint8);
+    for (int i in 0..count) {
+        (borrow message).push(copy value);
+    }
+    String expected = format "{count * (value as int)}";
+    switch by Connection::within(ref Address::loopback(copy port), 10000) {
+        ok connection => {
+            switch by (ref connection).write_all((ref message).as_slice()) {
+                ok => {}
+                error why => { return false; }
+            }
+            switch by (ref connection).read_text() {
+                ok answer => { return answer == expected; }
+                error why => { return false; }
+            }
+        }
+        error why => { return false; }
+    }
+    return false;
+}
+
+int! main() {
+    Listener listener = Listener::bound_to(ref Address::loopback(0))?;
+    int port = (ref listener).port()?;
+
+    group serving;
+    invoke serve(ref serving, move listener) in serving;
+
+    mut bool[8] right = [false; 8];
+    group clients;
+    for (int i in 0..8) {
+        right[i] = invoke ask(copy port, (i + 1) * 5000, (i + 1) as uint8) in clients;
+    }
+    wait clients;
+    mut int good = 0;
+    for (int i in 0..8) {
+        if right[i] {
+            good += 1;
+        }
+    }
+    println(ref format "{good} of 8 clients got the right answer");
+
+    cancel serving;
+    wait serving;
+    println(ref format "connections handled: {(ref handled).get()}");
+    return 0;
+}

@@ -1,0 +1,7 @@
+check: 0
+tests/cases/generic_copy_follows_fields.hkl: ok, 8 declarations
+--- messages
+--- run: 0
+3 3 3 103
+false
+--- messages

@@ -1,0 +1,9 @@
+check: 0
+tests/cases/net_echo.hkl: ok, 4 declarations
+--- messages
+--- run: 0
+listening on 127.0.0.1, port chosen by the system: true
+connected to 127.0.0.1, same port: true, from 127.0.0.1
+back: hello over the wire
+300000 bytes back, the same: true
+--- messages

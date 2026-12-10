@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/memory_arena_in_use.hkl:18:6: error: `arena` cannot be borrowed for changing: `a` still refers to it
+    |
+ 18 |     (borrow arena).reset();
+    |      ^^^^^^^^^^^^
+
+tests/cases/memory_arena_in_use.hkl:23:10: error: `second` cannot be moved: `numbers` still refers to it
+    |
+ 23 |     take(move second);
+    |          ^^^^^^^^^^^
+
+2 errors

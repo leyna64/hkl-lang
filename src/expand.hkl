@@ -678,6 +678,19 @@ private bool literal(borrow Expander x, ref str name, copy Span span, borrow Lis
 private Expr typed_number(ref Expander x, copy int at, move Expr number, copy bool negative, copy Span span) {
     mut Type declared = deep x.consts[at].ty;
     declared.span = copy span;
+    // The smallest `int` has no positive number to be the negative of: it is written
+    // as the number above it, less one.
+    bool smallest = switch by number.kind {
+        ExprKind::Int size => negative && size == 9223372036854775808,
+        default => false,
+    };
+    if smallest {
+        Expr above = new Expr(ExprKind::Int(9223372036854775807), copy span);
+        Expr negated = new Expr(ExprKind::Unary(UnOp::Neg, heap move above), copy span);
+        Expr one = new Expr(ExprKind::Int(1), copy span);
+        Expr whole = new Expr(ExprKind::Binary(BinOp::Sub, heap move negated, heap move one), copy span);
+        return new Expr(ExprKind::Cast(heap move whole, move declared), copy span);
+    }
     if negative {
         Expr negated = new Expr(ExprKind::Unary(UnOp::Neg, heap move number), copy span);
         return new Expr(ExprKind::Cast(heap move negated, move declared), copy span);

@@ -1,0 +1,70 @@
+// Dates of std::time: from seconds since 1970 to a date and back, written in hkl and
+// so the same on every system.
+import std::io;
+import std::string;
+import std::time;
+
+void show_moment(copy int seconds) {
+    DateTime moment = DateTime::from_unix(copy seconds);
+    int back = (ref moment).to_unix();
+    Weekday day = (ref moment).weekday();
+    println(ref format "{seconds}: {moment}, a {day}, day {(ref moment).day_of_year()} of its year, back to {back}");
+}
+
+int main() {
+    show_moment(0);
+    // The 29th of February of a year that 400 divides.
+    show_moment(951782400);
+    // The last second 31 bits with a sign can count, and the one after.
+    show_moment(2147483647);
+    show_moment(2147483648);
+    // Before 1970.
+    show_moment(-1);
+    show_moment(-86400);
+    show_moment(-2208988800);
+    // Far ahead.
+    show_moment(253402300799);
+
+    // From a date to the days since 1970, and back, for every day of 800 years.
+    mut bool round_trip = true;
+    mut int expected = days_from_date(1600, 1, 1);
+    for (int year in 1600..2400) {
+        for (int month in 1..13) {
+            for (int day in 1..days_in_month(copy year, copy month) + 1) {
+                int days = days_from_date(copy year, copy month, copy day);
+                (int, int, int) date = date_from_days(copy days);
+                if days != expected || date.0 != year || date.1 != month || date.2 != day {
+                    round_trip = false;
+                }
+                expected += 1;
+            }
+        }
+    }
+    println(ref format "every day from 1600 to 2399 follows the one before, there and back: {round_trip}");
+    println(ref format "days to 2000-03-01: {days_from_date(2000, 3, 1)}, leap years: {is_leap_year(1900)} {is_leap_year(2000)} {is_leap_year(2024)} {is_leap_year(2023)}");
+    println(ref format "days in February: {days_in_month(2023, 2)} {days_in_month(2024, 2)}, in a month 13: {days_in_month(2024, 13)}");
+
+    // A clock ahead of UTC, and one behind: the same moment, written otherwise.
+    DateTime utc = DateTime::from_unix(1717245000);
+    DateTime berlin = (ref utc).at_offset(7200);
+    DateTime new_york = (ref utc).at_offset(-14400);
+    println(ref format "{utc} is {berlin} is {new_york}");
+    println(ref format "all three are the same moment: {(ref berlin).to_unix() == (ref utc).to_unix() && (ref new_york).to_unix() == (ref utc).to_unix()}");
+
+    // Fields that are set by hand; parts of a second; fields out of range carry over.
+    mut DateTime made = new DateTime(2024, 12, 31, 23, 59, 59, 250000000, 0);
+    println(ref format "{made} is valid: {(ref made).is_valid()}");
+    DateTime later = (ref made).after(Duration::milliseconds(1750));
+    println(ref format "1.75 s later: {later}, which is {(ref later).since(ref made)} after");
+    made.day = 32;
+    println(ref format "the 32nd of December is not valid: {(ref made).is_valid()}, and counts as {DateTime::from_unix((ref made).to_unix())}");
+
+    // Now: only what is always true is printed.
+    DateTime now = DateTime::now_utc();
+    DateTime here = DateTime::now_local();
+    int apart = (ref here).to_unix() - (ref now).to_unix();
+    println(ref format "now is valid: {(ref now).is_valid() && (ref here).is_valid()}, after 2024: {now.year >= 2024}, the same moment here: {apart >= 0 && apart <= 1}");
+    int offset = local_offset((ref now).to_unix());
+    println(ref format "the clock here is at most 14 hours from UTC: {offset >= -50400 && offset <= 50400}, in whole minutes: {offset % 60 == 0}");
+    return 0;
+}

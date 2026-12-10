@@ -1,0 +1,29 @@
+// Lengths of time of std::time: making them, arithmetic, comparing, writing.
+import std::io;
+import std::string;
+import std::time;
+
+int main() {
+    Duration frame = Duration::milliseconds(16);
+    Duration second = Duration::seconds(1);
+    Duration small = Duration::microseconds(250);
+    Duration tiny = Duration::nanoseconds(7);
+    println(ref format "{frame} {second} {small} {tiny} {Duration::zero()}");
+
+    Duration sum = frame + second;
+    Duration difference = frame - second;
+    println(ref format "sum {sum}, difference {difference}, the other way {-difference}");
+    println(ref format "in milliseconds {(ref sum).whole_milliseconds()}, microseconds {(ref sum).whole_microseconds()}, nanoseconds {(ref sum).whole_nanoseconds()}, whole seconds {(ref sum).whole_seconds()}");
+    println(ref format "as seconds {(ref sum).as_seconds()}, a quarter of a second {Duration::seconds_float(0.25)}");
+    println(ref format "60 frames {(ref frame).times(60)}, half a frame {(ref frame).scaled(0.5)}");
+
+    println(ref format "shorter {frame < second}, longer {frame > second}, not longer {frame <= second}, equal {Duration::milliseconds(1000) == second}, not equal {frame != second}");
+    println(ref format "zero {(ref Duration::zero()).is_zero()}, negative {(ref difference).is_negative()}, {(ref sum).is_negative()}");
+
+    mut Duration total = Duration::zero();
+    for (int i in 0..10) {
+        total += frame;
+    }
+    println(ref format "ten frames {total}");
+    return 0;
+}

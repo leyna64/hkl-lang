@@ -1,0 +1,8 @@
+// `mut` is for a parameter the function owns, not for a reference.
+int read(ref mut int value) {
+    return value;
+}
+
+int main() {
+    return 0;
+}

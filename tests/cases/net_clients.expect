@@ -1,0 +1,8 @@
+check: 0
+tests/cases/net_clients.hkl: ok, 5 declarations
+--- messages
+--- run: 0
+8 of 8 clients got the right answer
+the listener stopped
+connections handled: 8
+--- messages

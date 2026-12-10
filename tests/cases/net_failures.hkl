@@ -1,0 +1,87 @@
+// What goes wrong, and which error says so: nobody listens, a read takes too long,
+// a port is taken, the other side is gone, a name has no address.
+import std::io;
+import std::list;
+import std::string;
+import std::net;
+
+// The name of an error, for the ones this test meets.
+str name(ref Error why) {
+    if why == Error::ConnectionRefused {
+        return "ConnectionRefused";
+    }
+    if why == Error::TimedOut {
+        return "TimedOut";
+    }
+    if why == Error::AddressInUse {
+        return "AddressInUse";
+    }
+    if why == Error::ConnectionLost {
+        return "ConnectionLost";
+    }
+    if why == Error::NotFound {
+        return "NotFound";
+    }
+    if why == Error::InvalidArgument {
+        return "InvalidArgument";
+    }
+    return "another error";
+}
+
+// A port of this machine that nothing listens at: one the system just gave out and
+// took back.
+int! free_port() {
+    Listener listener = Listener::bound_to(ref Address::loopback(0))?;
+    int port = (ref listener).port()?;
+    return port;
+}
+
+int! main() {
+    // Nobody listens.
+    int nobody = free_port()?;
+    switch by Connection::within(ref Address::loopback(copy nobody), 10000) {
+        ok connection => { println("connected to a port nobody listens at"); }
+        error why => { println(ref format "nobody listens: {name(ref why)}"); }
+    }
+
+    // The port is taken.
+    Listener listener = Listener::bound_to(ref Address::loopback(0))?;
+    int port = (ref listener).port()?;
+    switch by Listener::bound_to(ref Address::loopback(copy port)) {
+        ok second => { println("two listeners at one port"); }
+        error why => { println(ref format "the port is taken: {name(ref why)}"); }
+    }
+
+    // A read that takes too long. The connection is made without the listener taking
+    // it, and nothing is ever sent.
+    mut Connection quiet = new Connection(ref Address::loopback(copy port))?;
+    (borrow quiet).set_read_limit(150);
+    mut uint8[16] chunk = [0; 16];
+    switch by (ref quiet).read(borrow chunk) {
+        ok count => { println("read something that was never sent"); }
+        error why => { println(ref format "nothing comes: {name(ref why)}"); }
+    }
+
+    // The other side ends: reading gives 0, and exactly four bytes cannot be had.
+    Connection client = new Connection(ref Address::loopback(copy port))?;
+    Connection first = (ref listener).accept()?;
+    Connection server = (ref listener).accept()?;
+    (ref client).write_text("ab")?;
+    (ref client).end_writing()?;
+    mut uint8[4] four = [0; 4];
+    switch by (ref server).read_exact(borrow four) {
+        ok => { println("read four bytes of two"); }
+        error why => { println(ref format "two bytes of four: {name(ref why)}"); }
+    }
+    int more = (ref server).read(borrow chunk)?;
+    println(ref format "after the end: {more}");
+    int none_wanted = (ref server).read(borrow chunk[0..0])?;
+    println(ref format "into no room: {none_wanted}");
+
+    // A name without an address. The ending `.invalid` is kept free for that.
+    switch by lookup("no-such-machine.invalid", 80) {
+        ok found => { println("found a machine that is not there"); }
+        error why => { println(ref format "no such name: {name(ref why)}"); }
+    }
+    return 0;
+}

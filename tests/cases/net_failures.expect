@@ -1,0 +1,12 @@
+check: 0
+tests/cases/net_failures.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+nobody listens: ConnectionRefused
+the port is taken: AddressInUse
+nothing comes: TimedOut
+two bytes of four: ConnectionLost
+after the end: 0
+into no room: 0
+no such name: NotFound
+--- messages

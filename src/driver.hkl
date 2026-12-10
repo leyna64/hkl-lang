@@ -932,6 +932,19 @@ private bool windows_gnu_linker() {
     }
 }
 
+// Whether a module of the standard library is part of the program: `file` is its name
+// as the library has it, like "std/net.hkl".
+private bool uses_std_module(ref Loaded loaded, ref str file) {
+    ref Module module = ref loaded.module;
+    for (int i in 0..(ref module.file_names).len()) {
+        bool in_std = i < (ref module.file_packages).len() && module.file_packages[i] == -1;
+        if in_std && (ref module.file_names[i]).equals(ref file) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // What the program is linked with: what `[link]` in `hkl.toml` asks for, and the C
 // library.
 private void push_linking(borrow List<String> words, ref Loaded loaded, copy bool shared_libc) {
@@ -952,6 +965,11 @@ private void push_linking(borrow List<String> words, ref Loaded loaded, copy boo
     for (int i in 0..(ref loaded.link.libraries).len()) {
         ref String library = ref loaded.link.libraries[i];
         (borrow words).push(format "-l{library}");
+    }
+    // Sockets are a library of their own on Windows, and part of the C library
+    // elsewhere. Only a program that imports `std::net` is linked with it.
+    if target_windows() && uses_std_module(ref loaded, "std/net.hkl") {
+        (borrow words).push(new String("-lws2_32"));
     }
     if shared_libc && target_windows() {
         // What tells Microsoft's linker to use the C library of the machine instead of

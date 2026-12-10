@@ -1,0 +1,60 @@
+check: 0
+tests/cases/fs_files_and_paths.hkl: ok, 11 declarations
+--- messages
+--- run: 0
+join: a/b.txt a/b.txt b a /b
+name: [notes.txt] [b] [notes] [] []
+parent: [a/b] [a] [] [/] [/]
+stem: [notes] [a.tar] [.config] [b] [..]
+extension: [txt] [gz] [] [] []
+with_extension: a/notes.md a/notes.md a/notes a.b/notes.md
+absolute: true false false
+normalize: a/c/d ../../a / . . a
+parts of /usr/local//lib/: [/][usr][local][lib]
+parts of a/b: [a][b]
+the other separator: true
+text: 13 bytes, ends with three: true
+bytes: 610, the same: true, byte 0 is 0, byte 255 is 255, byte 609 is 9
+a missing file: NotFound true
+opening it: NotFound true
+after writing: at 10, size 10
+seek to 4: 4
+read 3: 456, now at 7
+seek 2 back from the end: 8
+seek 1 on from 0: 1
+the rest is 9 bytes, the last two AB
+at the end a read gives 0
+three bytes where two are left: InvalidData true
+a closed file: InvalidArgument true
+edited: x1234567AB
+made by edit_or_create: size 0
+line 1: 5 bytes, [true]
+line 2: 6 bytes, [false]
+line 3: 0 bytes, [false]
+line 4: 7 bytes, [true]
+line 5: 4 bytes, [false]
+5 lines, failed false
+a file that ends with an end of line has 2 lines
+an empty file has a line: false
+large: 7288890 bytes written, the size is the same: true, a file: file
+read back in pieces: the same true, 200000 lines
+read back as lines: 200000, line 123456 is right: true
+making it twice: AlreadyExists true
+without its parent: NotFound true
+is_dir true, is_file false true, exists true false
+in tree: a.txt (file)
+in tree: b (directory)
+in tree: z.txt (file)
+below tree: a.txt (file)
+below tree: b (directory)
+below tree: b/deep (directory)
+below tree: b/deep/leaf.txt (file)
+below tree: z.txt (file)
+moved: a, the old names are gone: true
+renaming what is not there: NotFound true
+a directory that is not empty stays
+removed: true
+the test directory: directory, changed lately: true
+the current directory is absolute: true, the temporary one is a directory: true
+the test directory is gone: true
+--- messages

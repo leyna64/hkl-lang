@@ -1,4 +1,16 @@
-// `std::fs`: reading and writing files.
+// `std::fs`: files, directories and paths.
+//
+// A file is read or written as a whole (`read_file`, `write_file`, and the same for
+// bytes), or opened as a `File` and worked on in pieces. A `FileReader` hands out the
+// lines of a file, a `FileWriter` collects small writes into large ones.
+//
+// A path is a text, a `str` or a `String`, as everywhere else in the library: there is
+// no type of its own for it. The functions whose names start with `path_` take paths
+// apart and put them together; they only look at the text and never at the disk.
+//
+// Bytes are never changed on the way: every file is opened the binary way, on Windows
+// too. A line ends with `\n`; reading lines also takes `\r\n` as an end, and writing a
+// line writes `\n`.
 
 import std::list;
 import std::string;
@@ -6,53 +18,691 @@ import std::string;
 private extern "C" {
     ptr<uint8> fopen(copy ptr<uint8> name, copy ptr<uint8> how);
     int32 fclose(copy ptr<uint8> file);
-    int32 fseek(copy ptr<uint8> file, copy int offset, copy int32 origin);
-    int ftell(copy ptr<uint8> file);
+    int32 fflush(copy ptr<uint8> file);
+    // Where the next read or write happens, as a whole 64-bit number on every system.
+    int32 fs_seek(copy ptr<uint8> file, copy int offset, copy int32 origin) as "fseeko" windows "_fseeki64";
+    int fs_tell(copy ptr<uint8> file) as "ftello" windows "_ftelli64";
     uint64 fread(copy ptr<uint8> buffer, copy uint64 size, copy uint64 count, copy ptr<uint8> file);
     uint64 fwrite(copy ptr<uint8> data, copy uint64 size, copy uint64 count, copy ptr<uint8> file);
     int32 ferror(copy ptr<uint8> file);
+    void clearerr(copy ptr<uint8> file);
     int32 remove(copy ptr<uint8> name);
     int32 fs_chdir(copy ptr<uint8> name) as "chdir" windows "_chdir";
-    // Windows: what a path is, as bits; all bits set if there is nothing.
+    ptr<uint8> fs_getcwd(copy ptr<uint8> buffer, copy uint64 size) as "getcwd" windows "_getcwd";
+    int32 fs_rmdir(copy ptr<uint8> name) as "rmdir" windows "_rmdir";
+    ptr<uint8> fs_getenv(copy ptr<uint8> name) as "getenv";
+    ptr<uint8> fs_copy_bytes(copy ptr<uint8> to, copy ptr<uint8> from, copy uint64 count) as "memcpy";
+    uint64 fs_text_length(copy ptr<uint8> text) as "strlen";
+
+    // Where the C library keeps the number of the last error: one name per system.
+    ptr<int32> fs_errno_windows() as "_errno";
+    ptr<int32> fs_errno_linux() as "__errno_location";
+    ptr<int32> fs_errno_macos() as "__error";
+
+    // Windows only.
+    // What a path is, as bits; all bits set if there is nothing.
     uint32 fs_attributes(copy ptr<uint8> name) as "GetFileAttributesA";
-    // Windows: the entries of a directory that fit a pattern, one after the other.
+    // The same with size and times: 36 bytes, see `file_info_of`.
+    int32 fs_attributes_more(copy ptr<uint8> name, copy int32 level, copy ptr<uint8> out) as "GetFileAttributesExA";
+    uint32 fs_last_error() as "GetLastError";
+    int32 fs_move_windows(copy ptr<uint8> from, copy ptr<uint8> to, copy uint32 how) as "MoveFileExA";
+    uint32 fs_temp_windows(copy uint32 size, copy ptr<uint8> buffer) as "GetTempPathA";
+    int32 fs_mkdir_windows(copy ptr<uint8> name) as "_mkdir";
+    // The entries of a directory that fit a pattern, one after the other.
     int fs_find_first(copy ptr<uint8> pattern, copy ptr<uint8> entry) as "_findfirst64";
     int32 fs_find_next(copy int search, copy ptr<uint8> entry) as "_findnext64";
     int32 fs_find_close(copy int search) as "_findclose";
-    // The others: a directory that is open, and its entries one after the other.
+
+    // The others.
+    int32 fs_mkdir(copy ptr<uint8> name, copy uint32 rights) as "mkdir";
+    int32 fs_rename(copy ptr<uint8> from, copy ptr<uint8> to) as "rename";
+    // A directory that is open, and its entries one after the other.
     ptr<uint8> fs_opendir(copy ptr<uint8> name) as "opendir";
     ptr<uint8> fs_readdir(copy ptr<uint8> directory) as "readdir";
     int32 fs_closedir(copy ptr<uint8> directory) as "closedir";
-    uint64 fs_text_length(copy ptr<uint8> text) as "strlen";
+    // Linux: a call of the system by its number. `statx` is asked this way, because its
+    // answer has the same form on every processor and the call needs no newer C library.
+    int fs_syscall(copy int number, ...) as "syscall";
+    // macOS: what a path is; `fs_lstat` does not follow a link.
+    int32 fs_stat(copy ptr<uint8> name, copy ptr<uint8> out) as "stat";
+    int32 fs_lstat(copy ptr<uint8> name, copy ptr<uint8> out) as "lstat";
+}
+
+// How many bytes are read or written at a time where a file is worked on in pieces.
+private const int piece_size = 65536;
+
+// ----- errors -----
+
+// The number of the last error of the C library.
+private int last_errno() {
+    mut int code = 0;
+    if on_windows() {
+        ptr<int32> place = unsafe { fs_errno_windows(); };
+        code = unsafe { place[0] as int; };
+    } else {
+        if on_macos() {
+            ptr<int32> place = unsafe { fs_errno_macos(); };
+            code = unsafe { place[0] as int; };
+        } else {
+            ptr<int32> place = unsafe { fs_errno_linux(); };
+            code = unsafe { place[0] as int; };
+        }
+    }
+    return code;
+}
+
+// The error for a number of the C library. These numbers are the same on Windows,
+// Linux and macOS: 2 nothing there, 20 a part of the path is not a directory, 1 and 13
+// not allowed, 17 there already, 22 not a valid name.
+private Error error_of(copy int code) {
+    return switch by code {
+        2 => Error::NotFound,
+        20 => Error::NotFound,
+        1 => Error::PermissionDenied,
+        13 => Error::PermissionDenied,
+        17 => Error::AlreadyExists,
+        22 => Error::InvalidArgument,
+        default => Error::Io,
+    };
+}
+
+// The error for a number of Windows itself (`GetLastError`).
+private Error error_of_windows(copy int code) {
+    return switch by code {
+        2 => Error::NotFound,
+        3 => Error::NotFound,
+        5 => Error::PermissionDenied,
+        80 => Error::AlreadyExists,
+        183 => Error::AlreadyExists,
+        87 => Error::InvalidArgument,
+        123 => Error::InvalidArgument,
+        default => Error::Io,
+    };
+}
+
+// The error of the call of the C library that just failed.
+private Error failure() {
+    return error_of(last_errno());
+}
+
+// ----- raw memory -----
+
+// Byte `offset` of `data` on, as a place.
+private ptr<uint8> at_offset(copy ptr<uint8> data, copy int offset) {
+    return ((data as int) + offset) as ptr<uint8>;
+}
+
+// The 32-bit number at byte `offset` of `data`.
+private int number32(copy ptr<uint8> data, copy int offset) {
+    ptr<uint32> place = ((data as int) + offset) as ptr<uint32>;
+    return unsafe { place[0] as int; };
+}
+
+// The 64-bit number at byte `offset` of `data`.
+private int number64(copy ptr<uint8> data, copy int offset) {
+    ptr<int> place = ((data as int) + offset) as ptr<int>;
+    return unsafe { copy place[0]; };
+}
+
+// The text that C left at `start`, up to its zero byte.
+private String text_at(copy ptr<uint8> start) {
+    int length = unsafe { fs_text_length(copy start) as int; };
+    return new String(str_from(copy start, copy length));
+}
+
+// Where the bytes of a slice start. Only for a slice that is not empty.
+private ptr<uint8> bytes_start(ref uint8[] data) {
+    return (ref data[0]) as ptr<uint8>;
 }
 
 // Opens a file the way the C library does. `how` is a text written in the program,
 // like "rb". The result is a null pointer if the file cannot be opened.
-private ptr<uint8> open(ref str path, ref str how) {
+private ptr<uint8> open_stream(ref str path, ref str how) {
     ptr<uint8> name = hkl_c_string(ref path);
     ptr<uint8> file = unsafe { fopen(copy name, str_start(ref how)); };
     hkl_c_string_free(copy name);
     return file;
 }
 
+// ----- a file that is open -----
+
+// Where a `seek` counts from.
+public enum SeekFrom {
+    // The first byte of the file.
+    Start,
+    // Where the file is now.
+    Current,
+    // The end of the file: an offset of 0 is right behind the last byte.
+    End,
+}
+
+// A file that is open. It is read and written at one place that moves on with every
+// byte; `seek` puts that place somewhere else. The file is closed when the value dies.
+// `close` closes it earlier and says whether everything that was written arrived.
+//
+// `File::open` reads a file that is there. `File::create` makes a file, or empties the
+// one that is there, and can write and read it. `File::append` writes at the end of a
+// file and makes it if it is missing. `File::edit` reads and writes a file that is
+// there and keeps what is in it; `File::edit_or_create` makes it if it is missing.
+public type File {
+    // What the C library gave, or a null pointer once the file is closed.
+    private ptr<uint8> handle;
+    // What was done last: 0 nothing or a seek, 1 a read, 2 a write. The C library
+    // wants a step in between where reading changes to writing or back.
+    private int last;
+}
+
+extend File {
+    private File! opened(ref str path, ref str how) {
+        ptr<uint8> handle = open_stream(ref path, ref how);
+        if (handle as int) == 0 {
+            return failure();
+        }
+        return File { handle = copy handle; last = 0; };
+    }
+
+    // Opens a file for reading. Fails with `Error::NotFound` if it is not there.
+    public File! open(ref str path) {
+        File file = File::opened(ref path, "rb")?;
+        return file;
+    }
+
+    // Makes a file for writing, and reading back. A file that is there is emptied.
+    public File! create(ref str path) {
+        File file = File::opened(ref path, "w+b")?;
+        return file;
+    }
+
+    // Opens a file for writing at its end, and makes it if it is missing. Every write
+    // goes to the end, wherever `seek` put the place.
+    public File! append(ref str path) {
+        File file = File::opened(ref path, "ab")?;
+        return file;
+    }
+
+    // Opens a file that is there for reading and writing, and keeps what is in it.
+    public File! edit(ref str path) {
+        File file = File::opened(ref path, "r+b")?;
+        return file;
+    }
+
+    // The same, but a file that is missing is made.
+    public File! edit_or_create(ref str path) {
+        ptr<uint8> handle = open_stream(ref path, "r+b");
+        if (handle as int) != 0 {
+            return File { handle = copy handle; last = 0; };
+        }
+        if last_errno() != 2 {
+            return failure();
+        }
+        File file = File::opened(ref path, "w+b")?;
+        return file;
+    }
+
+    // Reads up to `count` bytes to `into` and says how many it were: fewer only at the
+    // end of the file, 0 when nothing is left.
+    int! read_raw(borrow self, copy ptr<uint8> into, copy int count) {
+        if (self.handle as int) == 0 {
+            return Error::InvalidArgument;
+        }
+        if self.last == 2 {
+            unsafe {
+                fflush(copy self.handle);
+            }
+        }
+        self.last = 1;
+        uint64 got = unsafe { fread(copy into, 1, count as uint64, copy self.handle); };
+        if (got as int) < count {
+            if unsafe { ferror(copy self.handle); } != 0 {
+                unsafe {
+                    clearerr(copy self.handle);
+                }
+                return Error::Io;
+            }
+        }
+        return got as int;
+    }
+
+    // Writes `count` bytes from `data`, all of them.
+    void! write_raw(borrow self, copy ptr<uint8> data, copy int count) {
+        if (self.handle as int) == 0 {
+            return Error::InvalidArgument;
+        }
+        if self.last == 1 {
+            // 1 is "from where it is".
+            unsafe {
+                fs_seek(copy self.handle, 0, 1);
+            }
+        }
+        self.last = 2;
+        if count == 0 {
+            return;
+        }
+        uint64 written = unsafe { fwrite(copy data, 1, count as uint64, copy self.handle); };
+        if (written as int) != count {
+            unsafe {
+                clearerr(copy self.handle);
+            }
+            return failure();
+        }
+        return;
+    }
+
+    // Reads bytes into `into` and says how many: as many as `into` has room for, fewer
+    // only at the end of the file, and 0 when nothing is left.
+    public int! read(borrow self, borrow uint8[] into) {
+        int count = (ref into).len();
+        if count == 0 {
+            return 0;
+        }
+        int got = (borrow self).read_raw(bytes_start(ref into), copy count)?;
+        return got;
+    }
+
+    // Fills `into` completely. Fails with `Error::InvalidData` if the file ends before.
+    public void! read_exact(borrow self, borrow uint8[] into) {
+        int count = (ref into).len();
+        if count == 0 {
+            return;
+        }
+        int got = (borrow self).read_raw(bytes_start(ref into), copy count)?;
+        if got != count {
+            return Error::InvalidData;
+        }
+        return;
+    }
+
+    // Everything from where the file is to its end.
+    public List<uint8>! read_all(borrow self) {
+        mut List<uint8> bytes = new List<uint8>();
+        ptr<uint8> piece = hkl_mem_alloc(piece_size);
+        mut bool failed = false;
+        mut bool more = true;
+        while more {
+            mut int got = 0;
+            switch by (borrow self).read_raw(copy piece, piece_size) {
+                ok count => { got = copy count; }
+                error why => { failed = true; }
+            }
+            if got == 0 {
+                more = false;
+            } else {
+                (borrow bytes).reserve(copy got);
+                for (int i in 0..got) {
+                    (borrow bytes).push(unsafe { copy piece[i]; });
+                }
+            }
+        }
+        hkl_mem_free(copy piece);
+        if failed {
+            return Error::Io;
+        }
+        return bytes;
+    }
+
+    // Writes all of `data`.
+    public void! write(borrow self, ref uint8[] data) {
+        int count = (ref data).len();
+        if count == 0 {
+            return;
+        }
+        (borrow self).write_raw(bytes_start(ref data), copy count)?;
+        return;
+    }
+
+    // Writes the bytes of a text.
+    public void! write_text(borrow self, ref str text) {
+        (borrow self).write_raw(str_start(ref text), (ref text).len())?;
+        return;
+    }
+
+    // Puts the place of the next read or write `offset` bytes from `from`, and gives
+    // the new place, counted from the start of the file. A place behind the end is
+    // allowed: writing there makes the file longer.
+    public int! seek(borrow self, copy int offset, copy SeekFrom from) {
+        if (self.handle as int) == 0 {
+            return Error::InvalidArgument;
+        }
+        int32 origin = switch by from {
+            SeekFrom::Start => 0,
+            SeekFrom::Current => 1,
+            SeekFrom::End => 2,
+        };
+        if unsafe { fs_seek(copy self.handle, copy offset, copy origin); } != 0 {
+            return failure();
+        }
+        self.last = 0;
+        int place = unsafe { fs_tell(copy self.handle); };
+        if place < 0 {
+            return failure();
+        }
+        return place;
+    }
+
+    // The place of the next read or write, counted from the start of the file.
+    public int! position(borrow self) {
+        if (self.handle as int) == 0 {
+            return Error::InvalidArgument;
+        }
+        int place = unsafe { fs_tell(copy self.handle); };
+        if place < 0 {
+            return failure();
+        }
+        return place;
+    }
+
+    // How many bytes the file has. The place of the next read or write stays.
+    public int! size(borrow self) {
+        int before = (borrow self).position()?;
+        int end = (borrow self).seek(0, SeekFrom::End)?;
+        (borrow self).seek(copy before, SeekFrom::Start)?;
+        return end;
+    }
+
+    // Hands what was written on to the system. The C library collects small writes;
+    // without this they arrive when enough have come together, or when the file is
+    // closed.
+    public void! flush(borrow self) {
+        if (self.handle as int) == 0 {
+            return Error::InvalidArgument;
+        }
+        if unsafe { fflush(copy self.handle); } != 0 {
+            return failure();
+        }
+        return;
+    }
+
+    // Closes the file now, and says whether everything that was written arrived.
+    // Closing a file twice does nothing; any other use of a closed file fails with
+    // `Error::InvalidArgument`.
+    public void! close(borrow self) {
+        if (self.handle as int) == 0 {
+            return;
+        }
+        int32 result = unsafe { fclose(copy self.handle); };
+        self.handle = 0 as ptr<uint8>;
+        if result != 0 {
+            return failure();
+        }
+        return;
+    }
+}
+
+extend File with Drop {
+    void drop(borrow self) {
+        if (self.handle as int) != 0 {
+            unsafe {
+                fclose(copy self.handle);
+            }
+        }
+    }
+}
+
+// A file belongs to one task at a time, and can be handed to another.
+extend File with Send {
+}
+
+// ----- reading in pieces -----
+
+// Reads a file in large pieces and hands out its lines, or its bytes, from them.
+//
+//     for (String line in FileReader::open("notes.txt")?) { ... }
+//
+// A line ends with `\n` or with `\r\n`; the end is not part of the line. The last
+// line needs no end. A `\r` that is not followed by `\n` belongs to the line.
+public type FileReader {
+    private File file;
+    private ptr<uint8> buffer;
+    // The bytes of the buffer that were read and not yet handed out.
+    private int start;
+    private int end;
+    private bool broken;
+}
+
+extend FileReader {
+    public FileReader new(move File file) {
+        return FileReader { file = move file; buffer = hkl_mem_alloc(piece_size); start = 0; end = 0; broken = false; };
+    }
+
+    // A reader of the file at `path`.
+    public FileReader! open(ref str path) {
+        File file = File::open(ref path)?;
+        return new FileReader(move file);
+    }
+
+    // Reads the next piece of the file. False at the end, and when reading fails.
+    private bool fill(borrow self) {
+        mut int got = 0;
+        mut bool failed = false;
+        switch by (borrow self.file).read_raw(copy self.buffer, piece_size) {
+            ok count => { got = copy count; }
+            error why => { failed = true; }
+        }
+        self.start = 0;
+        self.end = copy got;
+        if failed {
+            self.broken = true;
+        }
+        return got > 0;
+    }
+
+    // The next line without its end, or `none` when the file has no more. `none`
+    // also ends the lines when reading fails; `failed()` tells the two apart.
+    public String? read_line(borrow self) {
+        mut String line = new String("");
+        // Whether anything of this line was seen, also an empty line's end.
+        mut bool seen = false;
+        // A `\r` at the end of a piece: whether it ends the line shows in the next one.
+        mut bool held = false;
+        mut bool done = false;
+        while !done {
+            if self.start == self.end {
+                if !(borrow self).fill() {
+                    break;
+                }
+            }
+            seen = true;
+            if held {
+                held = false;
+                if unsafe { self.buffer[self.start] == '\n'; } {
+                    self.start += 1;
+                    done = true;
+                    continue;
+                }
+                (borrow line).push_byte('\r');
+            }
+            mut int stop = copy self.start;
+            while stop < self.end && unsafe { self.buffer[stop] != '\n'; } {
+                stop += 1;
+            }
+            mut int length = stop - self.start;
+            if stop < self.end {
+                // The line ends in this piece.
+                if length > 0 && unsafe { self.buffer[stop - 1] == '\r'; } {
+                    length -= 1;
+                }
+                (borrow line).push_str(str_from(at_offset(copy self.buffer, copy self.start), copy length));
+                self.start = stop + 1;
+                done = true;
+            } else {
+                if length > 0 && unsafe { self.buffer[stop - 1] == '\r'; } {
+                    length -= 1;
+                    held = true;
+                }
+                (borrow line).push_str(str_from(at_offset(copy self.buffer, copy self.start), copy length));
+                self.start = copy self.end;
+            }
+        }
+        if held {
+            (borrow line).push_byte('\r');
+        }
+        if !seen {
+            return none;
+        }
+        return line;
+    }
+
+    // The same, for a `for` loop over the lines.
+    public String? next(borrow self) {
+        String? line = (borrow self).read_line();
+        return line;
+    }
+
+    // Reads bytes into `into` and says how many: fewer than `into` has room for when
+    // a piece ends, 0 at the end of the file.
+    public int! read(borrow self, borrow uint8[] into) {
+        int room = (ref into).len();
+        if room == 0 {
+            return 0;
+        }
+        if self.start == self.end {
+            if !(borrow self).fill() {
+                if self.broken {
+                    return Error::Io;
+                }
+                return 0;
+            }
+        }
+        mut int count = self.end - self.start;
+        if count > room {
+            count = copy room;
+        }
+        unsafe {
+            fs_copy_bytes(bytes_start(ref into), at_offset(copy self.buffer, copy self.start), count as uint64);
+        }
+        self.start += count;
+        return count;
+    }
+
+    // Whether reading stopped because the system reported an error, not at the end.
+    public bool failed(ref self) {
+        return self.broken;
+    }
+}
+
+extend FileReader with Drop {
+    void drop(borrow self) {
+        hkl_mem_free(copy self.buffer);
+    }
+}
+
+extend FileReader with Send {
+}
+
+// Collects what is written and hands it to the file in large pieces. What is still
+// collected is written when the writer dies; `close` does it earlier and says whether
+// it worked, which the end of the writer cannot.
+public type FileWriter {
+    private File file;
+    private ptr<uint8> buffer;
+    private int used;
+}
+
+extend FileWriter {
+    public FileWriter new(move File file) {
+        return FileWriter { file = move file; buffer = hkl_mem_alloc(piece_size); used = 0; };
+    }
+
+    // A writer of a new file at `path`; a file that is there is emptied.
+    public FileWriter! create(ref str path) {
+        File file = File::create(ref path)?;
+        return new FileWriter(move file);
+    }
+
+    // Hands what is collected to the file.
+    private void! empty(borrow self) {
+        int count = copy self.used;
+        self.used = 0;
+        (borrow self.file).write_raw(copy self.buffer, copy count)?;
+        return;
+    }
+
+    private void! put(borrow self, copy ptr<uint8> data, copy int count) {
+        if self.used + count > piece_size {
+            (borrow self).empty()?;
+        }
+        if count >= piece_size {
+            (borrow self.file).write_raw(copy data, copy count)?;
+            return;
+        }
+        if count > 0 {
+            unsafe {
+                fs_copy_bytes(at_offset(copy self.buffer, copy self.used), copy data, count as uint64);
+            }
+            self.used += count;
+        }
+        return;
+    }
+
+    // Writes all of `data`.
+    public void! write(borrow self, ref uint8[] data) {
+        int count = (ref data).len();
+        if count == 0 {
+            return;
+        }
+        (borrow self).put(bytes_start(ref data), copy count)?;
+        return;
+    }
+
+    // Writes the bytes of a text.
+    public void! write_text(borrow self, ref str text) {
+        (borrow self).put(str_start(ref text), (ref text).len())?;
+        return;
+    }
+
+    // Writes a text and the end of a line, `\n`.
+    public void! write_line(borrow self, ref str text) {
+        (borrow self).put(str_start(ref text), (ref text).len())?;
+        (borrow self).put(str_start("\n"), 1)?;
+        return;
+    }
+
+    // Hands everything written so far on to the system.
+    public void! flush(borrow self) {
+        (borrow self).empty()?;
+        (borrow self.file).flush()?;
+        return;
+    }
+
+    // Writes what is collected and closes the file.
+    public void! close(borrow self) {
+        (borrow self).empty()?;
+        (borrow self.file).close()?;
+        return;
+    }
+}
+
+extend FileWriter with Drop {
+    void drop(borrow self) {
+        // A failure here has nowhere to go: `close` is how it is seen.
+        switch by (borrow self).empty() {
+            error why => {}
+            default => {}
+        }
+        hkl_mem_free(copy self.buffer);
+    }
+}
+
+extend FileWriter with Send {
+}
+
+// ----- whole files -----
+
 // The size of a file in bytes, or -1 if it cannot be opened.
 private int file_size(ref str path) {
-    ptr<uint8> file = open(ref path, "rb");
+    ptr<uint8> file = open_stream(ref path, "rb");
     if (file as int) == 0 {
         return -1;
     }
     // 2 is "from the end".
-    int size = unsafe { fseek(copy file, 0, 2); ftell(copy file); };
+    int size = unsafe { fs_seek(copy file, 0, 2); fs_tell(copy file); };
     unsafe {
         fclose(copy file);
-    }
-    // On Windows the C library answers in 32 bits.
-    if on_windows() {
-        return (size as int32) as int;
     }
     return size;
 }
 
+// Whether there is a file at `path` that can be opened for reading.
 public bool file_exists(ref str path) {
     return file_size(ref path) >= 0;
 }
@@ -64,7 +714,7 @@ public String! read_file(ref str path) {
     if size < 0 {
         return Error::NotFound;
     }
-    ptr<uint8> file = open(ref path, "rb");
+    ptr<uint8> file = open_stream(ref path, "rb");
     if (file as int) == 0 {
         return Error::NotFound;
     }
@@ -83,9 +733,16 @@ public String! read_file(ref str path) {
     return text;
 }
 
+// The whole content of a file as bytes.
+public List<uint8>! read_file_bytes(ref str path) {
+    mut File file = File::open(ref path)?;
+    List<uint8> bytes = (borrow file).read_all()?;
+    return bytes;
+}
+
 // Writes `content` to a file, replacing what was in it. Fails with `Error::Io`.
 public void! write_file(ref str path, ref str content) {
-    ptr<uint8> file = open(ref path, "wb");
+    ptr<uint8> file = open_stream(ref path, "wb");
     if (file as int) == 0 {
         return Error::Io;
     }
@@ -98,12 +755,251 @@ public void! write_file(ref str path, ref str content) {
     return;
 }
 
+// Writes bytes to a file, replacing what was in it.
+public void! write_file_bytes(ref str path, ref uint8[] content) {
+    mut File file = File::create(ref path)?;
+    (borrow file).write(ref content)?;
+    (borrow file).close()?;
+    return;
+}
+
+// Adds a text to the end of a file, and makes the file if it is missing.
+public void! append_file(ref str path, ref str content) {
+    mut File file = File::append(ref path)?;
+    (borrow file).write_text(ref content)?;
+    (borrow file).close()?;
+    return;
+}
+
+// Adds bytes to the end of a file, and makes the file if it is missing.
+public void! append_file_bytes(ref str path, ref uint8[] content) {
+    mut File file = File::append(ref path)?;
+    (borrow file).write(ref content)?;
+    (borrow file).close()?;
+    return;
+}
+
 // Removes a file. False if that did not work.
 public bool remove_file(ref str path) {
     ptr<uint8> name = hkl_c_string(ref path);
     int32 result = unsafe { remove(copy name); };
     hkl_c_string_free(copy name);
     return result == 0;
+}
+
+// Copies the content of a file to another one, which is made or replaced.
+public void! copy_file(ref str from, ref str to) {
+    mut File source = File::open(ref from)?;
+    mut File target = File::create(ref to)?;
+    ptr<uint8> piece = hkl_mem_alloc(piece_size);
+    mut bool failed = false;
+    mut bool more = true;
+    while more {
+        mut int got = 0;
+        switch by (borrow source).read_raw(copy piece, piece_size) {
+            ok count => { got = copy count; }
+            error why => { failed = true; }
+        }
+        if got == 0 {
+            more = false;
+        } else {
+            switch by (borrow target).write_raw(copy piece, copy got) {
+                error why => {
+                    failed = true;
+                    more = false;
+                }
+                default => {}
+            }
+        }
+    }
+    hkl_mem_free(copy piece);
+    if failed {
+        return Error::Io;
+    }
+    (borrow target).close()?;
+    return;
+}
+
+// Gives a file or a directory another name, or moves it to another directory of the
+// same disk. A file that has the new name already is replaced.
+public void! rename(ref str from, ref str to) {
+    ptr<uint8> old = hkl_c_string(ref from);
+    ptr<uint8> fresh = hkl_c_string(ref to);
+    mut bool done = false;
+    mut Error why = Error::Io;
+    if on_windows() {
+        // 1 is "replace what is there", 2 "copy if it is another disk".
+        done = unsafe { fs_move_windows(copy old, copy fresh, 3) != 0; };
+        if !done {
+            why = error_of_windows(unsafe { fs_last_error() as int; });
+        }
+    } else {
+        done = unsafe { fs_rename(copy old, copy fresh) == 0; };
+        if !done {
+            why = failure();
+        }
+    }
+    hkl_c_string_free(copy old);
+    hkl_c_string_free(copy fresh);
+    if !done {
+        return why;
+    }
+    return;
+}
+
+// ----- what a path is -----
+
+// What there is at a path.
+public enum FileKind {
+    File,
+    Directory,
+    // A name that stands for another path (a symbolic link). Only a listing of a
+    // directory says this; `file_info` follows a link and says what it leads to.
+    Link,
+    // Something else: a device, a pipe.
+    Other,
+}
+
+extend FileKind with Show {
+    void show(ref self, borrow String out) {
+        str name = switch by self {
+            FileKind::File => "file",
+            FileKind::Directory => "directory",
+            FileKind::Link => "link",
+            FileKind::Other => "other",
+        };
+        (borrow out).push_str(ref name);
+    }
+}
+
+// What the system knows about a file or a directory.
+public type FileInfo {
+    public FileKind kind;
+    // The size in bytes; for a directory, whatever the system says.
+    public int size;
+    // When the content was last changed, in seconds since the start of 1970.
+    public int changed;
+}
+
+// What `info_of` found: `found` is false if there is nothing, `code` then says why.
+private type Looked {
+    bool found;
+    Error why;
+    FileKind kind;
+    int size;
+    int changed;
+}
+
+// Asks the system about a path. With `follow`, a link is followed to what it names.
+private Looked look(ref str path, copy bool follow) {
+    mut Looked seen = new Looked(false, Error::NotFound, FileKind::Other, 0, 0);
+    ptr<uint8> name = hkl_c_string(ref path);
+    ptr<uint8> data = hkl_mem_alloc(256);
+    if on_windows() {
+        // 36 bytes: the bits of `fs_attributes`, three times of 8 bytes each (made,
+        // read, changed) and the size as two halves, the upper one first.
+        if unsafe { fs_attributes_more(copy name, 0, copy data); } == 0 {
+            seen.why = error_of_windows(unsafe { fs_last_error() as int; });
+        } else {
+            int bits = number32(copy data, 0);
+            seen.found = true;
+            // 16 is "a directory", 1024 "a link or something like it".
+            if !follow && (bits & 1024) != 0 {
+                seen.kind = FileKind::Link;
+            } else {
+                if (bits & 16) != 0 {
+                    seen.kind = FileKind::Directory;
+                } else {
+                    seen.kind = FileKind::File;
+                }
+            }
+            seen.size = number32(copy data, 28) * 4294967296 + number32(copy data, 32);
+            // Counted in steps of 100 nanoseconds since the start of 1601.
+            int steps = number32(copy data, 24) * 4294967296 + number32(copy data, 20);
+            seen.changed = steps / 10000000 - 11644473600;
+        }
+    } else {
+        // The bits that say what it is, the size and the time of the last change.
+        mut int bits = 0;
+        mut bool asked = false;
+        if on_macos() {
+            // `stat` as the system fills it in: the bits at byte 4 (two bytes), the
+            // time of the last change at 48, the size at 96.
+            mut int32 result = 0;
+            if follow {
+                result = unsafe { fs_stat(copy name, copy data); };
+            } else {
+                result = unsafe { fs_lstat(copy name, copy data); };
+            }
+            if result == 0 {
+                asked = true;
+                bits = number32(copy data, 4) & 65535;
+                seen.changed = number64(copy data, 48);
+                seen.size = number64(copy data, 96);
+            }
+        } else {
+            // `statx`: -100 is "from the current directory", 256 "do not follow a
+            // link", 2047 "the usual facts". Its number is 332 on x64 and 291 on
+            // arm64; the wrong one answers 38, "no such call". The answer has the bits
+            // at byte 28 (two bytes), the size at 40, the time of the last change at 112.
+            int how = if follow { 0; } else { 256; };
+            mut int result = unsafe { fs_syscall(332, -100, copy name, copy how, 2047, copy data); };
+            if result != 0 && last_errno() == 38 {
+                result = unsafe { fs_syscall(291, -100, copy name, copy how, 2047, copy data); };
+            }
+            if result == 0 {
+                asked = true;
+                bits = number32(copy data, 28) & 65535;
+                seen.size = number64(copy data, 40);
+                seen.changed = number64(copy data, 112);
+            }
+        }
+        if asked {
+            seen.found = true;
+            // The upper bits say what it is: 16384 a directory, 32768 a file, 40960 a link.
+            int what = bits & 61440;
+            if what == 16384 {
+                seen.kind = FileKind::Directory;
+            } else {
+                if what == 32768 {
+                    seen.kind = FileKind::File;
+                } else {
+                    if what == 40960 {
+                        seen.kind = FileKind::Link;
+                    } else {
+                        seen.kind = FileKind::Other;
+                    }
+                }
+            }
+        } else {
+            seen.why = failure();
+        }
+    }
+    hkl_mem_free(copy data);
+    hkl_c_string_free(copy name);
+    return seen;
+}
+
+// What the system knows about the file or directory at `path`. A link is followed.
+// Fails with `Error::NotFound` if there is nothing.
+public FileInfo! file_info(ref str path) {
+    Looked seen = look(ref path, true);
+    if !seen.found {
+        return copy seen.why;
+    }
+    return new FileInfo(copy seen.kind, copy seen.size, copy seen.changed);
+}
+
+// Whether there is anything at `path`: a file, a directory or something else.
+public bool exists(ref str path) {
+    Looked seen = look(ref path, true);
+    return seen.found;
+}
+
+// Whether `path` is a file, and not a directory.
+public bool is_file(ref str path) {
+    Looked seen = look(ref path, true);
+    return seen.found && seen.kind == FileKind::File;
 }
 
 // Whether `path` is a directory.
@@ -127,22 +1023,56 @@ public bool is_dir(ref str path) {
     return found;
 }
 
-// A name the system gives for an entry of a directory, unless it is `.` or `..`.
-private void push_entry(borrow List<String> names, copy ptr<uint8> start) {
+// ----- directories -----
+
+// One thing in a directory: its name, without the directory, and what it is.
+public type DirectoryEntry {
+    public String name;
+    public FileKind kind;
+}
+
+// Entries are ordered by their names, byte by byte.
+extend DirectoryEntry with Ordered {
+    bool less(ref self, ref DirectoryEntry other) {
+        return self.name < other.name;
+    }
+}
+
+// Adds an entry the system gave, unless it is `.` or `..`. `hint` is what the system
+// says it is: 0 for "ask", else 1 a directory, 2 a file, 3 a link, 4 something else.
+private void push_entry(borrow List<DirectoryEntry> entries, ref str directory, copy ptr<uint8> start, copy int hint) {
     int length = unsafe { fs_text_length(copy start) as int; };
     str name = str_from(copy start, copy length);
     if name == "." || name == ".." {
         return;
     }
-    (borrow names).push(new String(ref name));
+    mut FileKind kind = FileKind::Other;
+    if hint == 1 {
+        kind = FileKind::Directory;
+    }
+    if hint == 2 {
+        kind = FileKind::File;
+    }
+    if hint == 3 {
+        kind = FileKind::Link;
+    }
+    if hint == 0 {
+        Looked seen = look(ref path_join(ref directory, ref name), false);
+        if seen.found {
+            kind = copy seen.kind;
+        }
+    }
+    (borrow entries).push(new DirectoryEntry(new String(ref name), copy kind));
 }
 
-// The names of what is in a directory, files and directories alike, sorted. Fails
-// with `Error::NotFound` if there is no such directory.
-public List<String>! list_dir(ref str path) {
-    mut List<String> names = new List<String>();
+// What is in a directory, with what each thing is, sorted by name. A link is listed
+// as a link, whatever it leads to. Fails with `Error::NotFound` if there is no such
+// directory.
+public List<DirectoryEntry>! list_entries(ref str path) {
+    mut List<DirectoryEntry> entries = new List<DirectoryEntry>();
     if on_windows() {
-        // An entry as the C library of Windows fills it in: the name starts at byte 40.
+        // An entry as the C library of Windows fills it in: the bits of
+        // `fs_attributes` at byte 0, the name from byte 40 on.
         ptr<uint8> entry = hkl_mem_alloc(320);
         ptr<uint8> pattern = hkl_c_string(ref format "{path}/*");
         int search = unsafe { fs_find_first(copy pattern, copy entry); };
@@ -153,7 +1083,15 @@ public List<String>! list_dir(ref str path) {
             return Error::NotFound;
         }
         while true {
-            push_entry(borrow names, ((entry as int) + 40) as ptr<uint8>);
+            int bits = number32(copy entry, 0);
+            mut int hint = 2;
+            if (bits & 16) != 0 {
+                hint = 1;
+            }
+            if (bits & 1024) != 0 {
+                hint = 3;
+            }
+            push_entry(borrow entries, ref path, at_offset(copy entry, 40), copy hint);
             if unsafe { fs_find_next(copy search, copy entry); } != 0 {
                 break;
             }
@@ -169,21 +1107,150 @@ public List<String>! list_dir(ref str path) {
         if (directory as int) == 0 {
             return Error::NotFound;
         }
-        // Where the name starts in an entry.
+        // Where the name starts in an entry; the byte before it says what the entry
+        // is: 4 a directory, 8 a file, 10 a link, 0 "not known, ask".
         int offset = if on_macos() { 21; } else { 19; };
         while true {
             ptr<uint8> entry = unsafe { fs_readdir(copy directory); };
             if (entry as int) == 0 {
                 break;
             }
-            push_entry(borrow names, ((entry as int) + offset) as ptr<uint8>);
+            int what = unsafe { entry[offset - 1] as int; };
+            mut int hint = 4;
+            if what == 4 {
+                hint = 1;
+            }
+            if what == 8 {
+                hint = 2;
+            }
+            if what == 10 {
+                hint = 3;
+            }
+            if what == 0 {
+                hint = 0;
+            }
+            push_entry(borrow entries, ref path, at_offset(copy entry, copy offset), copy hint);
         }
         unsafe {
             fs_closedir(copy directory);
         }
     }
-    (borrow names).sort();
+    (borrow entries).sort();
+    return entries;
+}
+
+// The names of what is in a directory, files and directories alike, sorted. Fails
+// with `Error::NotFound` if there is no such directory.
+public List<String>! list_dir(ref str path) {
+    List<DirectoryEntry> entries = list_entries(ref path)?;
+    mut List<String> names = new List<String>();
+    for (DirectoryEntry entry in ref entries) {
+        (borrow names).push(new String(ref entry.name));
+    }
     return names;
+}
+
+// Adds what is in the directory `inside` of `root`, and in the directories in it.
+private void! walk_into(ref str root, ref str inside, borrow List<DirectoryEntry> found) {
+    String here = if (ref inside).is_empty() { new String(ref root); } else { path_join(ref root, ref inside); };
+    List<DirectoryEntry> entries = list_entries(ref here)?;
+    for (DirectoryEntry entry in ref entries) {
+        String below = if (ref inside).is_empty() { new String(ref entry.name); } else { path_join(ref inside, ref entry.name); };
+        bool directory = entry.kind == FileKind::Directory;
+        (borrow found).push(new DirectoryEntry(new String(ref below), copy entry.kind));
+        if directory {
+            walk_into(ref root, ref below, borrow found)?;
+        }
+    }
+    return;
+}
+
+// Everything below a directory: what is in it, and in the directories in it, and so
+// on. Each name is the path from `path` on, with `/` between its parts. A directory
+// comes right before what is in it, and the things of one directory are sorted by
+// name. A link is listed and not followed.
+public List<DirectoryEntry>! walk_dir(ref str path) {
+    mut List<DirectoryEntry> found = new List<DirectoryEntry>();
+    walk_into(ref path, "", borrow found)?;
+    return found;
+}
+
+// Makes a directory. The directory it is in must be there. Fails with
+// `Error::AlreadyExists` if something has the name already.
+public void! create_dir(ref str path) {
+    ptr<uint8> name = hkl_c_string(ref path);
+    mut int32 result = 0;
+    if on_windows() {
+        result = unsafe { fs_mkdir_windows(copy name); };
+    } else {
+        // 511: everyone may use it, as far as the settings of the user allow.
+        result = unsafe { fs_mkdir(copy name, 511); };
+    }
+    hkl_c_string_free(copy name);
+    if result != 0 {
+        return failure();
+    }
+    return;
+}
+
+// Makes a directory and every directory on the way to it that is missing. A
+// directory that is there already is fine.
+public void! create_dir_all(ref str path) {
+    if is_dir(ref path) {
+        return;
+    }
+    String clean = path_normalize(ref path);
+    str whole = (ref clean).as_str();
+    int length = (ref whole).len();
+    for (int i in 1..length + 1) {
+        if i < length && (ref whole).byte(copy i) != '/' {
+            continue;
+        }
+        str upto = whole[0..i];
+        if is_dir(ref upto) {
+            continue;
+        }
+        switch by create_dir(ref upto) {
+            error why => {
+                // Another program may have made it in between.
+                if !is_dir(ref upto) {
+                    return copy why;
+                }
+            }
+            default => {}
+        }
+    }
+    return;
+}
+
+// Removes a directory that is empty.
+public void! remove_dir(ref str path) {
+    ptr<uint8> name = hkl_c_string(ref path);
+    int32 result = unsafe { fs_rmdir(copy name); };
+    hkl_c_string_free(copy name);
+    if result != 0 {
+        return failure();
+    }
+    return;
+}
+
+// Removes a directory with everything in it. A link in it is removed, not what it
+// leads to.
+public void! remove_dir_all(ref str path) {
+    List<DirectoryEntry> entries = list_entries(ref path)?;
+    for (DirectoryEntry entry in ref entries) {
+        String below = path_join(ref path, ref entry.name);
+        if entry.kind == FileKind::Directory {
+            remove_dir_all(ref below)?;
+        } else {
+            if !remove_file(ref below) {
+                // A link to a directory is removed like a directory on Windows.
+                remove_dir(ref below)?;
+            }
+        }
+    }
+    remove_dir(ref path)?;
+    return;
 }
 
 // Makes `path` the directory that names without a directory are looked up in. Says
@@ -193,4 +1260,273 @@ public bool set_current_dir(ref str path) {
     bool done = unsafe { fs_chdir(copy name) == 0; };
     hkl_c_string_free(copy name);
     return done;
+}
+
+// The directory that names without a directory are looked up in.
+public String! current_dir() {
+    ptr<uint8> buffer = hkl_mem_alloc(4096);
+    ptr<uint8> got = unsafe { fs_getcwd(copy buffer, 4096); };
+    if (got as int) == 0 {
+        hkl_mem_free(copy buffer);
+        return failure();
+    }
+    String path = text_at(copy buffer);
+    hkl_mem_free(copy buffer);
+    return path;
+}
+
+// The directory of the system for files that are not kept: what `TMPDIR` names, or
+// `/tmp`; on Windows what the system says. It has no separator at its end.
+public String temp_dir() {
+    mut String path = new String("/tmp");
+    if on_windows() {
+        ptr<uint8> buffer = hkl_mem_alloc(4096);
+        uint32 length = unsafe { fs_temp_windows(4096, copy buffer); };
+        if length > 0 && length < 4096 {
+            path = text_at(copy buffer);
+        }
+        hkl_mem_free(copy buffer);
+    } else {
+        ptr<uint8> given = unsafe { fs_getenv(str_start("TMPDIR")); };
+        if (given as int) != 0 {
+            String named = text_at(copy given);
+            if !(ref named).is_empty() {
+                path = move named;
+            }
+        }
+    }
+    // Without the separators at its end, unless it is only a root.
+    str whole = (ref path).as_str();
+    int keep = trimmed_length(ref whole);
+    return new String(whole[0..keep]);
+}
+
+// ----- paths as text -----
+//
+// A path is names with separators between them. The separator is `/`; on Windows `\`
+// is one as well. In front there may be a root: `/`, and on Windows also a drive with
+// a separator (`C:\`), a drive alone (`C:`), or two separators (`\\server\share`).
+// These functions only look at the text.
+
+private bool is_separator(copy uint8 byte) {
+    if byte == '/' {
+        return true;
+    }
+    if on_windows() {
+        return byte == '\\';
+    }
+    return false;
+}
+
+private bool is_drive_letter(copy uint8 byte) {
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+}
+
+// How many bytes at the start of a path are its root; 0 for a path without one.
+private int root_length(ref str path) {
+    int length = (ref path).len();
+    if length == 0 {
+        return 0;
+    }
+    if is_separator((ref path).byte(0)) {
+        if on_windows() && length > 1 && is_separator((ref path).byte(1)) {
+            return 2;
+        }
+        return 1;
+    }
+    if on_windows() && length > 1 && (ref path).byte(1) == ':' && is_drive_letter((ref path).byte(0)) {
+        if length > 2 && is_separator((ref path).byte(2)) {
+            return 3;
+        }
+        return 2;
+    }
+    return 0;
+}
+
+// The length of a path without the separators at its end; the root stays whole.
+private int trimmed_length(ref str path) {
+    int root = root_length(ref path);
+    mut int length = (ref path).len();
+    while length > root && is_separator((ref path).byte(length - 1)) {
+        length -= 1;
+    }
+    return length;
+}
+
+// Where the last name of a path starts, given the length without separators at the end.
+private int name_start(ref str path, copy int length) {
+    int root = root_length(ref path);
+    mut int start = copy length;
+    while start > root && !is_separator((ref path).byte(start - 1)) {
+        start -= 1;
+    }
+    return start;
+}
+
+// Whether a path says where it is by itself, whatever the current directory is: it
+// starts with `/`, or on Windows with a separator or a drive and a separator (`C:\`).
+public bool path_is_absolute(ref str path) {
+    int root = root_length(ref path);
+    if on_windows() {
+        return root == 1 || root == 3 || (root == 2 && is_separator((ref path).byte(0)));
+    }
+    return root == 1;
+}
+
+// Two paths as one: `second` inside `first`, with a `/` between them where one is
+// needed. If `second` is absolute, or `first` is empty, the result is `second`.
+public String path_join(ref str first, ref str second) {
+    if (ref second).is_empty() {
+        return new String(ref first);
+    }
+    if (ref first).is_empty() || root_length(ref second) > 0 {
+        return new String(ref second);
+    }
+    mut String joined = new String(ref first);
+    if !is_separator((ref first).byte((ref first).len() - 1)) {
+        (borrow joined).push_byte('/');
+    }
+    (borrow joined).push_str(ref second);
+    return joined;
+}
+
+// The last name of a path: the file or directory it names. Separators at the end do
+// not count. Empty for a path that is only a root, and for an empty one.
+public str path_name(ref str path) {
+    int length = trimmed_length(ref path);
+    int start = name_start(ref path, copy length);
+    return path[start..length];
+}
+
+// The path without its last name: the directory the thing is in. The root is the
+// parent of what is right in it; a single name has the empty path as its parent.
+public str path_parent(ref str path) {
+    int length = trimmed_length(ref path);
+    int start = name_start(ref path, copy length);
+    int root = root_length(ref path);
+    mut int end = copy start;
+    while end > root && is_separator((ref path).byte(end - 1)) {
+        end -= 1;
+    }
+    return path[0..end];
+}
+
+// Where the extension of a name starts, at its dot; the length of the name if it has
+// none. A dot at the very start, as in `.config`, starts no extension.
+private int extension_start(ref str name) {
+    int length = (ref name).len();
+    if name == ".." {
+        return length;
+    }
+    mut int at = length - 1;
+    while at > 0 {
+        if (ref name).byte(copy at) == '.' {
+            return at;
+        }
+        at -= 1;
+    }
+    return length;
+}
+
+// The last name of a path without its extension: `notes` for `a/notes.txt`.
+public str path_stem(ref str path) {
+    int length = trimmed_length(ref path);
+    int start = name_start(ref path, copy length);
+    return path[start..start + extension_start(path[start..length])];
+}
+
+// The extension of the last name of a path, without the dot: `txt` for `a/notes.txt`,
+// `gz` for `a.tar.gz`, empty where there is none.
+public str path_extension(ref str path) {
+    int end = trimmed_length(ref path);
+    int start = name_start(ref path, copy end);
+    int dot = start + extension_start(path[start..end]);
+    if dot >= end {
+        return path[end..end];
+    }
+    return path[dot + 1..end];
+}
+
+// The path with another extension for its last name, given without the dot. An empty
+// extension takes the old one away.
+public String path_with_extension(ref str path, ref str extension) {
+    int length = trimmed_length(ref path);
+    int start = name_start(ref path, copy length);
+    str name = path[start..length];
+    int keep = start + extension_start(ref name);
+    mut String changed = new String(path[0..keep]);
+    if !(ref extension).is_empty() {
+        (borrow changed).push_byte('.');
+        (borrow changed).push_str(ref extension);
+    }
+    return changed;
+}
+
+// The parts of a path: its root, if it has one, and then its names. The parts are
+// views of the path.
+public List<str> path_parts(ref str path) {
+    mut List<str> parts = new List<str>();
+    int length = (ref path).len();
+    int root = root_length(ref path);
+    if root > 0 {
+        (borrow parts).push(path[0..root]);
+    }
+    mut int start = copy root;
+    for (int i in root..length + 1) {
+        if i < length && !is_separator((ref path).byte(copy i)) {
+            continue;
+        }
+        if i > start {
+            (borrow parts).push(path[start..i]);
+        }
+        start = i + 1;
+    }
+    return parts;
+}
+
+// The path in its shortest form: `.` left out, `name/..` taken away, one `/` between
+// the names (also where the path had `\` on Windows) and none at the end. A `..` that
+// would lead above the root is dropped; one at the start of a path without a root
+// stays. An empty result is `.`.
+public String path_normalize(ref str path) {
+    int root = root_length(ref path);
+    List<str> parts = path_parts(ref path);
+    mut List<str> kept = new List<str>();
+    int first = if root > 0 { 1; } else { 0; };
+    for (int i in first..(ref parts).len()) {
+        str part = copy parts[i];
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            int count = (ref kept).len();
+            if count > 0 && kept[count - 1] != ".." {
+                (borrow kept).pop();
+                continue;
+            }
+            if root > 0 {
+                continue;
+            }
+        }
+        (borrow kept).push(copy part);
+    }
+    mut String clean = new String("");
+    for (int i in 0..root) {
+        uint8 byte = (ref path).byte(copy i);
+        if is_separator(copy byte) {
+            (borrow clean).push_byte('/');
+        } else {
+            (borrow clean).push_byte(copy byte);
+        }
+    }
+    for (int i in 0..(ref kept).len()) {
+        if i > 0 {
+            (borrow clean).push_byte('/');
+        }
+        (borrow clean).push_str(ref kept[i]);
+    }
+    if (ref clean).is_empty() {
+        (borrow clean).push_byte('.');
+    }
+    return clean;
 }

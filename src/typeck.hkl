@@ -136,6 +136,8 @@ private type CallRecord {
     TyMap map;
     String what;
     Span span;
+    // The result as the callee declares it, with its generic parameters in it.
+    Ty result;
 }
 
 // A function uses a module-level variable that cannot be shared between tasks.
@@ -1097,7 +1099,7 @@ private void check_body(borrow Checker c, ref Module module, ref FnDecl decl, mo
                 if c.has_self_ty {
                     ty = deep c.self_ty;
                 }
-                set_local(borrow scope, "self", with_mode(copy param.passing, move ty), false);
+                set_local(borrow scope, "self", with_mode(copy param.passing, move ty), copy param.mutable);
             }
             ParamKind::Named (written, name) => {
                 mut Ty ty = Ty::Unknown;
@@ -1107,7 +1109,7 @@ private void check_body(borrow Checker c, ref Module module, ref FnDecl decl, mo
                 next += 1;
                 type_bounds(borrow c, ref module, ref ty, copy param.span);
                 param_mode(borrow c, ref module, copy param.passing, ref ty, copy param.span);
-                set_local(borrow scope, ref name, move ty, false);
+                set_local(borrow scope, ref name, move ty, copy param.mutable);
             }
         }
     }
@@ -1827,6 +1829,7 @@ private Ty without_lives(ref Ty ty) {
 }
 
 private void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty actual, copy Span span) {
+    settle_call(borrow c, ref expected, copy span);
     // A routine fits a plain function of the same parameters and result.
     bool wants_function = switch by strip(ref expected) {
         Ty::Function (params, ret) => true,
@@ -1920,7 +1923,7 @@ private void coerce(borrow Checker c, ref Module module, ref Ty expected, ref Ty
         if !is_reference(ref expected) && is_reference(ref actual) {
             Ty value = stripped(ref actual);
             if can_copy(ref c, ref module, ref value) {
-                needs_copy(borrow c, ref value);
+                needs_copy(borrow c, ref module, ref value);
             } else {
                 fail(borrow c, ref format "a `{value}` cannot be taken out of a reference, because it owns a resource: use `deep`, or pass the reference on", copy span);
             }
@@ -2078,7 +2081,7 @@ private Ty apply_mode(borrow Checker c, ref Module module, copy Mode passing, re
         if !can_copy(ref c, ref module, ref value) {
             fail(borrow c, ref format "a `{value}` owns a resource and cannot be copied: use `deep`, `move` or `ref`", copy span);
         }
-        needs_copy(borrow c, ref value);
+        needs_copy(borrow c, ref module, ref value);
         return value;
     }
     if passing == Mode::Deep {
@@ -2306,6 +2309,10 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             } else if char_as(borrow c, copy right_side.span, ref left) {
                 right = stripped(ref left);
             }
+            // `matrix * rotation(0.5)`: a call whose generic argument only a literal
+            // decided takes it from the other side.
+            settle_call(borrow c, ref left, copy right_side.span);
+            settle_call(borrow c, ref right, copy left_side.span);
             return binary(borrow c, ref module, copy op, ref left, ref right, copy span);
         }
         ExprKind::Assign (op, target, value) => {
@@ -2381,7 +2388,7 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
                 if !can_copy(ref c, ref module, ref held) {
                     fail(borrow c, ref format "a `{held}` owns a resource, so it cannot be copied into every place of the array", copy value.span);
                 }
-                needs_copy(borrow c, ref held);
+                needs_copy(borrow c, ref module, ref held);
                 return Ty::ArrayOf(heap move held, move number);
             }
             // The value is copied into every place.
@@ -2389,7 +2396,7 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
             if places != 1 && !can_copy(ref c, ref module, ref held) {
                 fail(borrow c, ref format "a `{held}` owns a resource, so it cannot be copied into every place of the array", copy value.span);
             }
-            needs_copy(borrow c, ref held);
+            needs_copy(borrow c, ref module, ref held);
             return Ty::Array(heap move held, copy places);
         }
         ExprKind::Nested block => { return check_block(borrow c, ref module, ref block); }
@@ -2439,7 +2446,7 @@ private Ty infer_inner(borrow Checker c, ref Module module, ref Expr expr) {
                         Ty held = stripped(ref ty);
                         if can_copy(ref c, ref module, ref held) {
                             note_copy(borrow c, copy found.span);
-                            needs_copy(borrow c, ref held);
+                            needs_copy(borrow c, ref module, ref held);
                         }
                     }
                 }
@@ -2784,7 +2791,7 @@ private Ty check_closure(borrow Checker c, ref Module module, ref Closure closur
                 Ty ty = with_mode(copy param.passing, lower_here(ref c, ref written));
                 type_bounds(borrow c, ref module, ref ty, copy param.span);
                 param_mode(borrow c, ref module, copy param.passing, ref ty, copy param.span);
-                set_local(borrow scope, ref name, deep ty, false);
+                set_local(borrow scope, ref name, deep ty, copy param.mutable);
                 (borrow params).push(move ty);
             }
             default => {}
@@ -3000,6 +3007,36 @@ private bool text_less(ref str first, ref str second) {
     return (ref first).len() < (ref second).len();
 }
 
+// A call whose generic argument only a literal decided so far, like `wrap(0.5)`,
+// takes it from the type its result is wanted as: stored into a `Box<float32>`, the
+// `T` of `wrap` is a `float32`. `span` is where the value is; if it is such a call,
+// what its generic parameters stand for is settled here, for the code generator too.
+private void settle_call(borrow Checker c, ref Ty expected, copy Span span) {
+    if !(ref c.info.call_maps).contains(ref span) {
+        return;
+    }
+    mut int at = (ref c.calls).len() - 1;
+    while at >= 0 && c.calls[at].span != span {
+        at -= 1;
+    }
+    if at < 0 {
+        return;
+    }
+    mut bool open = false;
+    for (int i in 0..(ref c.calls[at].map.types).len()) {
+        if is_int_lit(ref c.calls[at].map.types[i]) || is_float_lit(ref c.calls[at].map.types[i]) {
+            open = true;
+        }
+    }
+    if !open {
+        return;
+    }
+    mut TyMap map = deep c.calls[at].map;
+    bind(ref c.calls[at].result, ref expected, borrow map);
+    c.calls[at].map = deep map;
+    (borrow c.info.call_maps).insert(copy span, move map);
+}
+
 // Checks the arguments of a call against a signature and returns the result type.
 private Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap given, ref List<Expr> args, ref str what, copy Span span) {
     mut TyMap map = move given;
@@ -3064,7 +3101,7 @@ private Ty call(borrow Checker c, ref Module module, ref Sig sig, move TyMap giv
     }
     if (ref sig.tparams).len() > 0 {
         (borrow c.info.call_maps).insert(copy span, deep map);
-        (borrow c.calls).push(new CallRecord(copy c.current_fn, copy sig.id, deep map, new String(ref what), copy span));
+        (borrow c.calls).push(new CallRecord(copy c.current_fn, copy sig.id, deep map, new String(ref what), copy span, deep sig.ret));
     }
     // For an `invoke`: what was called. Set last, after the arguments, which may
     // be calls themselves.
@@ -3240,6 +3277,20 @@ private Ty call_path(borrow Checker c, ref Module module, ref List<PathSegment> 
 
     String name = type_name(ref c, ref first);
     ref String member = ref segments[1].name;
+    // `T::name(...)` on a generic parameter: a function of an interface that bounds it.
+    if bounds_index(ref c.bounds, ref first) >= 0 {
+        Ty param = Ty::Param(new String(ref first));
+        switch by bound_method(ref c, ref module, ref first, ref param, ref member) {
+            some found => {
+                mut Sig sig = move found;
+                if sig.has_self {
+                    (borrow sig.params).insert(0, with_mode(copy sig.self_mode, deep param));
+                }
+                return call(borrow c, ref module, ref sig, no_types(), ref args, ref format "`{first}::{member}`", copy span);
+            }
+            none => {}
+        }
+    }
     int enum_item = index_of(ref c.enums, ref name);
     if enum_item >= 0 {
         ref EnumDecl decl = enum_at(ref module, copy enum_item);
@@ -4528,7 +4579,7 @@ private void param_mode(borrow Checker c, ref Module module, copy Mode passing, 
         if !can_copy(ref c, ref module, ref value) {
             fail(borrow c, ref format "a `{value}` owns a resource and cannot be passed by `copy`: use `ref`, `move` or `deep`", copy span);
         }
-        needs_copy(borrow c, ref value);
+        needs_copy(borrow c, ref module, ref value);
         return;
     }
     if passing == Mode::Deep && !deep_copyable(ref c, ref value) {
@@ -4561,11 +4612,66 @@ private bool note_copies(borrow Checker c, copy int function_id, ref str param) 
     return true;
 }
 
+// The generic parameters whose values a copy of a `ty` copies. A type of the program
+// copies those that its parts copy: a `Handle<T>` of two numbers copies no `T`,
+// whatever `T` is, while a `Pair<T>` of two `T` does. Every other type copies all the
+// parameters it names.
+private void copied_params(ref Checker c, ref Module module, ref Ty ty, borrow List<String> out, borrow List<String> seen) {
+    switch by ty {
+        Ty::Named (name, args) => {
+            List<String> tparams = declared_params(ref c, ref module, ref name);
+            // A type that holds itself, or one whose arguments are not all written
+            // (a lifetime can be left out), is taken as copying all it names.
+            if is_declared(ref c, ref name) && (ref tparams).len() == (ref args).len() && see(borrow seen, ref name) {
+                List<Ty> parts = parts_of(ref c, ref module, ref name);
+                mut List<String> inner = new List<String>();
+                for (int i in 0..(ref parts).len()) {
+                    copied_params(ref c, ref module, ref parts[i], borrow inner, borrow seen);
+                }
+                for (int k in 0..(ref tparams).len()) {
+                    if has_text(ref inner, ref tparams[k]) {
+                        copied_params(ref c, ref module, ref args[k], borrow out, borrow seen);
+                    }
+                }
+                forget(borrow seen, ref name);
+                return;
+            }
+        }
+        default => {}
+    }
+    params_in(ref ty, borrow out);
+}
+
+// Takes a name out of a list of names again.
+private void forget(borrow List<String> seen, ref str name) {
+    for (int i in 0..(ref seen).len()) {
+        if (ref seen[i]).equals(ref name) {
+            (borrow seen).remove(copy i);
+            return;
+        }
+    }
+}
+
+// The names of the generic parameters of a `type` or an enum of the program, in the
+// order they are declared; none for any other name.
+private List<String> declared_params(ref Checker c, ref Module module, ref str name) {
+    int struct_item = index_of(ref c.structs, ref name);
+    if struct_item >= 0 {
+        return type_param_names(ref struct_at(ref module, copy struct_item).generics);
+    }
+    int enum_item = index_of(ref c.enums, ref name);
+    if enum_item >= 0 {
+        return type_param_names(ref enum_at(ref module, copy enum_item).generics);
+    }
+    return new List<String>();
+}
+
 // Remembers that the current function copies values of the generic parameters in
 // `ty`. Whether the real types can be copied is checked where the function is called.
-private void needs_copy(borrow Checker c, ref Ty ty) {
+private void needs_copy(borrow Checker c, ref Module module, ref Ty ty) {
     mut List<String> params = new List<String>();
-    params_in(ref ty, borrow params);
+    mut List<String> seen = new List<String>();
+    copied_params(ref c, ref module, ref ty, borrow params, borrow seen);
     for (int i in 0..(ref params).len()) {
         note_copies(borrow c, copy c.current_fn, ref params[i]);
     }

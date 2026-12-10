@@ -25,6 +25,9 @@ public str std_text(ref str name) {
         "set" => embed "../std/set.hkl",
         "deque" => embed "../std/deque.hkl",
         "simd" => embed "../std/simd.hkl",
+        "random" => embed "../std/random.hkl",
+        "linear" => embed "../std/linear.hkl",
+        "net" => embed "../std/net.hkl",
         default => "",
     };
 }

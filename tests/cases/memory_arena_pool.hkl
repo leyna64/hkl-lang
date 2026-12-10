@@ -1,0 +1,79 @@
+// An arena hands out memory piece after piece and takes it all back at once; a pool
+// keeps values side by side under handles that know when their value is gone.
+import std::io;
+import std::list;
+import std::string;
+import std::container;
+import std::memory;
+
+type Point {
+    float32 x;
+    float32 y;
+}
+
+type Ship {
+    String name;
+    int hull;
+    // Who it follows: a handle, which owns nothing.
+    Handle<Ship> leader;
+}
+
+void arenas() {
+    mut Arena arena = new Arena(256);
+    borrow Point a = (ref arena).put(new Point(1.0, 2.0));
+    borrow Point b = (ref arena).put(new Point(3.0, 4.0));
+    a.x = 10.0;
+    b.y = a.x + b.x;
+    println(ref format "points: {a.x} {a.y} {b.x} {b.y}");
+
+    // More than one block: 100 numbers of 8 bytes do not fit 256 bytes.
+    int[] numbers = (ref arena).slice(100, 7);
+    mut int total = 0;
+    for (int n in ref numbers) {
+        total += n;
+    }
+    str kept = (ref arena).text("kept in the arena");
+    println(ref format "numbers: {(ref numbers).len()} that add up to {total}; text: {kept}");
+    println(ref format "used: {(ref arena).used_bytes()} bytes");
+
+    (borrow arena).reset();
+    println(ref format "after reset: {(ref arena).used_bytes()} bytes");
+    // The block that is kept is the large one, so this asks the system for nothing.
+    float32[] again = (ref arena).slice(100, 0.5);
+    println(ref format "again: {(ref again).len()} places, the last holds {again[99]}");
+}
+
+void pools() {
+    mut Pool<Ship> fleet = new Pool<Ship>();
+    Handle<Ship> flag = (borrow fleet).insert(new Ship(new String("flagship"), 100, Handle<Ship>::nothing()));
+    Handle<Ship> escort = (borrow fleet).insert(new Ship(new String("escort"), 40, copy flag));
+    Handle<Ship> scout = (borrow fleet).insert(new Ship(new String("scout"), 10, copy flag));
+    println(ref format "ships: {(ref fleet).len()}; the escort follows {fleet[fleet[escort].leader].name}");
+
+    fleet[escort].hull -= 15;
+    println(ref format "escort hull: {fleet[escort].hull}");
+
+    // The flagship is lost. Its followers find out through their handles.
+    switch by (borrow fleet).remove(copy flag) {
+        some lost => { println(ref format "lost: {lost.name}"); }
+        none => { println("nothing was lost"); }
+    }
+    println(ref format "ships: {(ref fleet).len()}; the scout's leader is there: {(ref fleet).contains(copy fleet[scout].leader)}");
+    println(ref format "removing it again gives a value: {(borrow fleet).remove(copy flag) != none}");
+
+    // The free place is used again, and the old handle does not name the new ship.
+    Handle<Ship> tender = (borrow fleet).insert(new Ship(new String("tender"), 25, Handle<Ship>::nothing()));
+    println(ref format "the old handle names the tender: {(ref fleet).contains(copy flag)}; the new one does: {(ref fleet).contains(copy tender)}");
+
+    for (Handle<Ship> handle in (ref fleet).handles()) {
+        println(ref format "- {fleet[handle].name} {fleet[handle].hull}");
+    }
+    (borrow fleet).clear();
+    println(ref format "after clear: {(ref fleet).len()}, empty {(ref fleet).is_empty()}, a handle to nothing is there: {(ref fleet).contains(Handle<Ship>::nothing())}");
+}
+
+int main() {
+    arenas();
+    pools();
+    return 0;
+}

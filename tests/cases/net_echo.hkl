@@ -1,0 +1,83 @@
+// A connection over the loopback address: a task echoes what it reads, and the
+// program sends a text and then 300 000 bytes, reading them back in a task of its own
+// so that neither side waits for the other with full buffers.
+import std::io;
+import std::list;
+import std::string;
+import std::net;
+
+// Sends back what comes, until the other side ends its writing.
+void echo(ref Connection connection) {
+    mut uint8[4096] chunk = [0; 4096];
+    mut bool open = true;
+    while open {
+        int count = switch by (ref connection).read(borrow chunk) {
+            ok n => n,
+            error why => -1,
+        };
+        if count <= 0 {
+            open = false;
+        } else {
+            switch by (ref connection).write_all(ref chunk[0..count]) {
+                ok => {}
+                error why => { open = false; }
+            }
+        }
+    }
+}
+
+// Takes this many connections, one after the other.
+routine void serve(ref Listener listener, copy int connections) {
+    for (int k in 0..connections) {
+        switch by (ref listener).accept() {
+            ok connection => { echo(ref connection); }
+            error why => { println("accept failed"); }
+        }
+    }
+}
+
+// Reads all that comes back.
+routine void collect(ref Connection connection, borrow List<uint8> into) {
+    switch by (ref connection).read_all(borrow into) {
+        ok => {}
+        error why => { println("reading failed"); }
+    }
+}
+
+int! main() {
+    Listener listener = Listener::bound_to(ref Address::loopback(0))?;
+    int port = (ref listener).port()?;
+    Address home = (ref listener).address()?;
+    println(ref format "listening on {home.ip}, port chosen by the system: {port > 0}");
+
+    group serving;
+    invoke serve(ref listener, 2) in serving;
+
+    // A text there and back.
+    Connection first = new Connection(ref Address::loopback(copy port))?;
+    Address peer = (ref first).peer()?;
+    Address local = (ref first).local()?;
+    println(ref format "connected to {peer.ip}, same port: {peer.port == port}, from {local.ip}");
+    (ref first).set_no_delay(true)?;
+    (ref first).write_text("hello over the wire")?;
+    (ref first).end_writing()?;
+    String back = (ref first).read_text()?;
+    println(ref format "back: {back}");
+
+    // 300 000 bytes there and back.
+    mut List<uint8> sent = new List<uint8>();
+    for (int i in 0..300000) {
+        (borrow sent).push(((i * 7 + 3) % 251) as uint8);
+    }
+    mut List<uint8> returned = new List<uint8>();
+    Connection second = new Connection(ref Address::loopback(copy port))?;
+    group reading;
+    invoke collect(ref second, borrow returned) in reading;
+    (ref second).write_all((ref sent).as_slice())?;
+    (ref second).end_writing()?;
+    wait reading;
+    println(ref format "{(ref returned).len()} bytes back, the same: {sent == returned}");
+
+    wait serving;
+    return 0;
+}

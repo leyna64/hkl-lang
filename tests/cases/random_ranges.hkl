@@ -1,0 +1,204 @@
+// What std::random makes of the bits: numbers in ranges, fractions, choices and
+// shuffles. Everything printed is the same for every run, since the seeds are fixed;
+// what comes from the system is only checked, not printed.
+import std::io;
+import std::list;
+import std::string;
+import std::random;
+
+bool ranges(borrow Random random) {
+    mut bool good = true;
+    mut bool saw_low = false;
+    mut bool saw_high = false;
+    for (int i in 0..20000) {
+        int n = (borrow random).next_int(-3, 4);
+        if n < -3 || n >= 4 {
+            good = false;
+        }
+        if n == -3 {
+            saw_low = true;
+        }
+        if n == 3 {
+            saw_high = true;
+        }
+        int at = (borrow random).next_index(5);
+        if at < 0 || at >= 5 {
+            good = false;
+        }
+    }
+    // A range wider than an `int` can hold the length of.
+    for (int i in 0..1000) {
+        int wide = (borrow random).next_int(-9000000000000000000, 9000000000000000000);
+        if wide < -9000000000000000000 || wide >= 9000000000000000000 {
+            good = false;
+        }
+    }
+    // A range of one number.
+    if (borrow random).next_int(8, 9) != 8 {
+        good = false;
+    }
+    return good && saw_low && saw_high;
+}
+
+bool spread_evenly(borrow Random random) {
+    // Each of 6 numbers about a sixth of the time.
+    mut int[6] counts = [0; 6];
+    for (int i in 0..60000) {
+        int at = (borrow random).next_index(6);
+        counts[at] += 1;
+    }
+    for (int i in 0..6) {
+        if counts[i] < 9500 || counts[i] > 10500 {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool fractions(borrow Random random) {
+    mut bool good = true;
+    mut float total = 0.0;
+    mut float total32 = 0.0;
+    for (int i in 0..100000) {
+        float x = (borrow random).next_float();
+        float32 y = (borrow random).next_float32();
+        if x < 0.0 || x >= 1.0 || y < 0.0 || y >= 1.0 {
+            good = false;
+        }
+        total += x;
+        total32 += y as float;
+        float z = (borrow random).next_float_in(-2.0, 6.0);
+        if z < -2.0 || z > 6.0 {
+            good = false;
+        }
+        float32 w = (borrow random).next_float32_in(10.0, 11.0);
+        if w < 10.0 || w > 11.0 {
+            good = false;
+        }
+    }
+    float mean = total / 100000.0;
+    float mean32 = total32 / 100000.0;
+    return good && mean > 0.49 && mean < 0.51 && mean32 > 0.49 && mean32 < 0.51;
+}
+
+bool choices(borrow Random random) {
+    mut int yes = 0;
+    mut int often = 0;
+    for (int i in 0..100000) {
+        if (borrow random).next_bool() {
+            yes += 1;
+        }
+        if (borrow random).chance(0.25) {
+            often += 1;
+        }
+        if (borrow random).chance(0.0) || !(borrow random).chance(1.0) {
+            return false;
+        }
+    }
+    return yes > 49000 && yes < 51000 && often > 24000 && often < 26000;
+}
+
+bool bell(borrow Random random) {
+    mut float total = 0.0;
+    mut int near = 0;
+    for (int i in 0..100000) {
+        float x = (borrow random).next_normal(10.0, 2.0);
+        total += x;
+        if x > 8.0 && x < 12.0 {
+            near += 1;
+        }
+    }
+    float mean = total / 100000.0;
+    // About 68.3 of 100 are within one deviation of the mean.
+    return mean > 9.95 && mean < 10.05 && near > 67300 && near < 69300;
+}
+
+bool shuffled(borrow Random random) {
+    mut List<int> cards = new List<int>();
+    for (int i in 0..52) {
+        (borrow cards).push(copy i);
+    }
+    shuffle(borrow random, (borrow cards).as_mut_slice());
+    // Every card is still there once, and they are no longer in order.
+    mut bool[52] seen = [false; 52];
+    mut int moved = 0;
+    for (int i in 0..52) {
+        int card = copy cards[i];
+        if card < 0 || card >= 52 || seen[card] {
+            return false;
+        }
+        seen[card] = true;
+        if card != i {
+            moved += 1;
+        }
+    }
+    // Picking gives elements of the slice, and all of them in time.
+    mut bool[52] picked = [false; 52];
+    for (int i in 0..5000) {
+        int card = pick(borrow random, (ref cards).as_slice());
+        picked[card] = true;
+    }
+    for (int i in 0..52) {
+        if !picked[i] {
+            return false;
+        }
+    }
+    return moved > 40;
+}
+
+bool bytes(borrow Random random) {
+    mut uint8[37] room = [0; 37];
+    (borrow random).fill(borrow room);
+    mut int different = 0;
+    for (int i in 1..37) {
+        if room[i] != room[0] {
+            different += 1;
+        }
+    }
+    return different > 30;
+}
+
+int! main() {
+    mut Random random = new Random(2024);
+    bool in_range = ranges(borrow random);
+    println(ref format "whole numbers stay in their range: {in_range}");
+    bool even = spread_evenly(borrow random);
+    println(ref format "each is as likely as the others: {even}");
+    bool halves = fractions(borrow random);
+    println(ref format "fractions are from 0 up to 1, around a half: {halves}");
+    bool chosen = choices(borrow random);
+    println(ref format "true half of the time, or as often as asked: {chosen}");
+    bool curve = bell(borrow random);
+    println(ref format "the bell curve is around its mean: {curve}");
+    bool kept = shuffled(borrow random);
+    println(ref format "a shuffle keeps every element: {kept}");
+    bool filled = bytes(borrow random);
+    println(ref format "bytes are filled in: {filled}");
+
+    // Two splits of one generator, and the generator itself, all differ.
+    mut Random first = (borrow random).split();
+    mut Random second = (borrow random).split();
+    uint64 a = (borrow first).next();
+    uint64 b = (borrow second).next();
+    uint64 c = (borrow random).next();
+    println(ref format "splits differ: {a != b && b != c && a != c}");
+
+    // The same seed and the same calls give the same numbers again.
+    mut Random again = new Random(2024);
+    mut Random once = new Random(2024);
+    mut bool same = true;
+    for (int i in 0..100) {
+        if (borrow again).next_int(0, 1000) != (borrow once).next_int(0, 1000) {
+            same = false;
+        }
+    }
+    println(ref format "a seed gives the same numbers again: {same}");
+
+    // The system gives seeds that differ, and a generator that works.
+    uint64 seed_one = system_seed()?;
+    uint64 seed_two = system_seed()?;
+    mut Random from_system = Random::from_system()?;
+    int drawn = (borrow from_system).next_int(0, 10);
+    println(ref format "seeds from the system differ: {seed_one != seed_two}, and work: {drawn >= 0 && drawn < 10}");
+    return 0;
+}

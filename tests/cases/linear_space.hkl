@@ -1,0 +1,136 @@
+// std::linear: vectors, matrices and quaternions against values worked out by hand.
+// Every number is printed times a thousand and rounded, so `float32` and `float` print
+// the same.
+import std::io;
+import std::string;
+import std::math;
+import std::simd;
+import std::linear;
+
+int milli<T: Real>(copy T value) {
+    T scaled = round(value * T::from_float(1000.0));
+    return (ref scaled).to_float() as int;
+}
+
+// The four lanes of a vector.
+String lanes4<T: Real>(copy Vector<T, 4> v) {
+    return format "{milli(copy v[0])} {milli(copy v[1])} {milli(copy v[2])} {milli(copy v[3])}";
+}
+
+// A matrix of 4, row by row.
+void rows<T: Real>(ref str name, ref Matrix<T, 4> m) {
+    println(ref name);
+    for (int r in 0..4) {
+        println(ref format "  {milli((ref m).get(copy r, 0))} {milli((ref m).get(copy r, 1))} {milli((ref m).get(copy r, 2))} {milli((ref m).get(copy r, 3))}");
+    }
+}
+
+void vectors() {
+    Vector<float32, 4> a = vector3::<float32>(1.0, 2.0, 2.0);
+    Vector<float32, 4> b = vector3::<float32>(2.0, 0.0, 1.0);
+    Vector<float32, 4> x = vector3::<float32>(1.0, 0.0, 0.0);
+    Vector<float32, 4> y = vector3::<float32>(0.0, 1.0, 0.0);
+    Vector<float32, 4> nothing = vector3::<float32>(0.0, 0.0, 0.0);
+    println(ref format "length {milli((ref a).length())} {milli((ref a).length_squared())} dot {milli((ref a).dot(ref b))}");
+    println(ref format "normalize {lanes4((ref a).normalize())} | of nothing {lanes4((ref nothing).normalize())}");
+    println(ref format "cross {lanes4((ref x).cross(ref y))} | {lanes4((ref y).cross(ref x))} | {lanes4((ref a).cross(ref b))}");
+    println(ref format "distance {milli((ref a).distance(ref vector3::<float32>(1.0, 2.0, 5.0)))}");
+    println(ref format "lerp {lanes4((ref nothing).lerp(ref vector3::<float32>(10.0, 20.0, 30.0), 0.5))}");
+    println(ref format "reflect {lanes4((ref vector3::<float32>(1.0, -1.0, 0.0)).reflect(ref y))}");
+    println(ref format "angle {milli((ref x).angle_to(ref y))} {milli((ref x).angle_to(ref x))} {milli((ref x).angle_to(ref nothing))}");
+    Vector<float, 2> flat = vector2::<float>(3.0, 4.0);
+    println(ref format "two lanes {milli((ref flat).length())} {milli((ref flat).dot(ref vector2::<float>(1.0, 1.0)))}");
+    println(ref format "sum {lanes4(a + b)} point {lanes4(point3::<float32>(1.0, 2.0, 3.0))}");
+}
+
+void matrices() {
+    float32 quarter = (pi / 2.0) as float32;
+    Vector<float32, 4> place = point3::<float32>(1.0, 2.0, 3.0);
+    Vector<float32, 4> x = vector3::<float32>(1.0, 0.0, 0.0);
+    Vector<float32, 4> y = vector3::<float32>(0.0, 1.0, 0.0);
+    Vector<float32, 4> z = vector3::<float32>(0.0, 0.0, 1.0);
+    Matrix<float32, 4> same = Matrix<float32, 4>::identity();
+    Matrix<float32, 4> move_it = translation(vector3::<float32>(10.0, 20.0, 30.0));
+    println(ref format "identity {lanes4((ref same).transform(copy place))}");
+    println(ref format "translation {lanes4((ref move_it).transform(copy place))} | a direction {lanes4((ref move_it).transform(vector3::<float32>(1.0, 2.0, 3.0)))}");
+    println(ref format "scaling {lanes4((ref scaling(vector3::<float32>(2.0, 3.0, 4.0))).transform(point3::<float32>(1.0, 1.0, 1.0)))}");
+    println(ref format "rotation_z x {lanes4((ref rotation_z(copy quarter)).transform(copy x))}");
+    println(ref format "rotation_x y {lanes4((ref rotation_x(copy quarter)).transform(copy y))}");
+    println(ref format "rotation_y z {lanes4((ref rotation_y(copy quarter)).transform(copy z))}");
+    println(ref format "rotation about z {lanes4((ref rotation(vector3::<float32>(0.0, 0.0, 5.0), copy quarter)).transform(copy x))}");
+    Matrix<float32, 4> turn_then_move = translation(copy x) * rotation_z(copy quarter);
+    println(ref format "turn, then move {lanes4((ref turn_then_move).transform(point3::<float32>(1.0, 0.0, 0.0)))}");
+    println(ref format "determinant {milli((ref scaling(vector3::<float32>(2.0, 3.0, 4.0))).determinant())} {milli((ref rotation_z(copy quarter)).determinant())} {milli((ref scaling(vector3::<float32>(1.0, 0.0, 1.0))).determinant())}");
+    println(ref format "transpose {lanes4((ref (ref rotation_z(copy quarter)).transpose()).transform(copy y))}");
+
+    Matrix<float32, 4> mixed = translation(vector3::<float32>(1.0, 2.0, 3.0)) * rotation_y(0.7) * scaling(vector3::<float32>(2.0, 2.0, 2.0));
+    switch by (ref mixed).inverse() {
+        some back => {
+            rows("a matrix times its inverse", ref (mixed * back));
+            println(ref format "there and back {lanes4((ref back).transform((ref mixed).transform(copy place)))}");
+        }
+        none => { println("no inverse"); }
+    }
+    switch by (ref scaling(vector3::<float32>(1.0, 0.0, 1.0))).inverse() {
+        some back => { println("an inverse of what flattens"); }
+        none => { println("what flattens has no inverse"); }
+    }
+
+    mut Matrix<float, 2> shear = Matrix<float, 2>::identity();
+    (borrow shear).set(0, 1, 2.0);
+    Vector<float, 2> sheared = (ref shear).transform(vector2::<float>(1.0, 1.0));
+    println(ref format "two by two {milli(copy sheared[0])} {milli(copy sheared[1])} determinant {milli((ref shear).determinant())}");
+    switch by (ref shear).inverse() {
+        some back => { println(ref format "its inverse {milli((ref back).get(0, 0))} {milli((ref back).get(0, 1))} {milli((ref back).get(1, 0))} {milli((ref back).get(1, 1))}"); }
+        none => { println("no inverse"); }
+    }
+
+    Matrix<float32, 4> view = look_at(point3::<float32>(0.0, 0.0, 5.0), point3::<float32>(0.0, 0.0, 0.0), copy y);
+    println(ref format "look_at {lanes4((ref view).transform(point3::<float32>(0.0, 0.0, 0.0)))} | {lanes4((ref view).transform(point3::<float32>(1.0, 1.0, 0.0)))}");
+    Matrix<float32, 4> lens = perspective(copy quarter, 1.0, 1.0, 10.0);
+    Vector<float32, 4> close = (ref lens).transform(point3::<float32>(1.0, 1.0, -1.0));
+    Vector<float32, 4> distant = (ref lens).transform(point3::<float32>(0.0, 0.0, -10.0));
+    println(ref format "perspective near {lanes4(copy close)} depth {milli(close[2] / close[3])} | far {lanes4(copy distant)} depth {milli(distant[2] / distant[3])}");
+    Matrix<float32, 4> flat = orthographic(-2.0, 2.0, -1.0, 1.0, 0.0, 10.0);
+    println(ref format "orthographic {lanes4((ref flat).transform(point3::<float32>(2.0, 1.0, -10.0)))} | {lanes4((ref flat).transform(point3::<float32>(-2.0, -1.0, 0.0)))}");
+}
+
+void quaternions() {
+    float32 quarter = (pi / 2.0) as float32;
+    Vector<float32, 4> x = vector3::<float32>(1.0, 0.0, 0.0);
+    Vector<float32, 4> y = vector3::<float32>(0.0, 1.0, 0.0);
+    Vector<float32, 4> z = vector3::<float32>(0.0, 0.0, 1.0);
+    Quaternion<float32> still = Quaternion<float32>::identity();
+    Quaternion<float32> turn = Quaternion<float32>::from_axis_angle(copy z, copy quarter);
+    println(ref format "turn {milli(copy turn.x)} {milli(copy turn.y)} {milli(copy turn.z)} {milli(copy turn.w)} length {milli((ref turn).length())}");
+    println(ref format "rotate x {lanes4((ref turn).rotate(copy x))} | by its matrix {lanes4((ref (ref turn).to_matrix()).transform(copy x))}");
+    println(ref format "twice {lanes4((ref (turn * turn)).rotate(copy x))} | back {lanes4((ref (ref turn).conjugate()).rotate(copy y))} | undone {lanes4((ref (turn * (ref turn).inverse())).rotate(copy x))}");
+    println(ref format "slerp halfway {lanes4((ref (ref still).slerp(ref turn, 0.5)).rotate(copy x))} | nlerp {lanes4((ref (ref still).nlerp(ref turn, 0.5)).rotate(copy x))}");
+    println(ref format "slerp ends {lanes4((ref (ref still).slerp(ref turn, 0.0)).rotate(copy x))} | {lanes4((ref (ref still).slerp(ref turn, 1.0)).rotate(copy x))}");
+    Quaternion<float32> angles = Quaternion<float32>::from_euler(0.3, 0.2, 0.1);
+    println(ref format "euler there and back {lanes4((ref angles).to_euler())}");
+    println(ref format "euler about x {lanes4((ref Quaternion<float32>::from_euler(copy quarter, 0.0, 0.0)).rotate(copy y))}");
+    Quaternion<float32> long = new Quaternion<float32>(0.0, 0.0, 0.0, 2.0);
+    Quaternion<float32> short = (ref long).normalize();
+    Quaternion<float32> empty = (ref new Quaternion<float32>(0.0, 0.0, 0.0, 0.0)).normalize();
+    println(ref format "normalize {milli(copy short.w)} | of nothing {milli(copy empty.x)} {milli(copy empty.w)}");
+}
+
+// The same code for both element types.
+void both<T: Real>(ref str name) {
+    T l = T::one();
+    T o = T::zero();
+    Vector<T, 4> x = vector3::<T>(copy l, copy o, copy o);
+    Matrix<T, 4> turn = rotation_z::<T>(T::from_float(pi / 2.0));
+    Quaternion<T> same_turn = Quaternion<T>::from_axis_angle(vector3::<T>(copy o, copy o, copy l), T::from_float(pi / 2.0));
+    println(ref format "{name}: matrix {lanes4((ref turn).transform(copy x))} quaternion {lanes4((ref same_turn).rotate(copy x))} length {milli((ref vector3::<T>(T::from_float(3.0), T::from_float(4.0), copy o)).length())}");
+}
+
+int main() {
+    vectors();
+    matrices();
+    quaternions();
+    both::<float32>("float32");
+    both::<float>("float");
+    return 0;
+}

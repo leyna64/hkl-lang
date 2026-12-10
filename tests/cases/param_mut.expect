@@ -1,0 +1,6 @@
+check: 0
+tests/cases/param_mut.hkl: ok, 6 declarations
+--- messages
+--- run: 0
+7 7 14 hey hey! 8 42
+--- messages

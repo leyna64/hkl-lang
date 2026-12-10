@@ -1,0 +1,72 @@
+// A task that waits for a connection, one that waits for bytes and one that waits for
+// a datagram are asked to stop: each comes back with `Error::Cancelled`. A group with
+// a time limit does the same by itself.
+import std::io;
+import std::list;
+import std::string;
+import std::sync;
+import std::net;
+
+Atomic cancelled_waits = new Atomic(0);
+
+routine void wait_for_connection(ref Listener listener) {
+    switch by (ref listener).accept() {
+        ok connection => { println("a connection nobody made"); }
+        error why => {
+            if why == Error::Cancelled {
+                (ref cancelled_waits).add(1);
+            }
+        }
+    }
+}
+
+routine void wait_for_bytes(ref Connection connection) {
+    mut uint8[16] chunk = [0; 16];
+    switch by (ref connection).read(borrow chunk) {
+        ok count => { println("bytes nobody sent"); }
+        error why => {
+            if why == Error::Cancelled {
+                (ref cancelled_waits).add(1);
+            }
+        }
+    }
+}
+
+routine void wait_for_packet(ref Datagram socket) {
+    mut uint8[16] chunk = [0; 16];
+    switch by (ref socket).receive_from(borrow chunk) {
+        ok packet => { println("a packet nobody sent"); }
+        error why => {
+            if why == Error::Cancelled {
+                (ref cancelled_waits).add(1);
+            }
+        }
+    }
+}
+
+int! main() {
+    Listener listener = Listener::bound_to(ref Address::loopback(0))?;
+    int port = (ref listener).port()?;
+    // A connection that the listener has not taken: nothing is ever sent on it.
+    Connection quiet = new Connection(ref Address::loopback(copy port))?;
+    Datagram socket = new Datagram(ref Address::loopback(0))?;
+
+    // A listener that nobody connects to.
+    Listener idle = Listener::bound_to(ref Address::loopback(0))?;
+
+    group waiting;
+    invoke wait_for_connection(ref idle) in waiting;
+    invoke wait_for_bytes(ref quiet) in waiting;
+    invoke wait_for_packet(ref socket) in waiting;
+    cancel waiting;
+    wait waiting;
+    println(ref format "waits that were cancelled: {(ref cancelled_waits).get()} of 3");
+
+    // The same through a time limit of the group.
+    group limited;
+    (ref limited).limit(100);
+    invoke wait_for_bytes(ref quiet) in limited;
+    wait limited;
+    println(ref format "and with a time limit: {(ref cancelled_waits).get()} of 4");
+    return 0;
+}

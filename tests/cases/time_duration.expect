@@ -1,0 +1,13 @@
+check: 0
+tests/cases/time_duration.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+0.016s 1s 0.00025s 0.000000007s 0s
+sum 1.016s, difference -0.984s, the other way 0.984s
+in milliseconds 1016, microseconds 1016000, nanoseconds 1016000000, whole seconds 1
+as seconds 1.016, a quarter of a second 0.25s
+60 frames 0.96s, half a frame 0.008s
+shorter true, longer false, not longer true, equal true, not equal true
+zero true, negative true, false
+ten frames 0.16s
+--- messages

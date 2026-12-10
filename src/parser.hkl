@@ -1049,12 +1049,23 @@ private Param!Diag parse_param(borrow Parser p) {
     if passing == Mode::Ref || passing == Mode::Borrow {
         lifetime = parse_lifetime_arg(borrow p)?;
     }
+    // `mut` after the mode: the function may change the value it was handed.
+    bool mutable = at_kw(ref p, Kw::Mut);
+    if mutable {
+        if passing == Mode::Ref {
+            return fail(ref p, "nothing is changed through a `ref`: a parameter that is changed is a `borrow`, or one the function owns (`move mut`, `copy mut`, `deep mut`)");
+        }
+        if passing == Mode::Borrow {
+            return fail(ref p, "a `borrow` parameter can be changed as it is: `mut` is for a parameter the function owns (`move mut`, `copy mut`, `deep mut`)");
+        }
+        bump(borrow p);
+    }
     if eat_kw(borrow p, Kw::SelfValue) {
-        return new Param(copy passing, move lifetime, ParamKind::SelfParam, since(ref p, copy start));
+        return new Param(copy passing, move lifetime, ParamKind::SelfParam, since(ref p, copy start), copy mutable);
     }
     Type ty = parse_type(borrow p)?;
     String name = ident(borrow p, "a parameter name")?;
-    return new Param(copy passing, move lifetime, ParamKind::Named(move ty, move name), since(ref p, copy start));
+    return new Param(copy passing, move lifetime, ParamKind::Named(move ty, move name), since(ref p, copy start), copy mutable);
 }
 
 // ----- types -----
@@ -2038,6 +2049,25 @@ private Expr!Diag parse_primary(borrow Parser p) {
     if at_kw(ref p, Kw::NoneValue) {
         bump(borrow p);
         return new Expr(ExprKind::None, since(ref p, copy start));
+    }
+    // `int8::largest()`: a function of a built-in type, named like one of any other.
+    if at_ahead(ref p, 1, Punct::ColonColon) {
+        mut String word = new String("");
+        switch by p.toks[p.pos].tok {
+            Tok::Primitive prim => { word = new String(prim_word(copy prim)); }
+            default => {}
+        }
+        if (ref word).len() > 0 {
+            bump(borrow p);
+            bump(borrow p);
+            mut List<PathSegment> path = new List<PathSegment>();
+            (borrow path).push(new PathSegment(move word, new List<Type>()));
+            mut List<PathSegment> rest = parse_expr_path(borrow p)?;
+            for (PathSegment segment in (borrow rest).drain()) {
+                (borrow path).push(move segment);
+            }
+            return new Expr(ExprKind::Path(move path), since(ref p, copy start));
+        }
     }
     if is_ident(ref p, 0) || is_type_ident(ref p, 0) {
         int saved = copy p.pos;

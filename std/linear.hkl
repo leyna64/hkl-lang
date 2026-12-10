@@ -1,0 +1,615 @@
+// `std::linear`: vectors, matrices and quaternions, for places and directions in space
+// and the changes that move, turn and scale them.
+//
+// The vector is the `Vector<T, lanes>` of `std::simd`; this module gives it what
+// geometry needs (`dot`, `length`, `normalize`, `cross`, ...) and adds two types of
+// its own, `Matrix<T, size>` and `Quaternion<T>`. `T` is `float32` or `float`.
+//
+// A vector has 1, 2, 4, 8, ... lanes, so a place or direction in space is a vector of
+// four lanes with the last one unused: `vector3(x, y, z)` makes one with 0 there, and
+// `point3(x, y, z)` one with 1 there, which is what a 4 by 4 matrix moves as well as
+// turns. Nothing has to be written differently for three numbers than for four.
+//
+// The rules all functions here follow:
+// - A matrix stands in front of what it changes: `m.transform(v)`, and in `a * b` the
+//   change `b` is done first.
+// - The axes are right-handed: with x to the right and y up, z points towards the
+//   viewer. A positive angle turns counter-clockwise when the axis points at the
+//   viewer. Angles are in radians.
+// - `look_at` gives a view that looks along its own -z, and `perspective` and
+//   `orthographic` put what is seen into a cube from -1 to 1 on every axis, depth
+//   included: the conventions of OpenGL and of raylib.
+
+import std::math;
+import std::simd;
+
+// ----- making vectors -----
+
+// A vector of two, three or four numbers. The one of three has four lanes with 0 in
+// the last, as a direction has.
+public Vector<T, 2> vector2<T: Number>(copy T x, copy T y) {
+    return [x, y] as Vector<T, 2>;
+}
+
+public Vector<T, 4> vector3<T: Number>(copy T x, copy T y, copy T z) {
+    return [x, y, z, T::zero()] as Vector<T, 4>;
+}
+
+public Vector<T, 4> vector4<T: Number>(copy T x, copy T y, copy T z, copy T w) {
+    return [x, y, z, w] as Vector<T, 4>;
+}
+
+// A place in space: three numbers and 1 in the last lane, so that a matrix that moves
+// things moves it. A direction (`vector3`) has 0 there and is only turned and scaled.
+public Vector<T, 4> point3<T: Number>(copy T x, copy T y, copy T z) {
+    return [x, y, z, T::one()] as Vector<T, 4>;
+}
+
+// A vector with 0 in every lane.
+private Vector<T, lanes> zeros<T: Number, const int lanes>() {
+    return [T::zero(); lanes] as Vector<T, lanes>;
+}
+
+// ----- what geometry asks of a vector -----
+
+extend<T: Real, const int lanes> Vector<T, lanes> {
+    // The lanes of both multiplied one by one and added up. For two directions of
+    // length 1 it is the cosine of the angle between them.
+    public T dot(ref self, ref Vector<T, lanes> other) {
+        mut T total = self[0] * other[0];
+        for (int i in 1..lanes) {
+            total = total + self[i] * other[i];
+        }
+        return total;
+    }
+
+    // The length, and the length times itself, which needs no root.
+    public T length_squared(ref self) {
+        return (ref self).dot(ref self);
+    }
+
+    public T length(ref self) {
+        return sqrt((ref self).length_squared());
+    }
+
+    // The same direction with length 1. A vector of length 0 has no direction: it
+    // stays a vector of zeros.
+    public Vector<T, lanes> normalize(ref self) {
+        T size = (ref self).length();
+        mut Vector<T, lanes> out = zeros::<T, lanes>();
+        if size == T::zero() {
+            return out;
+        }
+        T inverse = T::one() / size;
+        for (int i in 0..lanes) {
+            out[i] = self[i] * inverse;
+        }
+        return out;
+    }
+
+    // How far it is from here to `other`.
+    public T distance(ref self, ref Vector<T, lanes> other) {
+        mut T total = T::zero();
+        for (int i in 0..lanes) {
+            T step = other[i] - self[i];
+            total = total + step * step;
+        }
+        return sqrt(copy total);
+    }
+
+    // The vector that lies the part `t` of the way from here to `to`.
+    public Vector<T, lanes> lerp(ref self, ref Vector<T, lanes> to, copy T t) {
+        mut Vector<T, lanes> out = zeros::<T, lanes>();
+        for (int i in 0..lanes) {
+            out[i] = self[i] + (to[i] - self[i]) * t;
+        }
+        return out;
+    }
+
+    // This direction thrown back by a surface: `normal` stands on the surface and has
+    // length 1.
+    public Vector<T, lanes> reflect(ref self, ref Vector<T, lanes> normal) {
+        T twice = T::from_float(2.0) * (ref self).dot(ref normal);
+        mut Vector<T, lanes> out = zeros::<T, lanes>();
+        for (int i in 0..lanes) {
+            out[i] = self[i] - twice * normal[i];
+        }
+        return out;
+    }
+
+    // The angle between this direction and `other`, from 0 to `pi`. It is 0 if one of
+    // them has length 0.
+    public T angle_to(ref self, ref Vector<T, lanes> other) {
+        T sizes = (ref self).length() * (ref other).length();
+        if sizes == T::zero() {
+            return T::zero();
+        }
+        T cosine = (ref self).dot(ref other) / sizes;
+        return acos(clamp(copy cosine, -T::one(), T::one()));
+    }
+
+    // The direction that stands on both this one and `other`, by the first three
+    // lanes; the others are 0. Its length is the area the two span. For x and y it is
+    // z. A vector needs four lanes for it.
+    public Vector<T, lanes> cross(ref self, ref Vector<T, lanes> other) {
+        mut Vector<T, lanes> out = zeros::<T, lanes>();
+        out[0] = self[1] * other[2] - self[2] * other[1];
+        out[1] = self[2] * other[0] - self[0] * other[2];
+        out[2] = self[0] * other[1] - self[1] * other[0];
+        return out;
+    }
+}
+
+// ----- matrices -----
+
+// A square table of numbers, `size` rows by `size` columns: a change of the vectors
+// with `size` lanes. `size` is 2 or 4 (or 8); a matrix of 4 moves, turns and scales
+// places and directions in space. The numbers are kept column by column, each column
+// a vector: `columns[c][r]` is the number in row `r` of column `c`.
+public type Matrix<T, const int size> {
+    public Vector<T, size>[size] columns;
+}
+
+extend<T: Real, const int size> Matrix<T, size> {
+    // The matrix that changes nothing: 1 from the upper left to the lower right, 0
+    // everywhere else.
+    public Matrix<T, size> identity() {
+        mut Vector<T, size>[size] made = [zeros::<T, size>(); size];
+        for (int i in 0..size) {
+            made[i][i] = T::one();
+        }
+        return new Matrix<T, size>(copy made);
+    }
+
+    // The number in a row of a column, counted from 0.
+    public copy T get(ref self, copy int row, copy int column) {
+        return self.columns[column][row];
+    }
+
+    public void set(borrow self, copy int row, copy int column, copy T value) {
+        self.columns[column][row] = copy value;
+    }
+
+    // The vector after the change.
+    public Vector<T, size> transform(ref self, copy Vector<T, size> vector) {
+        mut Vector<T, size> out = zeros::<T, size>();
+        for (int k in 0..size) {
+            out = out + self.columns[k] * splat::<T, size>(copy vector[k]);
+        }
+        return out;
+    }
+
+    // Rows and columns changed places.
+    public Matrix<T, size> transpose(ref self) {
+        mut Vector<T, size>[size] made = [zeros::<T, size>(); size];
+        for (int c in 0..size) {
+            for (int r in 0..size) {
+                made[c][r] = copy self.columns[r][c];
+            }
+        }
+        return new Matrix<T, size>(copy made);
+    }
+
+    // By how much the change scales an area (size 2) or a volume: 0 if it flattens
+    // everything, negative if it mirrors.
+    public T determinant(ref self) {
+        mut Vector<T, size>[size] work = copy self.columns;
+        mut T result = T::one();
+        for (int at in 0..size) {
+            // The row from `at` down with the number furthest from zero in this column.
+            mut int pivot = copy at;
+            mut T best = abs(copy work[at][at]);
+            int below = at + 1;
+            for (int row in below..size) {
+                T here = abs(copy work[at][row]);
+                if best < here {
+                    best = copy here;
+                    pivot = copy row;
+                }
+            }
+            if best == T::zero() {
+                return T::zero();
+            }
+            if pivot != at {
+                for (int c in 0..size) {
+                    T kept = copy work[c][at];
+                    work[c][at] = copy work[c][pivot];
+                    work[c][pivot] = copy kept;
+                }
+                result = -result;
+            }
+            T head = copy work[at][at];
+            result = result * head;
+            for (int row in below..size) {
+                T factor = work[at][row] / head;
+                for (int c in at..size) {
+                    work[c][row] = work[c][row] - factor * work[c][at];
+                }
+            }
+        }
+        return result;
+    }
+
+    // The change that undoes this one, or `none` if there is none because this one
+    // flattens everything (its determinant is 0).
+    public Matrix<T, size>? inverse(ref self) {
+        mut Vector<T, size>[size] left = copy self.columns;
+        mut Vector<T, size>[size] right = [zeros::<T, size>(); size];
+        for (int i in 0..size) {
+            right[i][i] = T::one();
+        }
+        for (int at in 0..size) {
+            mut int pivot = copy at;
+            mut T best = abs(copy left[at][at]);
+            int below = at + 1;
+            for (int row in below..size) {
+                T here = abs(copy left[at][row]);
+                if best < here {
+                    best = copy here;
+                    pivot = copy row;
+                }
+            }
+            if best == T::zero() {
+                return none;
+            }
+            if pivot != at {
+                for (int c in 0..size) {
+                    T kept = copy left[c][at];
+                    left[c][at] = copy left[c][pivot];
+                    left[c][pivot] = copy kept;
+                    T other = copy right[c][at];
+                    right[c][at] = copy right[c][pivot];
+                    right[c][pivot] = copy other;
+                }
+            }
+            T shrink = T::one() / left[at][at];
+            for (int c in 0..size) {
+                left[c][at] = left[c][at] * shrink;
+                right[c][at] = right[c][at] * shrink;
+            }
+            for (int row in 0..size) {
+                if row == at {
+                    continue;
+                }
+                T factor = copy left[at][row];
+                if factor == T::zero() {
+                    continue;
+                }
+                for (int c in 0..size) {
+                    left[c][row] = left[c][row] - factor * left[c][at];
+                    right[c][row] = right[c][row] - factor * right[c][at];
+                }
+            }
+        }
+        return new Matrix<T, size>(copy right);
+    }
+}
+
+// `a * b`: the change that does `b` first and then `a`.
+extend<T: Real, const int size> Matrix<T, size> with Mul {
+    Matrix<T, size> mul(ref self, ref Matrix<T, size> other) {
+        mut Vector<T, size>[size] made = [zeros::<T, size>(); size];
+        for (int c in 0..size) {
+            mut Vector<T, size> column = zeros::<T, size>();
+            for (int k in 0..size) {
+                column = column + self.columns[k] * splat::<T, size>(copy other.columns[c][k]);
+            }
+            made[c] = copy column;
+        }
+        return new Matrix<T, size>(copy made);
+    }
+}
+
+// A matrix of 4 from its sixteen numbers, written row by row as on paper.
+private Matrix<T, 4> rows4<T: Real>(copy T[16] m) {
+    mut Vector<T, 4>[4] made = [zeros::<T, 4>(); 4];
+    for (int c in 0..4) {
+        for (int r in 0..4) {
+            made[c][r] = copy m[r * 4 + c];
+        }
+    }
+    return new Matrix<T, 4>(copy made);
+}
+
+// ----- the changes of space -----
+
+// Moves everything by the first three lanes of `offset`.
+public Matrix<T, 4> translation<T: Real>(copy Vector<T, 4> offset) {
+    T o = T::zero();
+    T l = T::one();
+    return rows4::<T>([
+        l, o, o, offset[0],
+        o, l, o, offset[1],
+        o, o, l, offset[2],
+        o, o, o, l]);
+}
+
+// Makes everything larger or smaller along each axis, by the first three lanes of
+// `factors`.
+public Matrix<T, 4> scaling<T: Real>(copy Vector<T, 4> factors) {
+    T o = T::zero();
+    return rows4::<T>([
+        factors[0], o, o, o,
+        o, factors[1], o, o,
+        o, o, factors[2], o,
+        o, o, o, T::one()]);
+}
+
+// Turns everything about the x, the y or the z axis.
+public Matrix<T, 4> rotation_x<T: Real>(copy T angle) {
+    T o = T::zero();
+    T l = T::one();
+    T c = cos(copy angle);
+    T s = sin(copy angle);
+    return rows4::<T>([
+        l, o, o, o,
+        o, c, -s, o,
+        o, s, c, o,
+        o, o, o, l]);
+}
+
+public Matrix<T, 4> rotation_y<T: Real>(copy T angle) {
+    T o = T::zero();
+    T l = T::one();
+    T c = cos(copy angle);
+    T s = sin(copy angle);
+    return rows4::<T>([
+        c, o, s, o,
+        o, l, o, o,
+        -s, o, c, o,
+        o, o, o, l]);
+}
+
+public Matrix<T, 4> rotation_z<T: Real>(copy T angle) {
+    T o = T::zero();
+    T l = T::one();
+    T c = cos(copy angle);
+    T s = sin(copy angle);
+    return rows4::<T>([
+        c, -s, o, o,
+        s, c, o, o,
+        o, o, l, o,
+        o, o, o, l]);
+}
+
+// Turns everything about `axis`, a direction of any length but 0.
+public Matrix<T, 4> rotation<T: Real>(copy Vector<T, 4> axis, copy T angle) {
+    Vector<T, 4> n = (ref axis).normalize();
+    T x = copy n[0];
+    T y = copy n[1];
+    T z = copy n[2];
+    T o = T::zero();
+    T c = cos(copy angle);
+    T s = sin(copy angle);
+    T t = T::one() - c;
+    return rows4::<T>([
+        t * x * x + c, t * x * y - s * z, t * x * z + s * y, o,
+        t * x * y + s * z, t * y * y + c, t * y * z - s * x, o,
+        t * x * z - s * y, t * y * z + s * x, t * z * z + c, o,
+        o, o, o, T::one()]);
+}
+
+// The view of a camera that stands at `eye` and looks at `target`, with `up` saying
+// which way is up for it: the change from the world to what the camera sees, in which
+// the camera is at the middle and looks along -z.
+public Matrix<T, 4> look_at<T: Real>(copy Vector<T, 4> eye, copy Vector<T, 4> target, copy Vector<T, 4> up) {
+    Vector<T, 4> ahead_long = target - eye;
+    Vector<T, 4> ahead = (ref ahead_long).normalize();
+    Vector<T, 4> side_long = (ref ahead).cross(ref up);
+    Vector<T, 4> side = (ref side_long).normalize();
+    Vector<T, 4> above = (ref side).cross(ref ahead);
+    T o = T::zero();
+    return rows4::<T>([
+        side[0], side[1], side[2], -(ref side).dot(ref eye),
+        above[0], above[1], above[2], -(ref above).dot(ref eye),
+        -ahead[0], -ahead[1], -ahead[2], (ref ahead).dot(ref eye),
+        o, o, o, T::one()]);
+}
+
+// What a camera sees, with things further away drawn smaller. `fov_y` is the angle
+// from the lower to the upper edge of the picture, `aspect` its width divided by its
+// height, and `near` and `far` how close and how far things can be, both above 0.
+// A place the camera sees ends up from -1 to 1 on every axis once it is divided by its
+// last lane.
+public Matrix<T, 4> perspective<T: Real>(copy T fov_y, copy T aspect, copy T near, copy T far) {
+    T o = T::zero();
+    T two = T::from_float(2.0);
+    T f = T::one() / tan(fov_y / two);
+    T depth = near - far;
+    return rows4::<T>([
+        f / aspect, o, o, o,
+        o, f, o, o,
+        o, o, (far + near) / depth, two * far * near / depth,
+        o, o, -T::one(), o]);
+}
+
+// What a camera sees without things getting smaller with distance: the box from
+// `left` to `right`, `bottom` to `top` and `near` to `far` in front of it ends up
+// from -1 to 1 on every axis.
+public Matrix<T, 4> orthographic<T: Real>(copy T left, copy T right, copy T bottom, copy T top, copy T near, copy T far) {
+    T o = T::zero();
+    T two = T::from_float(2.0);
+    T width = right - left;
+    T height = top - bottom;
+    T depth = far - near;
+    return rows4::<T>([
+        two / width, o, o, -(right + left) / width,
+        o, two / height, o, -(top + bottom) / height,
+        o, o, -two / depth, -(far + near) / depth,
+        o, o, o, T::one()]);
+}
+
+// ----- quaternions -----
+
+// A turn in space as four numbers: smaller than a matrix, quick to put one after the
+// other, and the way to go smoothly from one turn to another. A turn has length 1;
+// `normalize` brings one back to that after many steps.
+public type Quaternion<T> {
+    public T x;
+    public T y;
+    public T z;
+    public T w;
+}
+
+extend<T: Real> Quaternion<T> {
+    // The turn that turns nothing.
+    public Quaternion<T> identity() {
+        return new Quaternion<T>(T::zero(), T::zero(), T::zero(), T::one());
+    }
+
+    // The turn by `angle` about `axis`, a direction of any length but 0.
+    public Quaternion<T> from_axis_angle(copy Vector<T, 4> axis, copy T angle) {
+        Vector<T, 4> n = (ref axis).normalize();
+        T half = angle / T::from_float(2.0);
+        T s = sin(copy half);
+        return new Quaternion<T>(n[0] * s, n[1] * s, n[2] * s, cos(copy half));
+    }
+
+    // The turn about the x axis by `x`, then about the y axis by `y`, then about the z
+    // axis by `z`, each axis that of the world.
+    public Quaternion<T> from_euler(copy T x, copy T y, copy T z) {
+        T two = T::from_float(2.0);
+        T cx = cos(x / two);
+        T sx = sin(x / two);
+        T cy = cos(y / two);
+        T sy = sin(y / two);
+        T cz = cos(z / two);
+        T sz = sin(z / two);
+        return new Quaternion<T>(
+            sx * cy * cz - cx * sy * sz,
+            cx * sy * cz + sx * cy * sz,
+            cx * cy * sz - sx * sy * cz,
+            cx * cy * cz + sx * sy * sz);
+    }
+
+    // The three angles `from_euler` takes, in the first three lanes. The angle about y
+    // lies from `-pi / 2` to `pi / 2`.
+    public Vector<T, 4> to_euler(ref self) {
+        T l = T::one();
+        T two = T::from_float(2.0);
+        T about_x = atan2(two * (self.w * self.x + self.y * self.z), l - two * (self.x * self.x + self.y * self.y));
+        T about_y = asin(clamp(two * (self.w * self.y - self.z * self.x), -l, copy l));
+        T about_z = atan2(two * (self.w * self.z + self.x * self.y), l - two * (self.y * self.y + self.z * self.z));
+        return [about_x, about_y, about_z, T::zero()] as Vector<T, 4>;
+    }
+
+    public T dot(ref self, ref Quaternion<T> other) {
+        return self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w;
+    }
+
+    public T length(ref self) {
+        return sqrt((ref self).dot(ref self));
+    }
+
+    // The same turn with length 1; the turn that turns nothing for one of length 0.
+    public Quaternion<T> normalize(ref self) {
+        T size = (ref self).length();
+        if size == T::zero() {
+            return new Quaternion<T>(T::zero(), T::zero(), T::zero(), T::one());
+        }
+        T inverse = T::one() / size;
+        return new Quaternion<T>(self.x * inverse, self.y * inverse, self.z * inverse, self.w * inverse);
+    }
+
+    // The turn the other way round, for a turn of length 1.
+    public Quaternion<T> conjugate(ref self) {
+        return new Quaternion<T>(-self.x, -self.y, -self.z, copy self.w);
+    }
+
+    // The turn that undoes this one, for any length but 0.
+    public Quaternion<T> inverse(ref self) {
+        T squared = (ref self).dot(ref self);
+        if squared == T::zero() {
+            return new Quaternion<T>(T::zero(), T::zero(), T::zero(), T::one());
+        }
+        T scale = T::one() / squared;
+        return new Quaternion<T>(-self.x * scale, -self.y * scale, -self.z * scale, self.w * scale);
+    }
+
+    // The same turn as a matrix.
+    public Matrix<T, 4> to_matrix(ref self) {
+        T o = T::zero();
+        T l = T::one();
+        T two = T::from_float(2.0);
+        T xx = self.x * self.x;
+        T yy = self.y * self.y;
+        T zz = self.z * self.z;
+        T xy = self.x * self.y;
+        T xz = self.x * self.z;
+        T yz = self.y * self.z;
+        T xw = self.x * self.w;
+        T yw = self.y * self.w;
+        T zw = self.z * self.w;
+        return rows4::<T>([
+            l - two * (yy + zz), two * (xy - zw), two * (xz + yw), o,
+            two * (xy + zw), l - two * (xx + zz), two * (yz - xw), o,
+            two * (xz - yw), two * (yz + xw), l - two * (xx + yy), o,
+            o, o, o, l]);
+    }
+
+    // A direction or place after the turn. The last lane stays as it is.
+    public Vector<T, 4> rotate(ref self, copy Vector<T, 4> vector) {
+        T two = T::from_float(2.0);
+        Vector<T, 4> axis = [self.x, self.y, self.z, T::zero()] as Vector<T, 4>;
+        Vector<T, 4> once = (ref axis).cross(ref vector);
+        Vector<T, 4> again = (ref axis).cross(ref once);
+        mut Vector<T, 4> out = copy vector;
+        for (int i in 0..3) {
+            out[i] = vector[i] + two * (self.w * once[i] + again[i]);
+        }
+        return out;
+    }
+
+    // The turn the part `t` of the way from this one to `to`, straight through and
+    // brought back to length 1: quick, and close to `slerp` for turns that are near
+    // each other.
+    public Quaternion<T> nlerp(ref self, ref Quaternion<T> to, copy T t) {
+        // Of the two ways round, the short one.
+        mut T side = T::one();
+        if (ref self).dot(ref to) < T::zero() {
+            side = -side;
+        }
+        T keep = T::one() - t;
+        Quaternion<T> mixed = new Quaternion<T>(
+            self.x * keep + to.x * side * t,
+            self.y * keep + to.y * side * t,
+            self.z * keep + to.z * side * t,
+            self.w * keep + to.w * side * t);
+        return (ref mixed).normalize();
+    }
+
+    // The turn the part `t` of the way from this one to `to`, at an even speed. Both
+    // have length 1.
+    public Quaternion<T> slerp(ref self, ref Quaternion<T> to, copy T t) {
+        mut T cosine = (ref self).dot(ref to);
+        mut T side = T::one();
+        if cosine < T::zero() {
+            cosine = -cosine;
+            side = -side;
+        }
+        // Nearly the same turn: the straight way is as good, and divides by nothing small.
+        if cosine > T::from_float(0.9995) {
+            return (ref self).nlerp(ref to, copy t);
+        }
+        T angle = acos(copy cosine);
+        T sine = sin(copy angle);
+        T keep = sin((T::one() - t) * angle) / sine;
+        T take = sin(t * angle) / sine * side;
+        return new Quaternion<T>(
+            self.x * keep + to.x * take,
+            self.y * keep + to.y * take,
+            self.z * keep + to.z * take,
+            self.w * keep + to.w * take);
+    }
+}
+
+// `a * b`: the turn `b` first and then the turn `a`.
+extend<T: Real> Quaternion<T> with Mul {
+    Quaternion<T> mul(ref self, ref Quaternion<T> other) {
+        return new Quaternion<T>(
+            self.w * other.x + self.x * other.w + self.y * other.z - self.z * other.y,
+            self.w * other.y - self.x * other.z + self.y * other.w + self.z * other.x,
+            self.w * other.z + self.x * other.y - self.y * other.x + self.z * other.w,
+            self.w * other.w - self.x * other.x - self.y * other.y - self.z * other.z);
+    }
+}

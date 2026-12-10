@@ -1,4 +1,11 @@
 // `std::time`: the clock.
+//
+// Two clocks. The time of day says when something is: it is counted from the start
+// of 1970, has a date, and jumps when the clock of the machine is set. The clock that
+// only goes forward says how long something took: `Instant`, `Stopwatch` and
+// `steady_us` read it. A length of time is a `Duration`.
+
+import std::string;
 
 private extern "C" {
     int32 time_now(copy ptr<uint8> spec, copy int32 base) as "timespec_get" windows "_timespec64_get";
@@ -8,25 +15,37 @@ private extern "C" {
     int32 win_counter(copy ptr<int> ticks) as "QueryPerformanceCounter";
     int32 win_frequency(copy ptr<int> ticks) as "QueryPerformanceFrequency";
     int32 steady_now(copy int32 clock, copy ptr<uint8> spec) as "clock_gettime";
+    // The time of day where the machine stands, as the parts of a date. Windows takes
+    // the two the other way round.
+    int32 win_local_parts(copy ptr<uint8> parts, copy ptr<int> seconds) as "_localtime64_s";
+    ptr<uint8> local_parts(copy ptr<int> seconds, copy ptr<uint8> parts) as "localtime_r";
+    // Sleeps for seconds and nanoseconds, on the systems that are not Windows.
+    int32 short_sleep(copy ptr<uint8> wanted, copy ptr<uint8> left) as "nanosleep";
+    // Lets another thread run.
+    int32 yield_now() as "sched_yield" windows "SwitchToThread";
 }
 
 // Milliseconds since the start of 1970.
 public int now_ms() {
-    // The C library fills in 64 bits of seconds, then the nanoseconds.
-    ptr<uint8> spec = hkl_mem_alloc(16);
-    unsafe {
-        time_now(copy spec, 1);
-    }
-    int seconds = unsafe { (spec as ptr<int>)[0]; };
-    int32 nanos = unsafe { (spec as ptr<int32>)[2]; };
-    hkl_mem_free(copy spec);
-    return seconds * 1000 + (nanos as int) / 1000000;
+    return now_ns() / 1000000;
 }
 
-// Microseconds on a clock that only goes forward, counted from some moment in the
-// past. Only the difference between two calls means something: how long the work
-// between them took. Unlike `now_ms`, it does not jump when the time of day is set.
-public int steady_us() {
+// Nanoseconds since the start of 1970, as exact as the system has them.
+public int now_ns() {
+    // The C library fills in 64 bits of seconds, then the nanoseconds.
+    mut int[2] spec = [0; 2];
+    ptr<uint8> place = ((borrow spec) as ptr<int[2]>) as ptr<uint8>;
+    unsafe {
+        time_now(copy place, 1);
+    }
+    int seconds = unsafe { (place as ptr<int>)[0]; };
+    int32 nanos = unsafe { (place as ptr<int32>)[2]; };
+    return seconds * 1000000000 + (nanos as int);
+}
+
+// Nanoseconds on the clock that only goes forward, counted from some moment in the
+// past.
+private int steady_ns() {
     if on_windows() {
         mut int ticks = 0;
         mut int frequency = 1;
@@ -35,7 +54,7 @@ public int steady_us() {
             win_frequency((borrow frequency) as ptr<int>);
         }
         // In two parts, so that the multiplication cannot overflow.
-        return (ticks / frequency) * 1000000 + ((ticks % frequency) * 1000000) / frequency;
+        return (ticks / frequency) * 1000000000 + ((ticks % frequency) * 1000000000) / frequency;
     }
     // The number of the clock: `CLOCK_MONOTONIC` is 1 on Linux and 6 on macOS.
     int32 monotonic = if on_macos() { 6; } else { 1; };
@@ -44,7 +63,14 @@ public int steady_us() {
     unsafe {
         steady_now(copy monotonic, ((borrow spec) as ptr<int[2]>) as ptr<uint8>);
     }
-    return spec[0] * 1000000 + spec[1] / 1000;
+    return spec[0] * 1000000000 + spec[1];
+}
+
+// Microseconds on a clock that only goes forward, counted from some moment in the
+// past. Only the difference between two calls means something: how long the work
+// between them took. Unlike `now_ms`, it does not jump when the time of day is set.
+public int steady_us() {
+    return steady_ns() / 1000;
 }
 
 // Milliseconds of processor time this program has used so far. The difference
@@ -65,4 +91,553 @@ public void! pause(copy int milliseconds) {
         return Error::Cancelled;
     }
     return;
+}
+
+// ----- lengths of time -----
+
+// A length of time, counted in nanoseconds: enough for 292 years either way. It can
+// be negative, as the difference of two times can. Two are added with `+`, taken
+// apart with `-` and compared with `<` and `==`.
+public type Duration {
+    private int count;
+}
+
+extend Duration {
+    public Duration seconds(copy int count) {
+        return Duration { count = count * 1000000000; };
+    }
+
+    public Duration milliseconds(copy int count) {
+        return Duration { count = count * 1000000; };
+    }
+
+    public Duration microseconds(copy int count) {
+        return Duration { count = count * 1000; };
+    }
+
+    public Duration nanoseconds(copy int count) {
+        return Duration { count = copy count; };
+    }
+
+    // From seconds with a part behind the point: `Duration::seconds_float(0.25)`.
+    public Duration seconds_float(copy float count) {
+        return Duration { count = (count * 1000000000.0) as int; };
+    }
+
+    // No time at all.
+    public Duration zero() {
+        return Duration { count = 0; };
+    }
+
+    // The whole length in seconds, with the part behind the point: what a game
+    // multiplies its speeds with.
+    public float as_seconds(ref self) {
+        return (self.count as float) / 1000000000.0;
+    }
+
+    // The length in whole seconds, milliseconds, microseconds or nanoseconds; what
+    // is left over is cut off.
+    public int whole_seconds(ref self) {
+        return self.count / 1000000000;
+    }
+
+    public int whole_milliseconds(ref self) {
+        return self.count / 1000000;
+    }
+
+    public int whole_microseconds(ref self) {
+        return self.count / 1000;
+    }
+
+    public int whole_nanoseconds(ref self) {
+        return self.count;
+    }
+
+    public bool is_zero(ref self) {
+        return self.count == 0;
+    }
+
+    public bool is_negative(ref self) {
+        return self.count < 0;
+    }
+
+    // This length `factor` times.
+    public Duration times(ref self, copy int factor) {
+        return Duration { count = self.count * factor; };
+    }
+
+    // This length times a number with a part behind the point: half of it, or a game
+    // that runs slower.
+    public Duration scaled(ref self, copy float factor) {
+        return Duration { count = ((self.count as float) * factor) as int; };
+    }
+}
+
+extend Duration with Add {
+    Duration add(ref self, ref Duration other) {
+        return Duration { count = self.count + other.count; };
+    }
+}
+
+extend Duration with Sub {
+    Duration sub(ref self, ref Duration other) {
+        return Duration { count = self.count - other.count; };
+    }
+}
+
+extend Duration with Neg {
+    Duration negate(ref self) {
+        return Duration { count = 0 - self.count; };
+    }
+}
+
+extend Duration with Ordered {
+    bool less(ref self, ref Duration other) {
+        return self.count < other.count;
+    }
+}
+
+// The digits of `value`, with zeros in front up to `width` digits. For a number that
+// is not negative.
+private void push_padded(borrow String out, copy int value, copy int width) {
+    mut int unit = 1;
+    for (int i in 1..width) {
+        unit = unit * 10;
+    }
+    mut int left = copy value;
+    // What does not fit the width is written in full.
+    if left >= unit * 10 {
+        (borrow out).push_int(left / (unit * 10));
+        left = left % (unit * 10);
+    }
+    while unit > 0 {
+        (borrow out).push_byte((48 + left / unit) as uint8);
+        left = left % unit;
+        unit = unit / 10;
+    }
+}
+
+// A point and the part of a second behind it, without the zeros at the end; nothing
+// for no part.
+private void push_fraction(borrow String out, copy int nanoseconds) {
+    if nanoseconds <= 0 {
+        return;
+    }
+    (borrow out).push_str(".");
+    mut int left = copy nanoseconds;
+    mut int unit = 100000000;
+    while left > 0 && unit > 0 {
+        (borrow out).push_byte((48 + left / unit) as uint8);
+        left = left % unit;
+        unit = unit / 10;
+    }
+}
+
+// A `Duration` is written in seconds: `1.5s`, `0.016s`, `-2s`.
+extend Duration with Show {
+    void show(ref self, borrow String out) {
+        mut int left = copy self.count;
+        if left < 0 {
+            (borrow out).push_str("-");
+            left = 0 - left;
+        }
+        (borrow out).push_int(left / 1000000000);
+        push_fraction(borrow out, left % 1000000000);
+        (borrow out).push_str("s");
+    }
+}
+
+// ----- the clock that only goes forward -----
+
+// A moment on the clock that only goes forward. It says nothing about the time of
+// day; what two of them are apart says how long something took. A later one is
+// never before an earlier one, also when the clock of the machine is set meanwhile.
+public type Instant {
+    private int count;
+}
+
+extend Instant {
+    // This moment.
+    public Instant now() {
+        return Instant { count = steady_ns(); };
+    }
+
+    // How long ago this moment was.
+    public Duration elapsed(ref self) {
+        return Duration::nanoseconds(steady_ns() - self.count);
+    }
+
+    // How long after `earlier` this moment is; negative if it is before it.
+    public Duration since(ref self, ref Instant earlier) {
+        return Duration::nanoseconds(self.count - earlier.count);
+    }
+
+    // The moment this long after this one.
+    public Instant after(ref self, copy Duration time) {
+        return Instant { count = self.count + time.count; };
+    }
+}
+
+extend Instant with Ordered {
+    bool less(ref self, ref Instant other) {
+        return self.count < other.count;
+    }
+}
+
+// Measures time from when it was started, and from lap to lap. In a game, `lap()`
+// once a frame gives the time the last frame took.
+public type Stopwatch {
+    private Instant started;
+    private Instant lapped;
+}
+
+extend Stopwatch {
+    // A stopwatch that runs from now.
+    public Stopwatch start() {
+        Instant now = Instant::now();
+        return Stopwatch { started = copy now; lapped = copy now; };
+    }
+
+    // The time since it was started.
+    public Duration elapsed(ref self) {
+        return (ref self.started).elapsed();
+    }
+
+    // The time since the last lap, or since the start for the first one; the next lap
+    // begins here.
+    public Duration lap(borrow self) {
+        Instant now = Instant::now();
+        Duration taken = (ref now).since(ref self.lapped);
+        self.lapped = copy now;
+        return taken;
+    }
+
+    // Starts it anew, and gives the time it had run.
+    public Duration restart(borrow self) {
+        Instant now = Instant::now();
+        Duration taken = (ref now).since(ref self.started);
+        self.started = copy now;
+        self.lapped = copy now;
+        return taken;
+    }
+}
+
+// Waits for this long, as exactly as the system allows, and never shorter. The last
+// part of the wait is spent looking at the clock (the last 16 milliseconds on
+// Windows, whose sleep is only that exact; 2 elsewhere), so a wait once a frame costs
+// some processor time. A task that is asked to stop while it waits comes back at once
+// with `Error::Cancelled`.
+public void! pause_for(copy Duration time) {
+    int wanted = copy time.count;
+    if wanted <= 0 {
+        return;
+    }
+    int until = steady_ns() + wanted;
+    int margin = if on_windows() { 16000000; } else { 2000000; };
+    int rough = (wanted - margin) / 1000000;
+    if rough > 0 {
+        if !hkl_pause(copy rough) {
+            return Error::Cancelled;
+        }
+    }
+    mut int left = until - steady_ns();
+    while left > 0 {
+        if hkl_cancelled() {
+            return Error::Cancelled;
+        }
+        if on_windows() {
+            unsafe {
+                yield_now();
+            }
+        } else {
+            // Seconds, then nanoseconds: never more than a millisecond at a time, to
+            // find out soon when the task is asked to stop.
+            mut int[2] spec = [0; 2];
+            spec[1] = if left > 1000000 { 1000000; } else { left; };
+            unsafe {
+                short_sleep(((borrow spec) as ptr<int[2]>) as ptr<uint8>, 0 as ptr<uint8>);
+            }
+        }
+        left = until - steady_ns();
+    }
+    return;
+}
+
+// ----- dates -----
+
+// `a / b`, rounded down also for a negative `a`: the day a second before 1970 is in.
+private int floor_div(copy int a, copy int b) {
+    mut int result = a / b;
+    if a % b != 0 && (a < 0) != (b < 0) {
+        result -= 1;
+    }
+    return result;
+}
+
+// Whether the year has a 29th of February.
+public bool is_leap_year(copy int year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+// How many days the month (1 to 12) of that year has; 0 for a month there is not.
+public int days_in_month(copy int year, copy int month) {
+    if month < 1 || month > 12 {
+        return 0;
+    }
+    if month == 2 {
+        if is_leap_year(copy year) {
+            return 29;
+        }
+        return 28;
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30;
+    }
+    return 31;
+}
+
+// The days from the 1st of January 1970 to a date of the calendar in use today (the
+// Gregorian one, also for the years before it was made); negative before 1970. The
+// month is 1 to 12. Worked out in whole numbers, the same on every system.
+public int days_from_date(copy int year, copy int month, copy int day) {
+    // The year begins in March here, so that the day a leap year adds is its last.
+    int y = if month <= 2 { year - 1; } else { year + 0; };
+    int era = floor_div(copy y, 400);
+    int year_of_era = y - era * 400;
+    int month_from_march = if month > 2 { month - 3; } else { month + 9; };
+    int day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    int day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
+}
+
+// The date that is this many days after the 1st of January 1970: year, month (1 to
+// 12) and day.
+public (int, int, int) date_from_days(copy int days) {
+    int shifted = days + 719468;
+    int era = floor_div(copy shifted, 146097);
+    int day_of_era = shifted - era * 146097;
+    int year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    int day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    int month_from_march = (5 * day_of_year + 2) / 153;
+    int day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    int month = if month_from_march < 10 { month_from_march + 3; } else { month_from_march - 9; };
+    mut int year = year_of_era + era * 400;
+    if month <= 2 {
+        year += 1;
+    }
+    return (copy year, copy month, copy day);
+}
+
+// A day of the week.
+public enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+extend Weekday with Show {
+    void show(ref self, borrow String out) {
+        str name = switch by self {
+            Weekday::Monday => "Monday",
+            Weekday::Tuesday => "Tuesday",
+            Weekday::Wednesday => "Wednesday",
+            Weekday::Thursday => "Thursday",
+            Weekday::Friday => "Friday",
+            Weekday::Saturday => "Saturday",
+            Weekday::Sunday => "Sunday",
+        };
+        (borrow out).push_str(ref name);
+    }
+}
+
+// The day of the week of the day that is this many days after the 1st of January
+// 1970, which was a Thursday.
+public Weekday weekday_of_days(copy int days) {
+    int index = (days + 3) - floor_div(days + 3, 7) * 7;
+    return switch by index {
+        0 => Weekday::Monday,
+        1 => Weekday::Tuesday,
+        2 => Weekday::Wednesday,
+        3 => Weekday::Thursday,
+        4 => Weekday::Friday,
+        5 => Weekday::Saturday,
+        default => Weekday::Sunday,
+    };
+}
+
+// How many seconds the clocks where the machine stands are ahead of UTC at this
+// moment (seconds since 1970): 3600 in Berlin in winter, negative west of Greenwich.
+// The system knows the rules of summer time; 0 if it cannot say.
+public int local_offset(copy int unix_seconds) {
+    // The parts of the date as the C library has them: nine numbers of 32 bits
+    // (seconds, minutes, hours, day, month from 0, year from 1900, ...).
+    mut int[8] room = [0; 8];
+    ptr<uint8> parts = ((borrow room) as ptr<int[8]>) as ptr<uint8>;
+    mut int seconds = copy unix_seconds;
+    mut bool known = false;
+    if on_windows() {
+        known = unsafe { win_local_parts(copy parts, (borrow seconds) as ptr<int>) == 0; };
+    } else {
+        known = unsafe { (local_parts((borrow seconds) as ptr<int>, copy parts) as int) != 0; };
+    }
+    if !known {
+        return 0;
+    }
+    ptr<int32> fields = parts as ptr<int32>;
+    int second = unsafe { fields[0] as int; };
+    int minute = unsafe { fields[1] as int; };
+    int hour = unsafe { fields[2] as int; };
+    int day = unsafe { fields[3] as int; };
+    int month = unsafe { (fields[4] as int) + 1; };
+    int year = unsafe { (fields[5] as int) + 1900; };
+    int local = days_from_date(copy year, copy month, copy day) * 86400 + hour * 3600 + minute * 60 + second;
+    return local - unix_seconds;
+}
+
+// A moment as a date and a time of day. `offset` says how many seconds its clock is
+// ahead of UTC: 0 for UTC itself. All fields can be read and set; `is_valid` says
+// whether they name a moment that exists.
+public type DateTime {
+    public int year;
+    // 1 to 12.
+    public int month;
+    // 1 to 31.
+    public int day;
+    // 0 to 23.
+    public int hour;
+    // 0 to 59.
+    public int minute;
+    // 0 to 59. There are no leap seconds here, as in the seconds since 1970.
+    public int second;
+    // 0 to 999999999.
+    public int nanosecond;
+    // Seconds ahead of UTC.
+    public int offset;
+}
+
+extend DateTime {
+    // The date and time in UTC of this many seconds since the start of 1970, negative
+    // for moments before it.
+    public DateTime from_unix(copy int seconds) {
+        return DateTime::from_unix_at(copy seconds, 0);
+    }
+
+    // The same moment on a clock that is `offset` seconds ahead of UTC.
+    public DateTime from_unix_at(copy int seconds, copy int offset) {
+        int shifted = seconds + offset;
+        int days = floor_div(copy shifted, 86400);
+        int rest = shifted - days * 86400;
+        (int, int, int) date = date_from_days(copy days);
+        return new DateTime(copy date.0, copy date.1, copy date.2, rest / 3600, (rest % 3600) / 60, rest % 60, 0, copy offset);
+    }
+
+    // Now, in UTC.
+    public DateTime now_utc() {
+        int now = now_ns();
+        int seconds = floor_div(copy now, 1000000000);
+        mut DateTime made = DateTime::from_unix_at(copy seconds, 0);
+        made.nanosecond = now - seconds * 1000000000;
+        return made;
+    }
+
+    // Now, on the clock where the machine stands.
+    public DateTime now_local() {
+        int now = now_ns();
+        int seconds = floor_div(copy now, 1000000000);
+        mut DateTime made = DateTime::from_unix_at(copy seconds, local_offset(copy seconds));
+        made.nanosecond = now - seconds * 1000000000;
+        return made;
+    }
+
+    // The seconds since the start of 1970 (in UTC) of this moment. Fields out of
+    // their range carry over: the 32nd of January is the 1st of February.
+    public int to_unix(ref self) {
+        int days = days_from_date(copy self.year, copy self.month, copy self.day);
+        return days * 86400 + self.hour * 3600 + self.minute * 60 + self.second - self.offset;
+    }
+
+    // The same moment on another clock.
+    public DateTime at_offset(ref self, copy int offset) {
+        mut DateTime made = DateTime::from_unix_at((ref self).to_unix(), copy offset);
+        made.nanosecond = copy self.nanosecond;
+        return made;
+    }
+
+    // The moment this long after this one, on the same clock.
+    public DateTime after(ref self, copy Duration time) {
+        int total = self.nanosecond + time.count;
+        int carried = floor_div(copy total, 1000000000);
+        mut DateTime made = DateTime::from_unix_at((ref self).to_unix() + carried, copy self.offset);
+        made.nanosecond = total - carried * 1000000000;
+        return made;
+    }
+
+    // How long after `earlier` this moment is; negative if it is before it.
+    public Duration since(ref self, ref DateTime earlier) {
+        int seconds = (ref self).to_unix() - (ref earlier).to_unix();
+        return Duration::nanoseconds(seconds * 1000000000 + self.nanosecond - earlier.nanosecond);
+    }
+
+    public Weekday weekday(ref self) {
+        return weekday_of_days(days_from_date(copy self.year, copy self.month, copy self.day));
+    }
+
+    // The day in its year: 1 for the 1st of January.
+    public int day_of_year(ref self) {
+        return days_from_date(copy self.year, copy self.month, copy self.day) - days_from_date(copy self.year, 1, 1) + 1;
+    }
+
+    // Whether the fields name a date and a time that exist.
+    public bool is_valid(ref self) {
+        if self.month < 1 || self.month > 12 || self.day < 1 || self.day > days_in_month(copy self.year, copy self.month) {
+            return false;
+        }
+        if self.hour < 0 || self.hour > 23 || self.minute < 0 || self.minute > 59 || self.second < 0 || self.second > 59 {
+            return false;
+        }
+        return self.nanosecond >= 0 && self.nanosecond < 1000000000;
+    }
+}
+
+// A `DateTime` is written the way ISO 8601 says: `2038-01-19T03:14:08Z` for UTC,
+// `2024-06-01T14:30:00+02:00` for a clock ahead of it, and a part of the second only
+// if there is one: `...T03:14:08.25Z`.
+extend DateTime with Show {
+    void show(ref self, borrow String out) {
+        if self.year < 0 {
+            (borrow out).push_str("-");
+            push_padded(borrow out, 0 - self.year, 4);
+        } else {
+            push_padded(borrow out, copy self.year, 4);
+        }
+        (borrow out).push_str("-");
+        push_padded(borrow out, copy self.month, 2);
+        (borrow out).push_str("-");
+        push_padded(borrow out, copy self.day, 2);
+        (borrow out).push_str("T");
+        push_padded(borrow out, copy self.hour, 2);
+        (borrow out).push_str(":");
+        push_padded(borrow out, copy self.minute, 2);
+        (borrow out).push_str(":");
+        push_padded(borrow out, copy self.second, 2);
+        push_fraction(borrow out, copy self.nanosecond);
+        if self.offset == 0 {
+            (borrow out).push_str("Z");
+            return;
+        }
+        mut int minutes = self.offset / 60;
+        if minutes < 0 {
+            (borrow out).push_str("-");
+            minutes = 0 - minutes;
+        } else {
+            (borrow out).push_str("+");
+        }
+        push_padded(borrow out, minutes / 60, 2);
+        (borrow out).push_str(":");
+        push_padded(borrow out, minutes % 60, 2);
+    }
 }

@@ -1,0 +1,48 @@
+// The generator of std::random gives the numbers of the reference: xoshiro256** 1.0
+// with its four starting numbers from splitmix64, as the C code of Blackman and Vigna
+// (prng.di.unimi.it) gives them. That code prints, for the seeds below:
+//
+//   seed 0: 11091344671253066420 13793997310169335082 1900383378846508768 7684712102626143532
+//   seed 1: 12966619160104079557 9600361134598540522 10590380919521690900 7218738570589545383
+//   seed 42: 1546998764402558742 6990951692964543102 12544586762248559009 17057574109182124193
+//   seed 18446744073709551615: 10328197420357168392 14156678507024973869 9357971779955476126 13791585006304312367
+//   after jump() from seed 42: 5766981335298035530 13414075677763163907 6818771422820058410
+import std::io;
+import std::string;
+import std::random;
+
+void first(copy uint64 seed) {
+    mut Random random = new Random(copy seed);
+    uint64 a = (borrow random).next();
+    uint64 b = (borrow random).next();
+    uint64 c = (borrow random).next();
+    uint64 d = (borrow random).next();
+    println(ref format "seed {seed}: {a} {b} {c} {d}");
+}
+
+int main() {
+    first(0);
+    first(1);
+    first(42);
+    first(0xffffffffffffffff);
+
+    // A split goes on where the generator stood, and the generator itself jumps.
+    mut Random parent = new Random(42);
+    mut Random child = (borrow parent).split();
+    uint64 a = (borrow child).next();
+    uint64 b = (borrow child).next();
+    println(ref format "the split: {a} {b}");
+    uint64 c = (borrow parent).next();
+    uint64 d = (borrow parent).next();
+    uint64 e = (borrow parent).next();
+    println(ref format "after the jump: {c} {d} {e}");
+
+    // A copy gives the same numbers as the one it was copied from.
+    mut Random one = new Random(7);
+    (borrow one).next();
+    mut Random two = copy one;
+    uint64 from_one = (borrow one).next();
+    uint64 from_two = (borrow two).next();
+    println(ref format "a copy goes on alike: {from_one == from_two}");
+    return 0;
+}

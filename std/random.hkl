@@ -1,0 +1,280 @@
+// `std::random`: random numbers.
+//
+// A `Random` is a generator with a seed. The same seed gives the same numbers on every
+// system and in every build, so a game can replay a run, and a test can name the seed
+// that broke it. `Random::from_system()` takes a seed from the system instead, for
+// numbers that differ from run to run.
+//
+// There is no generator that is simply there. A program makes its own and passes it
+// to what needs one: then it is plain to see which numbers depend on which seed. A
+// task that needs numbers of its own gets a generator from `split`.
+//
+// The numbers are for games, simulations and tests. They are not for secrets: who
+// sees a few of them can work out all that follow.
+
+private extern "C" {
+    // 32 bits from the system, on Windows. Gives 0 when it worked.
+    int32 system_bits(copy ptr<uint32> value) as "rand_s";
+    // Bytes from the system, everywhere else. Gives 0 when it worked.
+    int32 system_bytes(copy ptr<uint8> buffer, copy uint64 length) as "getentropy";
+    float c_log(copy float value) as "log";
+    float c_sqrt(copy float value) as "sqrt";
+}
+
+// 2 to the power of -53 and of -24: what turns 53 and 24 random bits into a number
+// from 0 up to, but not including, 1.
+private const float to_fraction = 1.0 / 9007199254740992.0;
+private const float32 to_fraction32 = 1.0 / 16777216.0;
+
+// The next number of splitmix64, which makes the four numbers a generator starts
+// with out of one seed. (Sebastiano Vigna, public domain.)
+private uint64 spread(borrow uint64 seed) {
+    seed = wrapping_add(copy seed, 0x9e3779b97f4a7c15);
+    mut uint64 z = copy seed;
+    z = wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9);
+    z = wrapping_mul(z ^ (z >> 27), 0x94d049bb133111eb);
+    return z ^ (z >> 31);
+}
+
+// The bits of `x` moved up by `places`, those that fall off the top put in at the
+// bottom.
+private uint64 turned(copy uint64 x, copy uint64 places) {
+    return (x << places) | (x >> (64 - places));
+}
+
+// 64 bits from the system: different every time, and not to be guessed.
+// `Error::Unsupported` if the system gives none.
+public uint64! system_seed() {
+    if on_windows() {
+        mut uint32 low = 0;
+        mut uint32 high = 0;
+        bool failed = unsafe { system_bits((borrow low) as ptr<uint32>) != 0 || system_bits((borrow high) as ptr<uint32>) != 0; };
+        if failed {
+            return Error::Unsupported;
+        }
+        return ((high as uint64) << 32) | (low as uint64);
+    }
+    mut uint64 seed = 0;
+    bool failed = unsafe { system_bytes(((borrow seed) as ptr<uint64>) as ptr<uint8>, 8) != 0; };
+    if failed {
+        return Error::Unsupported;
+    }
+    return seed;
+}
+
+// A generator of random numbers: xoshiro256** 1.0 by David Blackman and Sebastiano
+// Vigna. It holds 256 bits, gives 64 bits a step in a few instructions, and passes
+// the usual tests of randomness. It is plain data: it can be copied (the copy then
+// gives the same numbers), stored, and sent to a task.
+public type Random {
+    private uint64 s0;
+    private uint64 s1;
+    private uint64 s2;
+    private uint64 s3;
+}
+
+extend Random {
+    // A generator for a seed. Every seed is good, 0 too: it is spread over the 256
+    // bits by splitmix64, as the authors of the generator advise.
+    public Random new(copy uint64 seed) {
+        mut uint64 state = copy seed;
+        uint64 a = spread(borrow state);
+        uint64 b = spread(borrow state);
+        uint64 c = spread(borrow state);
+        uint64 d = spread(borrow state);
+        return Random { s0 = copy a; s1 = copy b; s2 = copy c; s3 = copy d; };
+    }
+
+    // A generator with a seed from the system: other numbers in every run.
+    public Random! from_system() {
+        uint64 seed = system_seed()?;
+        return new Random(copy seed);
+    }
+
+    // The next 64 random bits.
+    public uint64 next(borrow self) {
+        uint64 result = wrapping_mul(turned(wrapping_mul(copy self.s1, 5), 7), 9);
+        uint64 shifted = self.s1 << 17;
+        self.s2 = self.s2 ^ self.s0;
+        self.s3 = self.s3 ^ self.s1;
+        self.s1 = self.s1 ^ self.s2;
+        self.s0 = self.s0 ^ self.s3;
+        self.s2 = self.s2 ^ shifted;
+        self.s3 = turned(copy self.s3, 45);
+        return result;
+    }
+
+    // A number below `span`. The generator gives 2 to the power of 64 different
+    // numbers, which `span` seldom divides: the few lowest ones are thrown away, so
+    // that every result has the same count of numbers behind it.
+    uint64 below(borrow self, copy uint64 span) {
+        uint64 too_low = wrapping_sub(0, copy span) % span;
+        mut uint64 bits = (borrow self).next();
+        while bits < too_low {
+            bits = (borrow self).next();
+        }
+        return bits % span;
+    }
+
+    // A whole number below `count`, from 0 on, each as likely as the others: the
+    // place of one element among `count`. Stops the program if `count` is not above 0.
+    public int next_index(borrow self, copy int count) {
+        if count <= 0 {
+            panic("next_index: there is nothing to choose from");
+        }
+        return (borrow self).below(count as uint64) as int;
+    }
+
+    // A whole number from `low` up to, but not including, `high`, like the range
+    // `low..high`, each as likely as the others. Stops the program if the range is
+    // empty.
+    public int next_int(borrow self, copy int low, copy int high) {
+        if high <= low {
+            panic("next_int: the range is empty");
+        }
+        // The distance fits 64 bits without a sign, also where it does not fit an `int`.
+        uint64 span = wrapping_sub(high as uint64, low as uint64);
+        uint64 offset = (borrow self).below(copy span);
+        return wrapping_add(low as uint64, copy offset) as int;
+    }
+
+    // A number from 0 up to, but not including, 1: one of 2 to the power of 53 that
+    // are spread evenly.
+    public float next_float(borrow self) {
+        uint64 bits = (borrow self).next() >> 11;
+        return (bits as float) * to_fraction;
+    }
+
+    // The same as a `float32`: one of 2 to the power of 24.
+    public float32 next_float32(borrow self) {
+        uint64 bits = (borrow self).next() >> 40;
+        return (bits as float32) * to_fraction32;
+    }
+
+    // A number from `low` up to `high`. Rounding can make it `high` itself when the
+    // two are very close.
+    public float next_float_in(borrow self, copy float low, copy float high) {
+        float part = (borrow self).next_float();
+        return low + (high - low) * part;
+    }
+
+    public float32 next_float32_in(borrow self, copy float32 low, copy float32 high) {
+        float32 part = (borrow self).next_float32();
+        return low + (high - low) * part;
+    }
+
+    // True or false, each half of the time.
+    public bool next_bool(borrow self) {
+        return ((borrow self).next() >> 63) == 1;
+    }
+
+    // True this often: `chance(0.25)` is true one time in four. Never for 0 and
+    // below, always for 1 and above.
+    public bool chance(borrow self, copy float probability) {
+        return (borrow self).next_float() < probability;
+    }
+
+    // A number of the normal distribution (the bell curve) around `mean`, with this
+    // standard deviation: about two thirds of the numbers are within one deviation of
+    // the mean. It is worked out with the logarithm and the square root of the C
+    // library, so its last bits can differ between systems; everything else here is
+    // the same everywhere.
+    public float next_normal(borrow self, copy float mean, copy float deviation) {
+        // The polar method of Marsaglia: a point in the circle around 0, and from it
+        // one number.
+        mut float x = 0.0;
+        mut float distance = 0.0;
+        while distance <= 0.0 || distance >= 1.0 {
+            x = (borrow self).next_float() * 2.0 - 1.0;
+            float y = (borrow self).next_float() * 2.0 - 1.0;
+            distance = x * x + y * y;
+        }
+        float stretch = unsafe { c_sqrt(-2.0 * c_log(copy distance) / distance); };
+        return mean + deviation * x * stretch;
+    }
+
+    // Random bytes into every place of `bytes`.
+    public void fill(borrow self, borrow uint8[] bytes) {
+        int count = (ref bytes).len();
+        mut int at = 0;
+        while at < count {
+            mut uint64 bits = (borrow self).next();
+            mut int taken = 0;
+            while taken < 8 && at < count {
+                bytes[at] = (bits & 255) as uint8;
+                bits = bits >> 8;
+                at += 1;
+                taken += 1;
+            }
+        }
+    }
+
+    // A second generator whose numbers have nothing to do with the ones this one
+    // gives from now on: for another task, or for a part of a game that should not
+    // change when another part draws more numbers. The new one goes on where this one
+    // stands, and this one jumps ahead by 2 to the power of 128 steps, further than
+    // any program draws. The same seed and the same splits give the same generators.
+    public Random split(borrow self) {
+        Random other = Random { s0 = copy self.s0; s1 = copy self.s1; s2 = copy self.s2; s3 = copy self.s3; };
+        (borrow self).jump();
+        return other;
+    }
+
+    // 2 to the power of 128 steps ahead, in the time of 256 (the jump of the authors).
+    void jump(borrow self) {
+        uint64[4] steps = [0x180ec6d33cfd0aba, 0xd5a61266f0c9392c, 0xa9582618e03fc9aa, 0x39abdc4529b1661c];
+        mut uint64 a = 0;
+        mut uint64 b = 0;
+        mut uint64 c = 0;
+        mut uint64 d = 0;
+        for (int i in 0..4) {
+            mut uint64 left = copy steps[i];
+            for (int bit in 0..64) {
+                if (left & 1) == 1 {
+                    a = a ^ self.s0;
+                    b = b ^ self.s1;
+                    c = c ^ self.s2;
+                    d = d ^ self.s3;
+                }
+                left = left >> 1;
+                (borrow self).next();
+            }
+        }
+        self.s0 = copy a;
+        self.s1 = copy b;
+        self.s2 = copy c;
+        self.s3 = copy d;
+    }
+}
+
+// One of the elements, each as likely as the others. Stops the program if there are
+// none.
+public ref T pick<T>(borrow Random random, ref T[] items) {
+    if (ref items).len() == 0 {
+        panic("pick: there is nothing to choose from");
+    }
+    int at = (borrow random).next_index((ref items).len());
+    return items[at];
+}
+
+// Puts the elements in a random order, every order as likely as the others (the
+// shuffle of Fisher and Yates).
+public void shuffle<T>(borrow Random random, borrow T[] items) {
+    int count = (ref items).len();
+    if count < 2 {
+        return;
+    }
+    ptr<T> data = (ref items[0]) as ptr<T>;
+    mut int last = count - 1;
+    while last > 0 {
+        int other = (borrow random).next_index(last + 1);
+        if other != last {
+            unsafe {
+                T held = move data[other];
+                data[other] = move data[last];
+                data[last] = move held;
+            }
+        }
+        last -= 1;
+    }
+}

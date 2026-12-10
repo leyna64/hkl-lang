@@ -1,0 +1,26 @@
+// What an arena hands out refers to the arena: while it is in use, the arena cannot
+// be reset or moved away.
+import std::io;
+import std::string;
+import std::memory;
+
+type Point {
+    float32 x;
+    float32 y;
+}
+
+void take(move Arena arena) {
+}
+
+int main() {
+    mut Arena arena = new Arena(64);
+    borrow Point a = (ref arena).put(new Point(1.0, 2.0));
+    (borrow arena).reset();
+    a.x = 3.0;
+
+    mut Arena second = new Arena(64);
+    int[] numbers = (ref second).slice(4, 1);
+    take(move second);
+    println(ref format "{numbers[0]}");
+    return 0;
+}

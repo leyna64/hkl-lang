@@ -1860,7 +1860,9 @@ private int value_path(borrow Resolver r, ref List<PathSegment> segments, copy S
     }
 
     str first = (ref segments[0].name).as_str();
-    if !is_upper(ref first) {
+    // `int8::largest()` names a function of a built-in type, like `Type::name`.
+    bool of_built_in = (ref segments).len() > 1 && is_prim_word(ref first);
+    if !is_upper(ref first) && !of_built_in {
         if (ref segments).len() > 1 {
             fail(borrow r, ref format "cannot find the module or namespace `{first}`", copy span);
             return -1;

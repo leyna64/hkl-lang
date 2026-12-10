@@ -1,0 +1,15 @@
+check: 0
+tests/cases/random_ranges.hkl: ok, 8 declarations
+--- messages
+--- run: 0
+whole numbers stay in their range: true
+each is as likely as the others: true
+fractions are from 0 up to 1, around a half: true
+true half of the time, or as often as asked: true
+the bell curve is around its mean: true
+a shuffle keeps every element: true
+bytes are filled in: true
+splits differ: true
+a seed gives the same numbers again: true
+seeds from the system differ: true, and work: true
+--- messages

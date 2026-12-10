@@ -237,6 +237,11 @@ omitted for literals and temporaries.
 A type is copyable when all its fields are copyable and it has no destructor.
 The compiler determines this itself; there is no annotation.
 
+A parameter that the function owns (`move`, `copy` or `deep`) can be declared `mut`
+after its mode: `int total(move mut List<int> numbers)`. The function may then change
+it and borrow it for changing, as a `mut` variable; the caller sees nothing of that.
+A `borrow` parameter can be changed as it is, and nothing is changed through a `ref`.
+
 ```
 float32 scale(ref Vec2 v, copy float32 factor) { ... }
 
@@ -470,7 +475,9 @@ function<int(copy int)> square = function int(copy int x) { return x * x; };
 | `T!E` | `errorable<T, E>` | A `T` or a custom error `E` |
 
 - There is no null.
-- `Error` is a built-in enum (`OutOfMemory`, `Io`, `NotFound`, `InvalidArgument`, ...).
+- `Error` is a built-in enum: `OutOfMemory`, `NotFound`, `PermissionDenied`,
+  `InvalidArgument`, `Io`, `Cancelled`, `Closed`, `AlreadyExists`, `TimedOut`,
+  `ConnectionRefused`, `ConnectionLost`, `AddressInUse`, `InvalidData`, `Unsupported`.
 - Postfix `?` on an expression propagates the failure to the caller.
 - `switch by` looks inside instead of passing the failure on. A `T?` has the cases `some`
   and `none`; a `T!` has `ok` and `error`. A name after the case stands for the value it
@@ -838,16 +845,19 @@ The standard library:
 | `std::sort` | `sort`, `stable_sort`, `sort_by`, `sort_by_key`, `sort_with`, `select_nth`, `is_sorted`, `lower_bound`, `upper_bound`, `binary_search`, `reverse`; the orders `Natural`, `Descending`, `ByFunction`, `ByKey` and the interface `Order<T>`; the interface `Sortable<T>`; see "Containers" |
 | `std::string` | `String` with `push_str`, `push_byte`, `push_char`, `push_int`, `push_uint`, `push_float`; the interface `Show` behind `format` |
 | `std::text` | `int_to_text`, `float_to_text`, `parse_int`, `starts_with`, `ends_with`, `find`, `contains`, `trim`, `split`, `join`, `concat`, `chars`, `to_upper`, `to_lower`, `is_digit`, `is_letter`, `is_space`, `String.push_int`, `str.to_string` |
-| `std::fs` | `read_file`, `write_file`, `file_exists`, `remove_file`, `is_dir`, `list_dir` (the names in a directory, sorted), `set_current_dir` |
+| `std::fs` | whole files: `read_file`, `write_file`, `append_file`, and the same for bytes (`read_file_bytes`, `write_file_bytes`, `append_file_bytes`); `File`, a file that is open, with `SeekFrom`; `FileReader` for lines and `FileWriter`; `file_info`, `exists`, `is_file`, `is_dir`, `file_exists`; `copy_file`, `rename`, `remove_file`; directories: `create_dir`, `create_dir_all`, `remove_dir`, `remove_dir_all`, `list_dir`, `list_entries`, `walk_dir`, `current_dir`, `set_current_dir`, `temp_dir`; paths as text: `path_join`, `path_parent`, `path_name`, `path_stem`, `path_extension`, `path_with_extension`, `path_is_absolute`, `path_normalize`, `path_parts`; see "Files" |
 | `std::env` | `args`, `env_var` |
 | `std::process` | `exit`, `run` |
-| `std::math` | `min`, `max`, `clamp`, `abs`, `abs_float`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan` (angles in radians), `pi` |
-| `std::time` | `now_ms`, `cpu_ms`, `steady_us` (microseconds on a clock that only goes forward, for measuring), `pause` |
+| `std::math` | the interfaces `Number`, `Signed` and `Real`; `min`, `max`, `clamp`, `abs`, `sign`, `pow_whole`; for whole numbers `gcd`, `lcm`, `modulo`, `is_power_of_two`, `next_power_of_two`, `saturating_add`, `saturating_sub`, `saturating_mul`; for `float32` and `float` alike `sqrt`, `pow`, `hypot`, `exp`, `log`, `log2`, `log10`, `floor`, `ceil`, `round`, `trunc`, `fract`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` (angles in radians), `to_radians`, `to_degrees`, `lerp`, `smoothstep`, `is_nan`, `is_finite`; `pi`, `tau`, `euler`; see "Numbers and space" |
+| `std::time` | `now_ms`, `now_ns`, `cpu_ms`, `steady_us`, `pause`, `pause_for`; `Duration`, `Instant`, `Stopwatch`; `DateTime`, `Weekday`, `days_from_date`, `date_from_days`, `weekday_of_days`, `is_leap_year`, `days_in_month`, `local_offset`; see "Time" |
 | `std::map` | `Map<K, V>` with `insert`, `remove`, `swap_remove`, `contains`, `map[key]`, `index_of`, `clear`, `len`, `is_empty`, `key_at`, `value_at`, `entries`, `drain`; the interface `Hash`, implemented for the whole numbers, `char`, `bool`, `str` and `String` |
 | `std::sync` | `Atomic`, `Lock<T>`, `Channel<T>`, `Shared<T>` and `Weak<T>`, `cancelled`; see "Concurrency" and "Values with several owners" |
-| `std::memory` | `Checked<T>`; see "Values with several owners" |
+| `std::memory` | `Checked<T>`; `Arena`, memory handed out piece after piece and given back at once; `Pool<T>` and `Handle<T>`, values side by side under names that know when their value is gone; see "Values with several owners" and "Arenas and pools" |
 | `std::simd` | `Vector<T, lanes>`, `load`/`store`, lane-wise compare and select, `sum`, `dot`, `mul_add_into` and other whole-slice helpers; see "Vectors" |
 | `std::json` | `JsonValue`; `json_parse` and `json_try_parse` read a text; `json_get`, `json_item`, `json_path`, `json_len`, `json_text`, `json_int`, `json_float`, `json_bool` look into a value, and give a null value, "", 0 or false for what is not there; `json_object`, `json_array`, `json_of_...`, `json_set`, `json_push` build one; `json_to_text` writes it |
+| `std::linear` | what geometry asks of a `Vector` (`dot`, `length`, `normalize`, `cross`, `distance`, `lerp`, `reflect`, `angle_to`), `vector2`, `vector3`, `vector4`, `point3`; `Matrix<T, size>` with `identity`, `transform`, `transpose`, `determinant`, `inverse`, `*`; `translation`, `scaling`, `rotation`, `rotation_x`, `rotation_y`, `rotation_z`, `look_at`, `perspective`, `orthographic`; `Quaternion<T>`; see "Numbers and space" |
+| `std::random` | `Random`: a generator with a seed; `pick`, `shuffle`, `system_seed`; see "Random numbers" |
+| `std::net` | `IpAddress` and `Address` (a machine, and a machine with a port), `lookup` (the addresses of a name); `Listener` and `Connection` (TCP); `Datagram` and `Packet` (UDP); see "The network" |
 - `List<T>` has `push`, `pop`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`,
   `append`, `retain`, `first`, `last`, `contains`, `index_of`, `clear`, `reserve`,
   `capacity`, `len`, `is_empty`, `list[i]`, `list[a..b]`, `as_slice`, `as_mut_slice`,
@@ -1019,6 +1029,55 @@ manager, their parent and the code of the game all hold, these types are for it.
   and `set` puts a new value in, without any check, because nothing can refer into
   it. It is the type everything above is built on.
 
+## Arenas and pools
+
+```
+import std::memory;
+
+mut Arena frame = new Arena(65536);
+borrow Particle spark = (ref frame).put(new Particle(0.0, 1.0));
+float32[] weights = (ref frame).slice(64, 0.0);
+// ... the work of one frame ...
+(borrow frame).reset();                       // everything is given back at once
+
+mut Pool<Ship> fleet = new Pool<Ship>();
+Handle<Ship> flag = (borrow fleet).insert(new Ship(...));
+fleet[flag].hull -= 10;
+(borrow fleet).remove(copy flag);
+(ref fleet).contains(copy flag);              // false: the handle knows
+```
+
+Most values are an allocation of their own, or a place in a list. These two types
+(`std::memory`) are for the other cases.
+
+- An `Arena` hands out memory piece after piece, each right behind the last, and
+  gives it all back at once: with `reset`, or when the arena dies. Handing out a
+  piece takes a few instructions. It takes its memory from the system in blocks of
+  the size given to `new Arena(bytes)`; `reset` keeps the largest block, so an arena
+  that is reset every frame soon asks the system for nothing.
+- `put(value)` puts a value into the arena and gives a `borrow` of it. `slice(count,
+  value)` gives `count` places side by side that all hold `value`. `text(content)`
+  gives a copy of a text. `used_bytes()` says how much was handed out.
+- What an arena hands out refers to the arena. While any of it is in use, the arena
+  cannot be reset, moved or released: "`arena` cannot be borrowed for changing: `a`
+  still refers to it". Nothing has to be freed and nothing can be used too late.
+- An arena holds values that can be copied (numbers, and types made of them), since
+  nothing in it is released one by one. One task has all of an arena.
+- A `Pool<T>` keeps values of one type side by side. `insert(value)` gives a
+  `Handle<T>`, `pool[handle]` is the value, `remove(handle)` takes it out as a `T?`,
+  and `contains(handle)` says whether it is still there. `handles()` lists the handles
+  of all values, `clear()` takes all out, and `len` and `is_empty` are those of every
+  container.
+- A handle is two numbers. It can be copied and kept anywhere, also inside the values
+  of the pool, because it owns nothing and borrows nothing. The place of a value that
+  was taken out is used again, and a handle to the old value still finds it gone.
+  `pool[handle]` of a value that is gone stops the program; `Handle<T>::nothing()` is
+  a handle that names no value.
+- This is how values refer to each other without owning each other, where a `Weak`
+  would need each value to be a `Shared` of its own.
+- There is no allocator behind `List`, `Map` or `String` to choose yet: they take
+  their memory from the system.
+
 ## Vectors
 
 ```
@@ -1091,6 +1150,384 @@ Vector<float32, 8> eight = load::<float32, 8>(ref (ref xs).as_slice(), 16);
   elements, the last bits of the result can differ from adding one after another.
   That order is also what makes them faster than a plain loop, which the compiler may
   not reorder.
+
+## Numbers and space
+
+```
+import std::math;
+import std::simd;
+import std::linear;
+
+float32 side = sqrt(x * x + y * y);            // worked out in float32
+float angle = atan2(1.0, 1.0);                 // and this in float
+
+T area<T: Real>(copy T radius) {               // for both
+    return T::from_float(pi) * radius * radius;
+}
+
+Vector<float32, 4> ahead = vector3::<float32>(0.0, 0.0, -1.0);
+Matrix<float32, 4> place = translation(vector3::<float32>(10.0, 0.0, 0.0)) * rotation_y(0.5);
+Vector<float32, 4> moved = (ref place).transform(point3::<float32>(1.0, 2.0, 3.0));
+Quaternion<float32> turn = Quaternion<float32>::from_axis_angle(copy ahead, 0.25);
+```
+
+Numbers (`std::math`):
+
+- A function of `std::math` works for every type it makes sense for, without a cast:
+  `sqrt(x)` is worked out in `float32` for a `float32` and in `float` for a `float`.
+  A decimal number written out is a `float` unless something says otherwise.
+- Three interfaces say what a number type has, and generic code asks for them.
+  `Number` is every number type: `T::zero()`, `T::one()`, `T::largest()`,
+  `T::smallest()`, `T::from_int(n)`, `T::from_float(x)` and `to_float()`. `Signed` is
+  the ones with negative values. `Real` is `float32` and `float`, with
+  `T::epsilon()` and what the functions below need.
+- `T::function()` calls a function of an interface that takes no `self`, on a type
+  or on a generic parameter: `int8::largest()`, `T::zero()`.
+- `min`, `max` and `clamp` work on everything that has an order. `abs` and `sign`
+  work on every signed number, `pow_whole(base, n)` on every number with a whole
+  exponent that is not negative.
+- For an `int`: `gcd`, `lcm`, `modulo` (never negative, where `%` keeps the sign of
+  the left side), `is_power_of_two`, `next_power_of_two`, and `saturating_add`,
+  `saturating_sub` and `saturating_mul`, which stay at the largest or smallest `int`
+  instead of stopping the program.
+- For a `Real`: `sqrt`, `pow`, `hypot`, `exp`, `log`, `log2`, `log10`; `floor`, `ceil`,
+  `round` (halves go away from zero), `trunc`, `fract`; `sin`, `cos`, `tan`, `asin`,
+  `acos`, `atan`, `atan2(up, along)`, with angles in radians; `to_radians`,
+  `to_degrees`; `lerp(from, to, t)` and `smoothstep(low, high, value)`; `is_nan`,
+  `is_finite`.
+- `pi`, `tau` and `euler` are `float` constants. A `float32` takes one with `as`,
+  generic code with `T::from_float(pi)`.
+
+Space (`std::linear`):
+
+- The vector is the `Vector<T, lanes>` of `std::simd`. `std::linear` gives it methods
+  for `T: Real`: `dot`, `length`, `length_squared`, `normalize`, `distance`,
+  `lerp`, `reflect`, `angle_to` and `cross`. `normalize` of a vector of length 0
+  gives a vector of zeros.
+- A vector has 1, 2, 4, 8, ... lanes. A place or direction in space is one of four
+  lanes: `vector3(x, y, z)` has 0 in the last, as a direction has, and
+  `point3(x, y, z)` has 1 there, so that a matrix that moves things moves it.
+  `vector2` and `vector4` make the others. `cross` uses the first three lanes.
+- A `Matrix<T, size>` is `size` rows by `size` columns, for the vectors of `size`
+  lanes: 2 or 4. `Matrix<float32, 4>::identity()` changes nothing;
+  `transform(vector)` changes a vector; `a * b` does `b` first and then `a`.
+  `transpose`, `determinant` and `inverse` are there for every size; `inverse` gives
+  `none` for a matrix that flattens everything. `get(row, column)` and `set` reach
+  one number, and `columns[c][r]` is the same number.
+- The changes of space are matrices of 4: `translation(by)`, `scaling(factors)`,
+  `rotation(axis, angle)`, `rotation_x`, `rotation_y`, `rotation_z`,
+  `look_at(eye, target, up)`, `perspective(fov_y, aspect, near, far)` and
+  `orthographic(left, right, bottom, top, near, far)`.
+- The axes are right-handed: with x to the right and y up, z points at the viewer,
+  and a positive angle turns counter-clockwise seen from where the axis points.
+  A view looks along its own -z. `perspective` and `orthographic` put what is seen
+  into the cube from -1 to 1 on every axis, depth too, as OpenGL and raylib want it.
+- A `Quaternion<T>` is a turn in space as four numbers, `x`, `y`, `z` and `w`.
+  `identity()`, `from_axis_angle(axis, angle)` and `from_euler(x, y, z)` (about the
+  x axis first, then y, then z) make one. `a * b` does `b` first. `rotate(vector)`
+  turns a vector, `to_matrix()` gives the same turn as a matrix, `to_euler()` the
+  three angles. `conjugate`, `inverse`, `normalize`, `length`, `dot`. `slerp(to, t)`
+  goes from one turn to another at an even speed, `nlerp` straight through and a
+  little quicker.
+
+## Random numbers
+
+```
+import std::random;
+
+mut Random random = new Random(42);              // the same numbers in every run
+int die = (borrow random).next_int(1, 7);        // 1 to 6
+float part = (borrow random).next_float();       // from 0 up to 1
+if (borrow random).chance(0.25) { ... }          // one time in four
+shuffle(borrow random, (borrow cards).as_mut_slice());
+int card = pick(borrow random, (ref cards).as_slice());
+
+mut Random other = Random::from_system()?;       // other numbers in every run
+```
+
+A `Random` (`std::random`) is a generator of random numbers with a seed.
+
+- The same seed gives the same numbers on every system and in every build. A game
+  can replay a run, and a test can name the seed that broke it.
+- `new Random(seed)` takes any `uint64`. `Random::from_system()` takes the seed from
+  the system (`system_seed()`), and fails with `Error::Unsupported` where the system
+  gives none.
+- `next()` gives 64 random bits. `next_int(low, high)` gives a whole number from `low`
+  up to, but not including, `high`, like the range `low..high`; `next_index(count)`
+  one from 0 up to `count`. Each number is as likely as the others. An empty range
+  stops the program.
+- `next_float()` gives a `float` from 0 up to, but not including, 1, and
+  `next_float32()` a `float32`. `next_float_in(low, high)` and
+  `next_float32_in(low, high)` give one between two numbers.
+- `next_bool()` is true half of the time, `chance(probability)` as often as asked.
+- `next_normal(mean, deviation)` gives a number of the bell curve. It uses the
+  logarithm of the C library, so its last bits can differ between systems. Everything
+  else is the same everywhere.
+- `pick(borrow random, ref items)` gives one element of a slice, and
+  `shuffle(borrow random, borrow items)` puts a slice in a random order. `fill(borrow
+  bytes)` fills a slice with random bytes.
+- `split()` gives a second generator whose numbers have nothing to do with those of
+  the first: one for each task, or for each part of a game. The same seed and the
+  same splits give the same generators.
+- A `Random` is plain data. It can be copied, stored in a type and sent to a task. A
+  copy gives the same numbers as the one it was copied from.
+- There is no generator that is simply there. A `mut` module-level variable exists
+  once for every task and starts with its declared value, so every task would get
+  the same numbers; and a hidden seed from the system would make no run like another.
+  A program makes its generator and passes it on.
+- The generator is xoshiro256\*\* by Blackman and Vigna, seeded through splitmix64.
+  It is fast and good for games, simulations and tests. It is not for secrets: who
+  sees a few numbers can work out the rest.
+
+## Time
+
+```
+import std::time;
+
+Instant start = Instant::now();
+work();
+Duration taken = (ref start).elapsed();
+println(ref format "that took {taken}");          // that took 0.0152s
+
+mut Stopwatch frames = Stopwatch::start();
+while running {
+    float dt = (ref (borrow frames).lap()).as_seconds();
+    update(copy dt);
+    pause_for(Duration::milliseconds(2))?;
+}
+
+DateTime now = DateTime::now_utc();
+println(ref format "{now}");                      // 2026-12-10T17:53:08.25Z
+```
+
+There are two clocks. The time of day says when something is, and jumps when the
+clock of the machine is set. The clock that only goes forward says how long something
+took.
+
+- A `Duration` is a length of time, counted in nanoseconds. It is made with
+  `Duration::seconds(n)`, `milliseconds`, `microseconds`, `nanoseconds`, or
+  `seconds_float(0.25)`. `+`, `-`, `<` and `==` work on it, and it can be negative.
+  `as_seconds()` gives a `float`; `whole_seconds()`, `whole_milliseconds()`,
+  `whole_microseconds()` and `whole_nanoseconds()` give whole numbers. `times(n)` and
+  `scaled(factor)` make it longer or shorter. It is written in seconds: `1.5s`.
+- An `Instant` is a moment on the clock that only goes forward. `Instant::now()` reads
+  it, `elapsed()` says how long ago that was, `since(ref earlier)` what two are apart,
+  and `after(time)` gives a later one. Instants are compared with `<`. A later one is
+  never before an earlier one.
+- A `Stopwatch` measures from `Stopwatch::start()`. `elapsed()` is the time since
+  then. `lap()` is the time since the last lap, which is the time of a frame when it
+  is called once a frame. `restart()` begins anew.
+- `pause_for(time)` waits for a `Duration`, never shorter and as exactly as the
+  system allows. The last part of the wait is spent looking at the clock: 16
+  milliseconds on Windows, 2 elsewhere. `pause(milliseconds)` is the plain wait. Both
+  come back with `Error::Cancelled` when the task is asked to stop.
+- `now_ms()` and `now_ns()` are the time of day, counted from the start of 1970.
+  `steady_us()` is the clock that only goes forward, in microseconds. `cpu_ms()` is the
+  processor time the program has used.
+- A `DateTime` is a moment as a date and a time of day: `year`, `month` (1 to 12),
+  `day`, `hour`, `minute`, `second`, `nanosecond`, and `offset`, the seconds its clock
+  is ahead of UTC. The fields can be read and set; `is_valid()` says whether they name
+  a moment that exists.
+- `DateTime::from_unix(seconds)` makes one in UTC from the seconds since 1970, and
+  `to_unix()` gives the seconds back. Both work before 1970 too. They are written in
+  hkl, with whole numbers, and are the same on every system.
+- `DateTime::now_utc()` is now. `DateTime::now_local()` is now on the clock where the
+  machine stands; `local_offset(seconds)` asks the system how far that clock is ahead
+  of UTC at a moment, summer time included. `at_offset(seconds)` writes the same
+  moment for another clock.
+- `weekday()` gives a `Weekday` (`Weekday::Monday` to `Weekday::Sunday`), and
+  `day_of_year()` the day in its year. `after(time)` and `since(ref earlier)` work as
+  for an `Instant`.
+- A `DateTime` is written the way ISO 8601 says: `2038-01-19T03:14:08Z`, or
+  `2024-06-01T14:30:00+02:00` for a clock ahead of UTC.
+- `days_from_date(year, month, day)` and `date_from_days(days)` count days from the
+  1st of January 1970. `is_leap_year(year)` and `days_in_month(year, month)` say what
+  a year and a month hold. The calendar is the one in use today, also for years
+  before it was made. There are no leap seconds.
+
+## Files
+
+```
+import std::fs;
+
+String text = read_file("notes.txt")?;
+write_file_bytes("save.bin", (ref bytes).as_slice())?;
+
+mut File file = File::edit("save.bin")?;
+(borrow file).seek(16, SeekFrom::Start)?;
+int got = (borrow file).read(borrow header)?;
+(borrow file).close()?;
+
+for (String line in FileReader::open("notes.txt")?) {
+    println(ref line);
+}
+
+create_dir_all("saves/slot1")?;
+String path = path_join("saves/slot1", "world.dat");
+```
+
+`std::fs` reads and writes files, as a whole or in pieces, works with directories, and
+takes paths apart.
+
+- Every call that can fail gives a `T!` with a built-in `Error`: `NotFound` when there
+  is nothing at the path, `PermissionDenied`, `AlreadyExists`, `InvalidArgument` for a
+  name the system does not take, and `Io` for everything else. The older `remove_file`,
+  `set_current_dir`, `file_exists` and `is_dir` say `true` or `false`.
+- Bytes are never changed on the way. Every file is opened the binary way, on Windows
+  too, so what is written is what is read back.
+- A path is a text, a `str` or a `String`. There is no type of its own for it: a path
+  goes to and comes from everything else in the library as it is.
+
+Whole files:
+
+- `read_file(path)` gives the content as a `String`, `read_file_bytes(path)` as a
+  `List<uint8>`.
+- `write_file(path, text)` and `write_file_bytes(path, bytes)` make the file or
+  replace what was in it. `append_file` and `append_file_bytes` add to its end, and
+  make the file if it is missing.
+- `copy_file(from, to)` copies the content. `rename(from, to)` gives a file or a
+  directory another name, or moves it; a file that has the new name is replaced.
+
+A file that is open:
+
+- A `File` is read and written at one place, which moves on with every byte.
+  `File::open(path)` reads a file that is there. `File::create(path)` makes a file, or
+  empties the one that is there, and can write and read it. `File::append(path)`
+  writes at the end. `File::edit(path)` reads and writes a file that is there and keeps
+  its content; `File::edit_or_create(path)` makes it if it is missing.
+- `read(borrow bytes)` fills a slice and says how many bytes it read: fewer only at the
+  end of the file, 0 when nothing is left. `read_exact` fails with `InvalidData` if the
+  file ends first. `read_all()` gives the rest of the file.
+- `write(ref bytes)` and `write_text(ref text)` write everything they are given.
+- `seek(offset, from)` moves the place and gives the new one, counted from the start.
+  `from` is `SeekFrom::Start`, `SeekFrom::Current` or `SeekFrom::End`. `position()` is
+  the place, `size()` the length of the file.
+- `flush()` hands what was written on to the system.
+- The file is closed when the value dies. `close()` closes it earlier and says whether
+  everything arrived. A closed file fails with `InvalidArgument`.
+- A `File` can be handed to another task.
+
+Lines and many small writes:
+
+- A `FileReader` reads a file in large pieces. `read_line()` gives the next line as a
+  `String?`, and a `for` loop walks all lines. A line ends with `\n` or `\r\n`; the end
+  is not part of the line. The last line needs no end, and a file that ends with an
+  end of line has no empty line after it. `none` also ends the lines when reading
+  fails; `failed()` tells the two apart.
+- A `FileWriter` collects what is written and hands it on in large pieces.
+  `write_line(text)` writes the text and `\n`, on every system. What is still
+  collected is written when the writer dies; `close()` does it earlier and says
+  whether it worked.
+
+What a path is:
+
+- `file_info(path)` gives a `FileInfo`: its `kind` (`FileKind::File`, `Directory`,
+  `Link` or `Other`), its `size` in bytes, and `changed`, the time of the last change in
+  seconds since the start of 1970. A link is followed.
+- `exists(path)` says whether there is anything, `is_file` whether it is a file,
+  `is_dir` whether it is a directory.
+
+Directories:
+
+- `create_dir(path)` makes one directory; `create_dir_all(path)` also makes the ones
+  on the way, and is fine with what is there already.
+- `remove_dir(path)` removes an empty directory, `remove_dir_all(path)` one with
+  everything in it. A link in it is removed, not what it leads to.
+- `list_dir(path)` gives the names in a directory, `list_entries(path)` the names with
+  what each is, as `DirectoryEntry` values. Both are sorted by name, byte by byte, so
+  the order is the same on every system.
+- `walk_dir(path)` gives everything below a directory. Each name is the path from the
+  directory on, with `/` between its parts. A directory comes right before what is in
+  it. Links are listed and not followed.
+- `current_dir()` and `set_current_dir(path)` are the directory that names without one
+  are looked up in. `temp_dir()` is the directory of the system for files that are not
+  kept.
+
+Paths as text. These only look at the text, never at the disk:
+
+- The separator is `/`. On Windows `\` is one as well, and a path can start with a
+  drive (`C:\`). On the other systems `\` is a letter like any other.
+- `path_join(a, b)` puts `b` inside `a`, with a `/` where one is needed. If `b` is
+  absolute the result is `b`.
+- `path_name` is the last name, `path_parent` the path without it. `path_stem` is the
+  last name without its extension and `path_extension` the extension without the dot:
+  `notes` and `txt` for `a/notes.txt`. A dot at the very start of a name, as in
+  `.config`, starts no extension. These four give views of the path.
+- `path_with_extension(path, "md")` changes the extension; an empty one takes it away.
+- `path_is_absolute(path)` says whether a path starts at a root.
+- `path_normalize(path)` leaves out `.`, takes `name/..` away, and writes one `/`
+  between the names. `path_parts(path)` gives the root, if there is one, and the names.
+
+## The network
+
+```
+import std::net;
+
+Listener listener = new Listener(8080)?;                      // every address of this machine
+for (Connection connection in borrow listener) {
+    invoke handle(move connection) in connections;            // a task for each
+}
+
+Connection connection = new Connection(ref Address::loopback(8080))?;
+(ref connection).write_text("hello")?;
+(ref connection).end_writing()?;
+String answer = (ref connection).read_text()?;
+
+Datagram socket = new Datagram(ref Address::any(0))?;
+(ref socket).send_to((ref bytes).as_slice(), ref Address::parse("10.0.0.7:9000")?)?;
+```
+
+`std::net` has connections (TCP) and datagrams (UDP), for IPv4 and IPv6.
+
+- An `IpAddress` is a machine: `IpAddress::parse("10.0.0.1")`, `IpAddress::v4(10, 0, 0, 1)`,
+  `IpAddress::v6(bytes)`, `loopback()`, `any()`, `broadcast()`, and `loopback6()` and
+  `any6()` for IPv6. An `Address` is a machine and a port: `new Address(ip, 8080)`,
+  `Address::loopback(8080)`, `Address::any(8080)`, `Address::parse("[::1]:8080")`. Both
+  can be written into a `format` text and compared with `==`. `parse` gives `none` for
+  a text that is not an address. An IPv6 address is written the short way, with `::`
+  for the longest run of zeros.
+- `lookup("example.org", 80)` asks the system for the addresses of a name and gives a
+  list of them, each with the port. It fails with `Error::NotFound`.
+- A `Listener` waits at a port for programs that connect. `new Listener(port)` listens
+  on every IPv4 address of the machine, `Listener::bound_to(ref address)` at one
+  address. Port 0 asks the system for a free one; `port()` says which. `accept()` gives
+  the next `Connection`, and a `for` loop takes them one after the other.
+- A `Connection` is a stream of bytes in both directions. `new Connection(ref address)`
+  connects, `Connection::within(ref address, milliseconds)` gives up after a while,
+  `Connection::to_host("example.org", 80)` and `to_host_within` take a name and try its
+  addresses in turn.
+- `read(borrow bytes)` gives how many bytes came, at least one, and 0 when the other
+  side has ended its writing. `read_exact` fills a slice, `read_all` adds everything
+  up to the end to a list, `read_text` gives it as a `String`. `write(ref bytes)` says
+  how many bytes were taken; `write_all` and `write_text` write everything.
+  `end_writing()` says that this side writes no more; the other side can still answer.
+- `local()` and `peer()` are the addresses of the two ends. `set_no_delay(true)` sends
+  small writes at once.
+- Reading and writing take the connection by `ref`, so one task can read while another
+  writes. The settings take it by `borrow`.
+- A `Datagram` sends and receives single packets. `new Datagram(ref address)` takes a
+  port (0 for any). `send_to(ref bytes, ref address)` sends one, `receive_from(borrow
+  bytes)` waits for one and gives a `Packet`: its `count` of bytes and its `sender`.
+  What does not fit into the slice is lost. After `connect(ref peer)`, `send` and
+  `receive` talk to that peer only. `set_broadcast(true)` allows sending to
+  `IpAddress::broadcast()`.
+- A call that waits can be given a time limit: `set_read_limit(milliseconds)` and
+  `set_write_limit(milliseconds)` on a `Connection` and a `Datagram`. When the time is
+  over the call fails with `Error::TimedOut`. 0, the start, is no limit.
+- A task that waits in one of these calls and is asked to stop (`cancel`, or the time
+  limit of its group) comes back with `Error::Cancelled`. It finds out within 20
+  milliseconds: a waiting task looks up that often, as one that waits at a channel
+  does. `lookup` is the one call that cannot be stopped this way.
+- Every call that can fail gives a `T!` with a built-in `Error`: `ConnectionRefused`
+  (nothing listens there), `ConnectionLost` (the other side is gone), `TimedOut`,
+  `Cancelled`, `AddressInUse`, `NotFound` (a name without an address),
+  `PermissionDenied`, `InvalidArgument`, `Unsupported`, and `Io` for the rest.
+- A `Listener`, a `Connection` and a `Datagram` are closed when they die. They can be
+  moved into a task and shared between tasks by `ref`.
+- A program that imports `std::net` is linked with the socket library on Windows
+  (`ws2_32`); on the other systems sockets are part of the C library.
+- Not there yet: TLS, waiting on several sockets at once in one task, and a second
+  handle to one connection.
 
 ## Namespaces
 
@@ -1411,15 +1848,15 @@ function<int(copy char)> plain = worker;
 ### Groups that live long
 
 ```
-routine<none><1024> void serve(ref group g, move Listener listener) {
+routine<none><1024> void serve(ref group g, move mut Listener listener) {
     for (Connection c in borrow listener) {
         invoke handle(move c) in g;
     }
 }
 
-int main() {
+int! main() {
     group threads;
-    invoke serve(ref threads, new Listener(8080)) in threads;
+    invoke serve(ref threads, new Listener(8080)?) in threads;
     // whatever main does itself
     wait threads;
     return 0;
@@ -1693,6 +2130,19 @@ unknown type, which fits everywhere.
   `T? next(borrow self)` (`for (T x in borrow it)`).
 - A generic interface cannot yet be used as the type of a value: `heap<Seq<int>>` is
   an error. Use a generic parameter with the bound instead.
+- Whether a value of a generic type is copied with its parameter follows from its
+  fields. A `Handle<T>` of two numbers can be copied whatever `T` is, so a function
+  that takes a `copy Handle<T>` works for a `T` that cannot be copied. A `Pair<T>` of
+  two `T` is copied only where `T` can be.
+- A generic argument that only a literal decides follows the type the result of the
+  call is wanted as: `Box<float32> b = wrap(0.5);` makes the `T` of `wrap` a
+  `float32`, and so does a result that is returned, assigned or passed on as one.
+  Where nothing decides it, a decimal literal is a `float` and a whole one an `int`.
+- A function of an interface that takes no `self` belongs to the type, not to a
+  value: `interface Number { Self zero(); }`. It is called with the type in front,
+  `Money::zero()`, also on a built-in type, `int8::largest()`, `float32::epsilon()`,
+  and on a generic parameter whose bound has it: with `<T: Number>`, `T::zero()` is the
+  zero of whatever `T` stands for.
 - `auto` is accepted for: `Deepcopy`, when every field or payload can be deep-copied;
   `Drop`; `From<E>`, on an enum with exactly one variant that carries just an `E`, which
   then wraps the error; and a user interface whose methods all have bodies.

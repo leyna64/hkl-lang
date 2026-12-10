@@ -1,0 +1,7 @@
+check: 1
+--- messages
+tests/cases/param_mut_syntax.hkl:2:14: error: nothing is changed through a `ref`: a parameter that is changed is a `borrow`, or one the function owns (`move mut`, `copy mut`, `deep mut`)
+   |
+ 2 | int read(ref mut int value) {
+   |              ^^^
+

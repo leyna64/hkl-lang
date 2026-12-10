@@ -1,0 +1,76 @@
+// Datagrams over the loopback address: to an address, from a known peer, an empty
+// one, one that is longer than the room for it, and a wait that runs out of time.
+import std::io;
+import std::list;
+import std::string;
+import std::net;
+
+// The bytes of a text.
+List<uint8> bytes_of(ref str text) {
+    mut List<uint8> out = new List<uint8>();
+    for (int i in 0..(ref text).len()) {
+        (borrow out).push((ref text).byte(copy i));
+    }
+    return out;
+}
+
+// The first `count` bytes as a text.
+String text_of(ref uint8[] data, copy int count) {
+    mut String out = new String("");
+    for (int i in 0..count) {
+        (borrow out).push_byte(copy data[i]);
+    }
+    return out;
+}
+
+int! main() {
+    mut Datagram first = new Datagram(ref Address::loopback(0))?;
+    mut Datagram second = new Datagram(ref Address::loopback(0))?;
+    // A packet over loopback arrives at once; the limit is only there so that a
+    // mistake ends the test instead of waiting for ever.
+    (borrow first).set_read_limit(5000);
+    (borrow second).set_read_limit(5000);
+    Address first_at = (ref first).address()?;
+    Address second_at = (ref second).address()?;
+    println(ref format "two sockets on {first_at.ip}, different ports: {first_at.port != second_at.port}");
+
+    mut uint8[64] room = [0; 64];
+
+    // To an address, and the answer to where it came from.
+    int sent = (ref first).send_to((ref bytes_of("ping")).as_slice(), ref second_at)?;
+    Packet packet = (ref second).receive_from(borrow room)?;
+    println(ref format "sent {sent}, got {packet.count}: {text_of(ref room, copy packet.count)}, from the first: {packet.sender == first_at}");
+    (ref second).send_to((ref bytes_of("pong!")).as_slice(), ref packet.sender)?;
+    Packet answer = (ref first).receive_from(borrow room)?;
+    println(ref format "answer {answer.count}: {text_of(ref room, copy answer.count)}, from the second: {answer.sender == second_at}");
+
+    // An empty packet is a packet.
+    mut List<uint8> nothing = new List<uint8>();
+    (ref first).send_to((ref nothing).as_slice(), ref second_at)?;
+    Packet empty = (ref second).receive_from(borrow room)?;
+    println(ref format "an empty packet: {empty.count} bytes");
+
+    // A packet longer than the room for it: the room is full, the rest is lost.
+    (ref first).send_to((ref bytes_of("0123456789")).as_slice(), ref second_at)?;
+    Packet cut = (ref second).receive_from(borrow room[0..4])?;
+    println(ref format "ten bytes into four: {cut.count}: {text_of(ref room, copy cut.count)}");
+
+    // With a peer.
+    (ref first).connect(ref second_at)?;
+    (ref second).connect(ref first_at)?;
+    (ref first).send((ref bytes_of("to my peer")).as_slice())?;
+    int count = (ref second).receive(borrow room)?;
+    println(ref format "from my peer: {text_of(ref room, copy count)}");
+
+    // Nothing comes.
+    (borrow second).set_read_limit(150);
+    switch by (ref second).receive(borrow room) {
+        ok got => { println("got a packet that was never sent"); }
+        error why => { println(ref format "nothing comes: timed out {why == Error::TimedOut}"); }
+    }
+
+    // Sending to everybody has to be asked for.
+    (ref first).set_broadcast(true)?;
+    println("broadcast is on");
+    return 0;
+}

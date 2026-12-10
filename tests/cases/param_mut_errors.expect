@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/param_mut_errors.hkl:5:6: error: cannot borrow `numbers`: it is not declared `mut`
+   |
+ 5 |     (borrow numbers).push(4);
+   |      ^^^^^^^^^^^^^^
+
+tests/cases/param_mut_errors.hkl:10:5: error: cannot change `value`: it is not declared `mut`
+    |
+ 10 |     value *= 2;
+    |     ^^^^^
+
+2 errors

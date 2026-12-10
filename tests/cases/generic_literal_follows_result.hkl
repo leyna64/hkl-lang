@@ -1,0 +1,87 @@
+// A generic argument that only a literal decides follows the type the result of the
+// call is wanted as: `wrap(0.5)` stored into a `Box<float32>` makes a `float32`.
+import std::io;
+import std::list;
+import std::string;
+
+type Box<T> {
+    T value;
+}
+
+Box<T> wrap<T>(copy T value) {
+    return new Box<T>(copy value);
+}
+
+T same<T>(copy T value) {
+    return value;
+}
+
+T? maybe<T>(copy T value) {
+    return value;
+}
+
+(T, T) twice<T>(copy T value) {
+    return (copy value, copy value);
+}
+
+List<T> filled<T>(copy int count, copy T value) {
+    mut List<T> out = new List<T>();
+    for (int i in 0..count) {
+        (borrow out).push(copy value);
+    }
+    return out;
+}
+
+type Maker {
+    int count;
+}
+
+extend Maker {
+    List<T> make<T>(ref self, copy T value) {
+        return filled(copy self.count, copy value);
+    }
+}
+
+Box<float32> handed_back() {
+    return wrap(0.25);
+}
+
+float32 half(copy Box<float32> box) {
+    return box.value / 2.0;
+}
+
+int main() {
+    Box<float32> a = wrap(0.5);
+    float32 b = same(0.5);
+    Box<int32> c = wrap(7);
+    Box<uint8> d = wrap(200);
+    println(ref format "{a.value} {b} {c.value} {d.value}");
+    println(ref format "sizes: {size_of::<Box<float32>>()} {size_of::<Box<int32>>()} {size_of::<Box<uint8>>()}");
+
+    float32? e = maybe(1.5);
+    (int16, int16) f = twice(300);
+    println(ref format "{e == 1.5} {f.0 + f.1}");
+
+    // A list of four-byte numbers: read back with the size it was written with.
+    List<float32> g = filled(100, 0.5);
+    List<float32> h = (ref new Maker(3)).make(2.5);
+    println(ref format "{g[99]} {(ref g).len()} {h[2]} {(ref h).len()}");
+
+    // As a result, and as an argument.
+    println(ref format "{handed_back().value} {half(wrap(3.0))}");
+
+    // Assigning to a variable that is there already.
+    mut Box<float32> again = wrap(1.0);
+    again = wrap(8.5);
+    println(ref format "{again.value}");
+
+    // Next to a value of a known type: the other side of an operator decides.
+    float32 quarter = 0.25;
+    float32 sum = quarter + same(0.5);
+    float32 product = same(3.0) * quarter;
+    println(ref format "{sum} {product}");
+
+    // Nothing decides it: a decimal number is a `float`, a whole number an `int`.
+    println(ref format "{size_of::<Box<float>>()} {same(0.5)} {same(3)}");
+    return 0;
+}

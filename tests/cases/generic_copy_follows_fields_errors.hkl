@@ -1,0 +1,29 @@
+// A generic type that holds a value of its parameter is still copied only when the
+// parameter stands for something that can be copied.
+import std::io;
+import std::string;
+
+type Pair<T> {
+    T first;
+    T second;
+}
+
+type Outer<T> {
+    Pair<T> inner;
+    int count;
+}
+
+int count_of<T>(copy Outer<T> outer) {
+    return outer.count;
+}
+
+bool same_twice<T>(copy Pair<T> pair) {
+    return pair.first == pair.second;
+}
+
+int main() {
+    bool same = same_twice(new Pair<String>(new String("a"), new String("b")));
+    int count = count_of(new Outer<String>(new Pair<String>(new String("c"), new String("d")), 2));
+    println(ref format "{same} {count}");
+    return 0;
+}

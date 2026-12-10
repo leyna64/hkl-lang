@@ -464,6 +464,8 @@ public type Param {
     public String? lifetime;
     public ParamKind kind;
     public Span span;
+    // `move mut List<int> numbers`: a parameter the function owns and may change.
+    public bool mutable;
 }
 
 public enum ParamKind {

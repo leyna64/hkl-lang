@@ -1,0 +1,66 @@
+// The clock that only goes forward, the stopwatch and waiting. Times differ from run
+// to run, so only what always holds is printed.
+import std::io;
+import std::string;
+import std::time;
+
+int! main() {
+    // An instant is never before an earlier one.
+    mut bool forward = true;
+    mut Instant last = Instant::now();
+    for (int i in 0..100000) {
+        Instant next = Instant::now();
+        if next < last {
+            forward = false;
+        }
+        last = copy next;
+    }
+    println(ref format "the clock only goes forward: {forward}");
+
+    // Waiting takes at least as long as asked, for short and for longer times.
+    mut bool long_enough = true;
+    Duration[4] waits = [Duration::microseconds(300), Duration::milliseconds(2), Duration::milliseconds(20), Duration::milliseconds(45)];
+    for (int i in 0..4) {
+        Instant before = Instant::now();
+        pause_for(copy waits[i])?;
+        Duration taken = (ref before).elapsed();
+        if taken < waits[i] {
+            long_enough = false;
+        }
+    }
+    println(ref format "a wait is never shorter than asked: {long_enough}");
+
+    // No time and less than none come back at once.
+    Instant quick = Instant::now();
+    pause_for(Duration::zero())?;
+    pause_for(Duration::seconds(-5))?;
+    println(ref format "no time is not waited for: {(ref quick).elapsed() < Duration::seconds(1)}");
+
+    // The old way of waiting still works.
+    int began = steady_us();
+    pause(10)?;
+    println(ref format "pause waits: {steady_us() - began >= 9000}");
+
+    // A stopwatch: laps add up to what has run.
+    mut Stopwatch watch = Stopwatch::start();
+    pause_for(Duration::milliseconds(5))?;
+    Duration first = (borrow watch).lap();
+    pause_for(Duration::milliseconds(5))?;
+    Duration second = (borrow watch).lap();
+    Duration whole = (ref watch).elapsed();
+    Duration five = Duration::milliseconds(5);
+    println(ref format "laps are as long as the waits: {first >= five && second >= five}, and the whole at least both: {whole >= first + second}");
+    Duration ran = (borrow watch).restart();
+    println(ref format "restarting gives what it ran: {ran >= whole}, and starts anew: {(ref watch).elapsed() < ran}");
+
+    // An instant later on, and the time between two.
+    Instant start = Instant::now();
+    Instant end = (ref start).after(Duration::seconds(3));
+    println(ref format "three seconds later is {(ref end).since(ref start)} after, and {(ref start).since(ref end)} the other way");
+
+    // The time of day in three ways agrees.
+    int milliseconds = now_ms();
+    int nanoseconds = now_ns();
+    println(ref format "now_ns and now_ms agree: {nanoseconds / 1000000 - milliseconds >= 0 && nanoseconds / 1000000 - milliseconds < 1000}");
+    return 0;
+}

@@ -1,0 +1,13 @@
+check: 0
+tests/cases/time_clock.hkl: ok, 1 declarations
+--- messages
+--- run: 0
+the clock only goes forward: true
+a wait is never shorter than asked: true
+no time is not waited for: true
+pause waits: true
+laps are as long as the waits: true, and the whole at least both: true
+restarting gives what it ran: true, and starts anew: true
+three seconds later is 3s after, and -3s the other way
+now_ns and now_ms agree: true
+--- messages

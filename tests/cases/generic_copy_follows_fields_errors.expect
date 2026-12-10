@@ -1,0 +1,13 @@
+check: 1
+--- messages
+tests/cases/generic_copy_follows_fields_errors.hkl:25:17: error: `same_twice` copies its `T`, but a `String` owns a resource and cannot be copied
+    |
+ 25 |     bool same = same_twice(new Pair<String>(new String("a"), new String("b")));
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/cases/generic_copy_follows_fields_errors.hkl:26:17: error: `count_of` copies its `T`, but a `String` owns a resource and cannot be copied
+    |
+ 26 |     int count = count_of(new Outer<String>(new Pair<String>(new String("c"), new String("d")), 2));
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+2 errors

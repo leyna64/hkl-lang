@@ -7814,7 +7814,12 @@ private Val call_path(borrow Gen g, ref Module module, ref List<PathSegment> seg
     for (int i in 0..(ref segments[0].generics).len()) {
         (borrow written).push(lower_here(ref g, ref segments[0].generics[i]));
     }
-    Ty recv = Ty::Named(type_name(ref g, ref first), move written);
+    mut Ty recv = Ty::Named(type_name(ref g, ref first), move written);
+    // `T::function(...)` on a generic parameter: the type `T` stands for in this copy.
+    int bound_param = map_index(ref g.subst, ref first);
+    if bound_param >= 0 {
+        recv = deep g.subst.types[bound_param];
+    }
     TyMap given = call_map(ref g, copy span);
     switch by find_method(borrow g, ref module, ref recv, ref member, ref given, copy span) {
         some instance => {

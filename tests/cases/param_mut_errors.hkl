@@ -1,0 +1,16 @@
+// Without `mut`, a parameter the function owns cannot be changed.
+import std::list;
+
+int total(move List<int> numbers) {
+    (borrow numbers).push(4);
+    return (ref numbers).len();
+}
+
+int doubled(copy int value) {
+    value *= 2;
+    return value;
+}
+
+int main() {
+    return total(new List<int>()) + doubled(1);
+}

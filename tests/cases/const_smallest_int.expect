@@ -1,0 +1,9 @@
+check: 0
+tests/cases/const_smallest_int.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+smallest -9223372036854775808 low -9223372036854775808
+short circuit false
+edge -9223372036854775807
+less true
+--- messages

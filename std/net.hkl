@@ -1,0 +1,1452 @@
+// `std::net`: connections over the network.
+//
+// A `Listener` waits for connections and a `Connection` is one of them (TCP); a
+// `Datagram` sends and receives single packets (UDP). An `IpAddress` is a machine and an
+// `Address` a machine and a port; `lookup` finds the addresses of a name.
+//
+// A call that has to wait (for a connection, for bytes, for room to write) waits in the
+// task that makes it, so the model is a task for every connection. The wait can end in
+// three ways besides the work being done: the other side is gone, a time limit that was
+// set is over (`Error::TimedOut`), or the task was asked to stop (`Error::Cancelled`).
+// To find the last two out, a waiting task looks up every 20 milliseconds, as a task
+// that waits at a channel does.
+//
+// Every socket is one that does not wait in the system itself: a call that cannot be
+// done right away comes back, and the task then waits with `poll` until it can.
+
+import std::list;
+import std::string;
+import std::sync;
+import std::time;
+
+// The sockets of the system. A socket is a whole number: 32 bits on most systems and
+// 64 on Windows, so it is handed over in 64 bits, of which the others read half.
+private extern "C" {
+    int net_socket(copy int32 family, copy int32 kind, copy int32 protocol) as "socket";
+    int32 net_close(copy int handle) as "close" windows "closesocket";
+    int32 net_connect(copy int handle, copy ptr<uint8> address, copy int32 length) as "connect";
+    int32 net_bind(copy int handle, copy ptr<uint8> address, copy int32 length) as "bind";
+    int32 net_listen(copy int handle, copy int32 waiting) as "listen";
+    int net_accept(copy int handle, copy ptr<uint8> address, copy ptr<int32> length) as "accept";
+    int net_send(copy int handle, copy ptr<uint8> data, copy int count, copy int32 flags) as "send";
+    int net_receive(copy int handle, copy ptr<uint8> data, copy int count, copy int32 flags) as "recv";
+    int net_send_to(copy int handle, copy ptr<uint8> data, copy int count, copy int32 flags, copy ptr<uint8> address, copy int32 length) as "sendto";
+    int net_receive_from(copy int handle, copy ptr<uint8> data, copy int count, copy int32 flags, copy ptr<uint8> address, copy ptr<int32> length) as "recvfrom";
+    int32 net_shutdown(copy int handle, copy int32 how) as "shutdown";
+    int32 net_set_option(copy int handle, copy int32 level, copy int32 name, copy ptr<uint8> value, copy int32 length) as "setsockopt";
+    int32 net_get_option(copy int handle, copy int32 level, copy int32 name, copy ptr<uint8> value, copy ptr<int32> length) as "getsockopt";
+    int32 net_own_name(copy int handle, copy ptr<uint8> address, copy ptr<int32> length) as "getsockname";
+    int32 net_peer_name(copy int handle, copy ptr<uint8> address, copy ptr<int32> length) as "getpeername";
+    // Waits until one of the sockets in `entries` can be read or written, or the time
+    // is over.
+    int32 net_poll(copy ptr<uint8> entries, copy uint64 count, copy int32 milliseconds) as "poll" windows "WSAPoll";
+    int32 net_lookup(copy ptr<uint8> host, copy ptr<uint8> service, copy ptr<uint8> hints, copy ptr<int> found) as "getaddrinfo";
+    void net_lookup_free(copy ptr<uint8> found) as "freeaddrinfo";
+    // Not on Windows: how a socket is told not to wait, and where the number of the
+    // last error is.
+    int32 net_control(copy int32 handle, copy int32 command, ...) as "fcntl";
+    ptr<int32> net_error_place() as "__errno_location" macos "__error";
+    // Only on Windows.
+    int32 win_net_start(copy uint16 version, copy ptr<uint8> data) as "WSAStartup";
+    int32 win_net_error() as "WSAGetLastError";
+    int32 win_net_control(copy int handle, copy int32 command, copy ptr<uint32> value) as "ioctlsocket";
+}
+
+// ----- what differs between the systems -----
+
+// The number a system uses for something: all of these numbers are kept here.
+private int pick(copy int for_linux, copy int for_macos, copy int for_windows) {
+    if on_windows() {
+        return for_windows;
+    }
+    if on_macos() {
+        return for_macos;
+    }
+    return for_linux;
+}
+
+// The family of IPv6 addresses; the one of IPv4 is 2 everywhere.
+private int family_six() {
+    return pick(10, 30, 23);
+}
+
+// The level of the options of every socket, and the options themselves.
+private int level_socket() {
+    return pick(1, 65535, 65535);
+}
+
+private int option_reuse_address() {
+    return pick(2, 4, 4);
+}
+
+private int option_broadcast() {
+    return pick(6, 32, 32);
+}
+
+private int option_error() {
+    return pick(4, 4103, 4103);
+}
+
+// IPv6 only: an IPv6 socket that does not take IPv4 as well (level 41).
+private int option_six_only() {
+    return pick(26, 27, 27);
+}
+
+// How often a waiting task looks whether it was asked to stop, in milliseconds.
+private const int look_every = 20;
+
+// The most bytes handed to the system in one call.
+private const int most_at_once = 1073741824;
+
+// The number of the last error of this task.
+private int last_error() {
+    if on_windows() {
+        return unsafe { win_net_error() as int; };
+    }
+    return unsafe { net_error_place()[0] as int; };
+}
+
+// Whether an error only says that the call would have to wait.
+private bool would_wait(copy int code) {
+    if on_windows() {
+        return code == 10035 || code == 10036 || code == 10037;
+    }
+    if on_macos() {
+        return code == 35 || code == 36;
+    }
+    return code == 11 || code == 115;
+}
+
+// Whether a call was only interrupted, and is made again.
+private bool interrupted(copy int code) {
+    return code == pick(4, 4, 10004);
+}
+
+// The built-in error for a number of the system.
+private Error failure(copy int code) {
+    if code == pick(111, 61, 10061) {
+        return Error::ConnectionRefused;
+    }
+    // Reset by the other side, given up by this machine, not connected, a pipe
+    // without a reader, and on Windows a socket that was shut down.
+    if code == pick(104, 54, 10054) || code == pick(103, 53, 10053) || code == pick(107, 57, 10057) || code == pick(32, 32, 10058) {
+        return Error::ConnectionLost;
+    }
+    if code == pick(110, 60, 10060) {
+        return Error::TimedOut;
+    }
+    if code == pick(98, 48, 10048) {
+        return Error::AddressInUse;
+    }
+    if code == pick(13, 13, 10013) || code == pick(1, 1, 10013) {
+        return Error::PermissionDenied;
+    }
+    // A wrong argument, or an address this machine does not have.
+    if code == pick(22, 22, 10022) || code == pick(99, 49, 10049) {
+        return Error::InvalidArgument;
+    }
+    // A family of addresses the system does not know.
+    if code == pick(97, 47, 10047) {
+        return Error::Unsupported;
+    }
+    return Error::Io;
+}
+
+// Windows wants to be told once that sockets are going to be used. Two tasks that
+// get here together both tell it, which does no harm.
+private Atomic started = new Atomic(0);
+
+private void start() {
+    if !on_windows() {
+        return;
+    }
+    if (ref started).get() != 0 {
+        return;
+    }
+    // Version 2.2; the system fills in about 400 bytes.
+    mut uint8[512] data = [0; 512];
+    unsafe {
+        win_net_start(514, ((borrow data) as ptr<uint8[512]>) as ptr<uint8>);
+    }
+    (ref started).set(1);
+}
+
+// ----- addresses -----
+
+// The address of a machine on the network: an IPv4 address of four bytes, like
+// `192.168.1.20`, or an IPv6 address of sixteen, like `2001:db8::1`.
+public type IpAddress {
+    // The bytes in the order they are written; an IPv4 address uses the first four and
+    // leaves the others 0.
+    private uint8[16] bytes;
+    private bool six;
+    // IPv6 only: the number of the network card an address belongs to, for addresses
+    // that only mean something on one (`fe80::1%3`); 0 for none.
+    private uint32 scope;
+}
+
+// The whole number that the digits of `text` write, if it is at most `most`.
+private int? number(ref str text, copy int most) {
+    int length = (ref text).len();
+    if length == 0 || length > 10 {
+        return none;
+    }
+    mut int value = 0;
+    for (int i in 0..length) {
+        uint8 b = (ref text).byte(copy i);
+        if b < '0' || b > '9' {
+            return none;
+        }
+        value = value * 10 + ((b - '0') as int);
+    }
+    if value > most {
+        return none;
+    }
+    return value;
+}
+
+// What a hexadecimal digit stands for, or -1.
+private int hex_value(copy uint8 b) {
+    if b >= '0' && b <= '9' {
+        return (b - '0') as int;
+    }
+    if b >= 'a' && b <= 'f' {
+        return (b - 'a') as int + 10;
+    }
+    if b >= 'A' && b <= 'F' {
+        return (b - 'A') as int + 10;
+    }
+    return -1;
+}
+
+// Four numbers up to 255 with dots between them. A number is written without zeros in
+// front, so that `010` is not taken for ten by one program and for eight by another.
+private IpAddress? parse_four(ref str text) {
+    mut uint8[16] bytes = [0; 16];
+    mut int part = 0;
+    mut int start = 0;
+    int length = (ref text).len();
+    for (int i in 0..length + 1) {
+        if i == length || (ref text).byte(copy i) == '.' {
+            if part == 4 {
+                return none;
+            }
+            str digits = text[start..i];
+            if (ref digits).len() > 1 && (ref digits).byte(0) == '0' {
+                return none;
+            }
+            switch by number(ref digits, 255) {
+                some value => { bytes[part] = value as uint8; }
+                none => { return none; }
+            }
+            part += 1;
+            start = i + 1;
+        }
+    }
+    if part != 4 {
+        return none;
+    }
+    return new IpAddress(copy bytes, false, 0);
+}
+
+// Up to eight groups of up to four hexadecimal digits with colons between them. `::`
+// stands once for as many groups of 0 as are missing, the last two groups may be
+// written as an IPv4 address (`::ffff:10.0.0.1`), and `%` with a number at the end
+// names the network card.
+private IpAddress? parse_six(ref str text) {
+    int length = (ref text).len();
+    mut int end = copy length;
+    mut uint32 scope = 0;
+    for (int i in 0..length) {
+        if (ref text).byte(copy i) == '%' {
+            switch by number(ref text[i + 1..length], 4294967295) {
+                some value => { scope = value as uint32; }
+                none => { return none; }
+            }
+            end = copy i;
+            break;
+        }
+    }
+    mut int[8] groups = [0; 8];
+    mut int count = 0;
+    // The place of `::` among the groups, or -1.
+    mut int gap = -1;
+    mut int at = 0;
+    if end >= 2 && (ref text).byte(0) == ':' && (ref text).byte(1) == ':' {
+        gap = 0;
+        at = 2;
+    } else if end >= 1 && (ref text).byte(0) == ':' {
+        return none;
+    }
+    while at < end {
+        if count == 8 {
+            return none;
+        }
+        int group_start = copy at;
+        mut int value = 0;
+        mut int digits = 0;
+        while at < end && digits < 5 && hex_value((ref text).byte(copy at)) >= 0 {
+            value = value * 16 + hex_value((ref text).byte(copy at));
+            digits += 1;
+            at += 1;
+        }
+        if at < end && (ref text).byte(copy at) == '.' {
+            // The rest is an IPv4 address, which fills the last two groups.
+            if count > 6 {
+                return none;
+            }
+            switch by parse_four(ref text[group_start..end]) {
+                some four => {
+                    groups[count] = (four.bytes[0] as int) * 256 + (four.bytes[1] as int);
+                    groups[count + 1] = (four.bytes[2] as int) * 256 + (four.bytes[3] as int);
+                }
+                none => { return none; }
+            }
+            count += 2;
+            at = copy end;
+            break;
+        }
+        if digits == 0 || digits > 4 {
+            return none;
+        }
+        groups[count] = copy value;
+        count += 1;
+        if at == end {
+            break;
+        }
+        if (ref text).byte(copy at) != ':' {
+            return none;
+        }
+        at += 1;
+        if at < end && (ref text).byte(copy at) == ':' {
+            if gap >= 0 {
+                return none;
+            }
+            gap = copy count;
+            at += 1;
+        } else if at == end {
+            // A single colon at the end.
+            return none;
+        }
+    }
+    if gap < 0 {
+        if count != 8 {
+            return none;
+        }
+    } else {
+        // `::` stands for at least one group.
+        if count >= 8 {
+            return none;
+        }
+        // The groups after `::` go to the end, and zeros between.
+        int after = count - gap;
+        for (int k in 0..after) {
+            groups[7 - k] = copy groups[count - 1 - k];
+        }
+        for (int k in gap..8 - after) {
+            groups[k] = 0;
+        }
+    }
+    mut uint8[16] bytes = [0; 16];
+    for (int k in 0..8) {
+        bytes[2 * k] = (groups[k] / 256) as uint8;
+        bytes[2 * k + 1] = (groups[k] % 256) as uint8;
+    }
+    return new IpAddress(copy bytes, true, copy scope);
+}
+
+extend IpAddress {
+    // The IPv4 address `a.b.c.d`.
+    public IpAddress v4(copy uint8 a, copy uint8 b, copy uint8 c, copy uint8 d) {
+        mut uint8[16] bytes = [0; 16];
+        bytes[0] = copy a;
+        bytes[1] = copy b;
+        bytes[2] = copy c;
+        bytes[3] = copy d;
+        return new IpAddress(copy bytes, false, 0);
+    }
+
+    // The IPv6 address of these sixteen bytes, in the order they are written.
+    public IpAddress v6(copy uint8[16] bytes) {
+        return new IpAddress(copy bytes, true, 0);
+    }
+
+    // The address written in `text`, like `10.0.0.1`, `::1` or `fe80::1%3`, or `none`
+    // if the text is not an address. A name like `example.org` is not one: see `lookup`.
+    public IpAddress? parse(ref str text) {
+        for (int i in 0..(ref text).len()) {
+            if (ref text).byte(copy i) == ':' {
+                return parse_six(ref text);
+            }
+        }
+        return parse_four(ref text);
+    }
+
+    // This machine itself: `127.0.0.1`, and `::1` in IPv6.
+    public IpAddress loopback() {
+        return IpAddress::v4(127, 0, 0, 1);
+    }
+
+    public IpAddress loopback6() {
+        mut uint8[16] bytes = [0; 16];
+        bytes[15] = 1;
+        return new IpAddress(copy bytes, true, 0);
+    }
+
+    // Every address this machine has, for something that listens: `0.0.0.0`, and `::`
+    // in IPv6.
+    public IpAddress any() {
+        return IpAddress::v4(0, 0, 0, 0);
+    }
+
+    public IpAddress any6() {
+        return new IpAddress([0; 16], true, 0);
+    }
+
+    // Every machine of the local network, for a datagram: `255.255.255.255`.
+    public IpAddress broadcast() {
+        return IpAddress::v4(255, 255, 255, 255);
+    }
+
+    // Whether this is an IPv6 address.
+    public bool is_v6(ref self) {
+        return self.six;
+    }
+
+    // Whether this is the machine itself: `127.` and anything, or `::1`.
+    public bool is_loopback(ref self) {
+        if !self.six {
+            return self.bytes[0] == 127;
+        }
+        for (int i in 0..15) {
+            if self.bytes[i] != 0 {
+                return false;
+            }
+        }
+        return self.bytes[15] == 1;
+    }
+
+    // The bytes of the address in the order they are written: four, or sixteen.
+    public List<uint8> bytes(ref self) {
+        mut List<uint8> out = new List<uint8>();
+        int count = if self.six { 16; } else { 4; };
+        for (int i in 0..count) {
+            (borrow out).push(copy self.bytes[i]);
+        }
+        return out;
+    }
+
+    // The number of the network card of an IPv6 address that only means something on
+    // one, or 0.
+    public uint32 scope(ref self) {
+        return self.scope;
+    }
+
+    // The same address on the network card with this number.
+    public IpAddress with_scope(ref self, copy uint32 scope) {
+        return new IpAddress(copy self.bytes, copy self.six, copy scope);
+    }
+}
+
+// One group of an IPv6 address: hexadecimal, small letters, no zeros in front.
+private void push_group(borrow String out, copy int value) {
+    mut bool written = false;
+    for (int k in 0..4) {
+        int digit = (value >> (12 - 4 * k)) & 15;
+        if digit != 0 || written || k == 3 {
+            written = true;
+            if digit < 10 {
+                (borrow out).push_byte((48 + digit) as uint8);
+            } else {
+                (borrow out).push_byte((87 + digit) as uint8);
+            }
+        }
+    }
+}
+
+// An IPv4 address is written `a.b.c.d`. An IPv6 address is written the short way: the
+// longest run of two or more groups of 0 becomes `::`.
+extend IpAddress with Show {
+    void show(ref self, borrow String out) {
+        if !self.six {
+            for (int i in 0..4) {
+                if i > 0 {
+                    (borrow out).push_byte('.');
+                }
+                (borrow out).push_uint(self.bytes[i] as uint64);
+            }
+            return;
+        }
+        mut int[8] groups = [0; 8];
+        for (int k in 0..8) {
+            groups[k] = (self.bytes[2 * k] as int) * 256 + (self.bytes[2 * k + 1] as int);
+        }
+        // The longest run of zeros: where it starts and how long it is.
+        mut int best = -1;
+        mut int best_length = 0;
+        mut int run = -1;
+        mut int run_length = 0;
+        for (int k in 0..8) {
+            if groups[k] == 0 {
+                if run < 0 {
+                    run = copy k;
+                    run_length = 0;
+                }
+                run_length += 1;
+                if run_length > best_length {
+                    best = copy run;
+                    best_length = copy run_length;
+                }
+            } else {
+                run = -1;
+            }
+        }
+        if best_length < 2 {
+            best = -1;
+        }
+        mut bool colon = false;
+        mut int k = 0;
+        while k < 8 {
+            if k == best {
+                (borrow out).push_str("::");
+                colon = false;
+                k += best_length;
+            } else {
+                if colon {
+                    (borrow out).push_byte(':');
+                }
+                push_group(borrow out, copy groups[k]);
+                colon = true;
+                k += 1;
+            }
+        }
+        if self.scope != 0 {
+            (borrow out).push_byte('%');
+            (borrow out).push_uint(self.scope as uint64);
+        }
+    }
+}
+
+// Where on the network something is: a machine and a port, a whole number from 0 to
+// 65535. Port 0 asks the system for a free one.
+public type Address {
+    public IpAddress ip;
+    public int port;
+}
+
+extend Address {
+    // The address written in `text`: `10.0.0.1:8080`, or with an IPv6 address in
+    // brackets, `[::1]:8080`. `none` if the text is not that.
+    public Address? parse(ref str text) {
+        int length = (ref text).len();
+        if length == 0 {
+            return none;
+        }
+        // Where the colon in front of the port is.
+        mut int colon = -1;
+        mut int ip_start = 0;
+        mut int ip_end = 0;
+        if (ref text).byte(0) == '[' {
+            for (int i in 1..length) {
+                if (ref text).byte(copy i) == ']' {
+                    colon = i + 1;
+                    break;
+                }
+            }
+            if colon < 0 || colon >= length || (ref text).byte(copy colon) != ':' {
+                return none;
+            }
+            ip_start = 1;
+            ip_end = colon - 1;
+        } else {
+            for (int i in 0..length) {
+                if (ref text).byte(copy i) == ':' {
+                    // An IPv6 address without brackets has more than one.
+                    if colon >= 0 {
+                        return none;
+                    }
+                    colon = copy i;
+                }
+            }
+            if colon < 0 {
+                return none;
+            }
+            ip_end = copy colon;
+        }
+        mut int port = 0;
+        switch by number(ref text[colon + 1..length], 65535) {
+            some value => { port = copy value; }
+            none => { return none; }
+        }
+        switch by IpAddress::parse(ref text[ip_start..ip_end]) {
+            some ip => {
+                // Brackets are for IPv6 addresses and only for them.
+                if ip.six != (ip_start == 1) {
+                    return none;
+                }
+                return new Address(copy ip, copy port);
+            }
+            none => { return none; }
+        }
+        return none;
+    }
+
+    // A port of this machine itself: `127.0.0.1` and the port.
+    public Address loopback(copy int port) {
+        return new Address(IpAddress::loopback(), copy port);
+    }
+
+    // A port on every address this machine has, for something that listens.
+    public Address any(copy int port) {
+        return new Address(IpAddress::any(), copy port);
+    }
+}
+
+// Written `10.0.0.1:8080`, and `[::1]:8080` for an IPv6 address.
+extend Address with Show {
+    void show(ref self, borrow String out) {
+        if self.ip.six {
+            (borrow out).push_byte('[');
+            (ref self.ip).show(borrow out);
+            (borrow out).push_byte(']');
+        } else {
+            (ref self.ip).show(borrow out);
+        }
+        (borrow out).push_byte(':');
+        (borrow out).push_int(copy self.port);
+    }
+}
+
+// ----- addresses as the system wants them -----
+
+// Writes an address the way the system wants it into `out`, which has room for 32
+// bytes that are all 0, and gives its length. The systems lay it out differently: the
+// family is two bytes, or one byte after a byte with the length (macOS); the port and
+// the address are in the order they are written everywhere.
+private int encode(ref Address address, copy ptr<uint8> out) {
+    int family = if address.ip.six { family_six(); } else { 2; };
+    int length = if address.ip.six { 28; } else { 16; };
+    unsafe {
+        if on_macos() {
+            out[0] = length as uint8;
+            out[1] = family as uint8;
+        } else {
+            out[0] = family as uint8;
+            out[1] = 0;
+        }
+        out[2] = ((address.port >> 8) & 255) as uint8;
+        out[3] = (address.port & 255) as uint8;
+        if address.ip.six {
+            // After four bytes that stay 0, the address; then the network card.
+            for (int i in 0..16) {
+                out[8 + i] = copy address.ip.bytes[i];
+            }
+            for (int i in 0..4) {
+                out[24 + i] = ((address.ip.scope >> ((8 * i) as uint32)) & 255) as uint8;
+            }
+        } else {
+            for (int i in 0..4) {
+                out[4 + i] = copy address.ip.bytes[i];
+            }
+        }
+    }
+    return length;
+}
+
+// The address the system wrote at `data`, or `none` for a family that is neither
+// IPv4 nor IPv6.
+private Address? decode(copy ptr<uint8> data) {
+    mut int family = 0;
+    mut int port = 0;
+    mut uint8[16] bytes = [0; 16];
+    mut uint32 scope = 0;
+    mut bool six = false;
+    unsafe {
+        if on_macos() {
+            family = data[1] as int;
+        } else {
+            family = (data[0] as int) + (data[1] as int) * 256;
+        }
+        port = (data[2] as int) * 256 + (data[3] as int);
+        if family == 2 {
+            for (int i in 0..4) {
+                bytes[i] = copy data[4 + i];
+            }
+        } else if family == family_six() {
+            six = true;
+            for (int i in 0..16) {
+                bytes[i] = copy data[8 + i];
+            }
+            for (int i in 0..4) {
+                scope = scope + ((data[24 + i] as uint32) << ((8 * i) as uint32));
+            }
+        } else {
+            return none;
+        }
+    }
+    return new Address(new IpAddress(copy bytes, copy six, copy scope), copy port);
+}
+
+// The addresses of a machine by its name, like `example.org`, each with `port`; an
+// address written out (`10.0.0.1`) gives itself. Fails with `Error::NotFound` if the
+// name has no address. The system is asked, which may take a while, and this wait is
+// the one that cannot be cancelled.
+public List<Address>! lookup(ref str host, copy int port) {
+    start();
+    mut List<Address> addresses = new List<Address>();
+    switch by IpAddress::parse(ref host) {
+        some ip => {
+            (borrow addresses).push(new Address(copy ip, copy port));
+            return addresses;
+        }
+        none => {}
+    }
+    // What to look for: connections, so that every address comes once. The kind of
+    // socket is the third number of four.
+    mut int32[12] hints = [0; 12];
+    hints[2] = 1;
+    ptr<uint8> name = hkl_c_string(ref host);
+    mut int found = 0;
+    int32 failed = unsafe { net_lookup(copy name, 0 as ptr<uint8>, ((borrow hints) as ptr<int32[12]>) as ptr<uint8>, (borrow found) as ptr<int>); };
+    hkl_c_string_free(copy name);
+    if failed != 0 || found == 0 {
+        return Error::NotFound;
+    }
+    // The answers are a chain of entries of six fields of eight bytes: the address is
+    // in the fourth or the fifth, the next entry in the sixth.
+    int address_field = if on_windows() || on_macos() { 4; } else { 3; };
+    mut int entry = copy found;
+    while entry != 0 {
+        mut int data = 0;
+        unsafe {
+            ptr<int> fields = entry as ptr<int>;
+            data = copy fields[address_field];
+            entry = copy fields[5];
+        }
+        if data != 0 {
+            switch by decode(data as ptr<uint8>) {
+                some address => { (borrow addresses).push(new Address(copy address.ip, copy port)); }
+                none => {}
+            }
+        }
+    }
+    unsafe {
+        net_lookup_free(found as ptr<uint8>);
+    }
+    if (ref addresses).len() == 0 {
+        return Error::NotFound;
+    }
+    return addresses;
+}
+
+// ----- sockets -----
+
+// Closes a socket.
+private void close_socket(copy int handle) {
+    unsafe {
+        net_close(copy handle);
+    }
+}
+
+// Sets an option of a socket that is on or off.
+private void! set_flag(copy int handle, copy int level, copy int name, copy bool enabled) {
+    mut int32 value = 0;
+    if enabled {
+        value = 1;
+    }
+    int32 failed = unsafe { net_set_option(copy handle, level as int32, name as int32, (borrow value) as ptr<uint8>, 4); };
+    if failed != 0 {
+        return failure(last_error());
+    }
+    return;
+}
+
+// Tells a socket not to wait in the system, and not to end the program when the other
+// side is gone (macOS; Linux says that with every write, and Windows never does it).
+private void prepare(copy int handle) {
+    if on_windows() {
+        mut uint32 enabled = 1;
+        // The command that sets whether a socket waits.
+        unsafe {
+            win_net_control(copy handle, -2147195266, (borrow enabled) as ptr<uint32>);
+        }
+        return;
+    }
+    // Commands 3 and 4 read and set the flags of a file; the flag differs.
+    int32 no_wait = pick(2048, 4, 0) as int32;
+    int32 nothing = 0;
+    unsafe {
+        int32 flags = net_control(handle as int32, 3, copy nothing);
+        int32 changed = flags | no_wait;
+        net_control(handle as int32, 4, copy changed);
+    }
+    if on_macos() {
+        mut int32 enabled = 1;
+        unsafe {
+            net_set_option(copy handle, 65535, 4130, (borrow enabled) as ptr<uint8>, 4);
+        }
+    }
+}
+
+// A new socket: for IPv4 or IPv6 addresses, for a connection or for datagrams.
+private int! open_socket(copy bool six, copy bool connection) {
+    start();
+    int32 family = if six { family_six() as int32; } else { 2; };
+    int32 kind = if connection { 1; } else { 2; };
+    int made = unsafe { net_socket(copy family, copy kind, 0); };
+    // The half of the number that every system fills in.
+    int handle = (made as int32) as int;
+    if handle < 0 {
+        return failure(last_error());
+    }
+    prepare(copy handle);
+    return handle;
+}
+
+// Waits until a socket can be read (or written, for `writing`). `limit` is how many
+// milliseconds the whole call may take, counted from `began` on the clock of
+// `steady_us`; 0 is for ever. Fails with `Error::TimedOut` when the time is over and
+// with `Error::Cancelled` when the task is asked to stop, which it finds out within
+// `look_every` milliseconds.
+private void! wait_ready(copy int handle, copy bool writing, copy int limit, copy int began) {
+    // One entry for `poll`: the socket, what is waited for, and what happened. The
+    // socket takes eight bytes on Windows and four elsewhere; the numbers differ too.
+    mut uint8[16] entry = [0; 16];
+    int wanted = if writing { pick(4, 4, 16); } else { pick(1, 1, 256); };
+    int width = if on_windows() { 8; } else { 4; };
+    for (int i in 0..width) {
+        entry[i] = ((handle >> (8 * i)) & 255) as uint8;
+    }
+    entry[width] = (wanted & 255) as uint8;
+    entry[width + 1] = ((wanted >> 8) & 255) as uint8;
+    while true {
+        if hkl_cancelled() {
+            return Error::Cancelled;
+        }
+        mut int slice = copy look_every;
+        if limit > 0 {
+            int left = limit - (steady_us() - began) / 1000;
+            if left <= 0 {
+                return Error::TimedOut;
+            }
+            if left < slice {
+                slice = copy left;
+            }
+        }
+        entry[width + 2] = 0;
+        entry[width + 3] = 0;
+        int32 ready = unsafe { net_poll(((borrow entry) as ptr<uint8[16]>) as ptr<uint8>, 1, slice as int32); };
+        // Something happened: the socket is ready, or broken, which the call that
+        // follows finds out.
+        if ready > 0 {
+            return;
+        }
+        if ready < 0 {
+            int code = last_error();
+            if !interrupted(copy code) {
+                return failure(copy code);
+            }
+        }
+    }
+    return;
+}
+
+// The address of this end of a socket, or of the other end.
+private Address! name_of(copy int handle, copy bool other_end) {
+    mut uint8[32] buffer = [0; 32];
+    ptr<uint8> data = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+    mut int32 length = 32;
+    mut int32 failed = 0;
+    if other_end {
+        failed = unsafe { net_peer_name(copy handle, copy data, (borrow length) as ptr<int32>); };
+    } else {
+        failed = unsafe { net_own_name(copy handle, copy data, (borrow length) as ptr<int32>); };
+    }
+    if failed != 0 {
+        return failure(last_error());
+    }
+    switch by decode(copy data) {
+        some address => { return new Address(copy address.ip, copy address.port); }
+        none => { return Error::Unsupported; }
+    }
+    return Error::Unsupported;
+}
+
+// A socket that is connected to `target`, within `limit` milliseconds (0: however
+// long it takes).
+private int! connected_socket(ref Address target, copy int limit) {
+    int began = steady_us();
+    int handle = open_socket(copy target.ip.six, true)?;
+    mut uint8[32] buffer = [0; 32];
+    ptr<uint8> data = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+    int length = encode(ref target, copy data);
+    int32 failed = unsafe { net_connect(copy handle, copy data, length as int32); };
+    if failed == 0 {
+        return handle;
+    }
+    int code = last_error();
+    if !would_wait(copy code) && !interrupted(copy code) {
+        close_socket(copy handle);
+        return failure(copy code);
+    }
+    // The connection is being made: when the socket can be written, it is there, or
+    // it failed, which the socket then says.
+    switch by wait_ready(copy handle, true, copy limit, copy began) {
+        ok => {}
+        error why => {
+            close_socket(copy handle);
+            return why;
+        }
+    }
+    mut int32 state = 0;
+    mut int32 size = 4;
+    unsafe {
+        net_get_option(copy handle, level_socket() as int32, option_error() as int32, (borrow state) as ptr<uint8>, (borrow size) as ptr<int32>);
+    }
+    if state != 0 {
+        close_socket(copy handle);
+        return failure(state as int);
+    }
+    return handle;
+}
+
+// Reads from a socket into `into`, which is not empty: how many bytes came, 0 at the
+// end of a connection.
+private int! receive_some(copy int handle, borrow uint8[] into, copy int limit) {
+    int began = steady_us();
+    ptr<uint8> place = (ref into[0]) as ptr<uint8>;
+    mut int room = (ref into).len();
+    if room > most_at_once {
+        room = copy most_at_once;
+    }
+    while true {
+        int got = unsafe { net_receive(copy handle, copy place, copy room, 0); };
+        int count = (got as int32) as int;
+        if count >= 0 {
+            return count;
+        }
+        int code = last_error();
+        if !interrupted(copy code) {
+            if !would_wait(copy code) {
+                return failure(copy code);
+            }
+            wait_ready(copy handle, false, copy limit, copy began)?;
+        }
+    }
+    return 0;
+}
+
+// Writes bytes of `data`, which is not empty, to a socket: how many were taken.
+private int! send_some(copy int handle, ref uint8[] data, copy int offset, copy int limit) {
+    int began = steady_us();
+    ptr<uint8> place = (ref data[offset]) as ptr<uint8>;
+    mut int count = (ref data).len() - offset;
+    if count > most_at_once {
+        count = copy most_at_once;
+    }
+    // Linux: do not end the program if the other side is gone.
+    int32 flags = pick(16384, 0, 0) as int32;
+    while true {
+        int sent = unsafe { net_send(copy handle, copy place, copy count, copy flags); };
+        int taken = (sent as int32) as int;
+        if taken >= 0 {
+            return taken;
+        }
+        int code = last_error();
+        if !interrupted(copy code) {
+            if !would_wait(copy code) {
+                return failure(copy code);
+            }
+            wait_ready(copy handle, true, copy limit, copy began)?;
+        }
+    }
+    return 0;
+}
+
+// ----- connections -----
+
+// A connection to another program, on this machine or another (TCP): what one side
+// writes, the other reads, in the same order, as a stream of bytes without borders
+// between the writes. It is closed when it dies.
+//
+// Reading and writing take the connection by `ref`, so one task can read while
+// another writes.
+public type Connection {
+    private int handle;
+    // How long a read and a write may take, in milliseconds; 0 for ever.
+    private int read_limit;
+    private int write_limit;
+}
+
+extend Connection {
+    // Connects to `target`, however long that takes. Fails with
+    // `Error::ConnectionRefused` if nothing listens there.
+    public Connection! new(ref Address target) {
+        int handle = connected_socket(ref target, 0)?;
+        return Connection { handle = copy handle; read_limit = 0; write_limit = 0; };
+    }
+
+    // The same, giving up with `Error::TimedOut` after `milliseconds`.
+    public Connection! within(ref Address target, copy int milliseconds) {
+        int handle = connected_socket(ref target, copy milliseconds)?;
+        return Connection { handle = copy handle; read_limit = 0; write_limit = 0; };
+    }
+
+    // Connects to a machine by its name, like `example.org`: its addresses are tried
+    // one after the other. Fails with `Error::NotFound` if the name has no address,
+    // else with what the last address failed with.
+    public Connection! to_host(ref str host, copy int port) {
+        int handle = host_socket(ref host, copy port, 0)?;
+        return Connection { handle = copy handle; read_limit = 0; write_limit = 0; };
+    }
+
+    // The same, with `milliseconds` for each address.
+    public Connection! to_host_within(ref str host, copy int port, copy int milliseconds) {
+        int handle = host_socket(ref host, copy port, copy milliseconds)?;
+        return Connection { handle = copy handle; read_limit = 0; write_limit = 0; };
+    }
+
+    // A connection for a socket that is one already: what a `Listener` hands out.
+    Connection adopt(copy int handle) {
+        return Connection { handle = copy handle; read_limit = 0; write_limit = 0; };
+    }
+
+    // Reads what has come into `into` and says how many bytes that was: at least one,
+    // waiting for it if need be, and 0 when the other side has ended its writing and
+    // all was read. An empty `into` gives 0 at once.
+    public int! read(ref self, borrow uint8[] into) {
+        if (ref into).len() == 0 {
+            return 0;
+        }
+        int count = receive_some(copy self.handle, borrow into, copy self.read_limit)?;
+        return count;
+    }
+
+    // Fills all of `into`. Fails with `Error::ConnectionLost` if the other side ends
+    // before that.
+    public void! read_exact(ref self, borrow uint8[] into) {
+        int wanted = (ref into).len();
+        mut int have = 0;
+        while have < wanted {
+            int count = receive_some(copy self.handle, borrow into[have..wanted], copy self.read_limit)?;
+            if count == 0 {
+                return Error::ConnectionLost;
+            }
+            have += count;
+        }
+        return;
+    }
+
+    // Reads until the other side ends its writing, and adds every byte to `into`.
+    public void! read_all(ref self, borrow List<uint8> into) {
+        mut uint8[4096] chunk = [0; 4096];
+        while true {
+            int count = receive_some(copy self.handle, borrow chunk, copy self.read_limit)?;
+            if count == 0 {
+                break;
+            }
+            for (int i in 0..count) {
+                (borrow into).push(copy chunk[i]);
+            }
+        }
+        return;
+    }
+
+    // Reads until the other side ends its writing, and gives all of it as a text.
+    public String! read_text(ref self) {
+        mut String text = new String("");
+        mut uint8[4096] chunk = [0; 4096];
+        while true {
+            int count = receive_some(copy self.handle, borrow chunk, copy self.read_limit)?;
+            if count == 0 {
+                break;
+            }
+            for (int i in 0..count) {
+                (borrow text).push_byte(copy chunk[i]);
+            }
+        }
+        return text;
+    }
+
+    // Writes bytes from the start of `data` and says how many were taken: at least
+    // one, unless `data` is empty.
+    public int! write(ref self, ref uint8[] data) {
+        if (ref data).len() == 0 {
+            return 0;
+        }
+        int taken = send_some(copy self.handle, ref data, 0, copy self.write_limit)?;
+        return taken;
+    }
+
+    // Writes all of `data`. Fails with `Error::ConnectionLost` if the other side is
+    // gone.
+    public void! write_all(ref self, ref uint8[] data) {
+        int count = (ref data).len();
+        mut int done = 0;
+        while done < count {
+            int taken = send_some(copy self.handle, ref data, copy done, copy self.write_limit)?;
+            done += taken;
+        }
+        return;
+    }
+
+    // Writes the bytes of a text.
+    public void! write_text(ref self, ref str text) {
+        int count = (ref text).len();
+        if count == 0 {
+            return;
+        }
+        uint8[] bytes = slice_of::<uint8>(str_start(ref text), copy count);
+        mut int done = 0;
+        while done < count {
+            int taken = send_some(copy self.handle, ref bytes, copy done, copy self.write_limit)?;
+            done += taken;
+        }
+        return;
+    }
+
+    // Says that this side writes no more: the other side then reads 0 at the end. What
+    // it writes can still be read.
+    public void! end_writing(ref self) {
+        if unsafe { net_shutdown(copy self.handle, 1); } != 0 {
+            return failure(last_error());
+        }
+        return;
+    }
+
+    // Says that this side reads no more.
+    public void! end_reading(ref self) {
+        if unsafe { net_shutdown(copy self.handle, 0); } != 0 {
+            return failure(last_error());
+        }
+        return;
+    }
+
+    // The address of this end, and of the other end.
+    public Address! local(ref self) {
+        Address address = name_of(copy self.handle, false)?;
+        return address;
+    }
+
+    public Address! peer(ref self) {
+        Address address = name_of(copy self.handle, true)?;
+        return address;
+    }
+
+    // How long a call that reads may wait, in milliseconds, before it fails with
+    // `Error::TimedOut`; 0 is for ever, which is how a connection starts.
+    public void set_read_limit(borrow self, copy int milliseconds) {
+        self.read_limit = copy milliseconds;
+    }
+
+    // The same for a call that writes.
+    public void set_write_limit(borrow self, copy int milliseconds) {
+        self.write_limit = copy milliseconds;
+    }
+
+    // Whether small writes go out at once (`true`) instead of being held back for a
+    // moment to go out together, which is how a connection starts.
+    public void! set_no_delay(ref self, copy bool enabled) {
+        set_flag(copy self.handle, 6, 1, copy enabled)?;
+        return;
+    }
+}
+
+extend Connection with Drop {
+    void drop(borrow self) {
+        close_socket(copy self.handle);
+    }
+}
+
+// A socket connected to the first address of `host` that takes the connection.
+private int! host_socket(ref str host, copy int port, copy int limit) {
+    List<Address> addresses = lookup(ref host, copy port)?;
+    mut Error last = Error::NotFound;
+    for (int i in 0..(ref addresses).len()) {
+        switch by connected_socket(ref addresses[i], copy limit) {
+            ok handle => { return handle; }
+            error why => { last = copy why; }
+        }
+    }
+    return last;
+}
+
+// ----- listening -----
+
+// Waits at an address for programs that connect to it, and hands out a `Connection`
+// for each. It is closed when it dies.
+public type Listener {
+    private int handle;
+}
+
+extend Listener {
+    // Listens at `port` on every IPv4 address of this machine. Port 0 asks the system
+    // for a free one, which `port()` then says. Fails with `Error::AddressInUse` if
+    // another program has the port.
+    public Listener! new(copy int port) {
+        int handle = listening_socket(ref Address::any(copy port))?;
+        return Listener { handle = copy handle; };
+    }
+
+    // Listens at one address of this machine: `Address::loopback(port)` is only
+    // reached from this machine itself.
+    public Listener! bound_to(ref Address address) {
+        int handle = listening_socket(ref address)?;
+        return Listener { handle = copy handle; };
+    }
+
+    // The address it listens at.
+    public Address! address(ref self) {
+        Address address = name_of(copy self.handle, false)?;
+        return address;
+    }
+
+    // The port it listens at.
+    public int! port(ref self) {
+        Address address = name_of(copy self.handle, false)?;
+        return address.port;
+    }
+
+    // Waits for the next program that connects, and gives the connection to it.
+    public Connection! accept(ref self) {
+        while true {
+            int made = unsafe { net_accept(copy self.handle, 0 as ptr<uint8>, 0 as ptr<int32>); };
+            int handle = (made as int32) as int;
+            if handle >= 0 {
+                prepare(copy handle);
+                return Connection::adopt(copy handle);
+            }
+            int code = last_error();
+            // A connection that was given up before it was taken is left out.
+            bool again = interrupted(copy code) || code == pick(103, 53, 10053);
+            if !again {
+                if !would_wait(copy code) {
+                    return failure(copy code);
+                }
+                wait_ready(copy self.handle, false, 0, 0)?;
+            }
+        }
+        return Error::Io;
+    }
+
+    // The same for a `for` loop, which takes connections until there are no more:
+    // `for (Connection connection in borrow listener)`. Gives `none` when the task is
+    // asked to stop, or the listener fails.
+    public Connection? next(borrow self) {
+        switch by (ref self).accept() {
+            ok connection => { return connection; }
+            error why => { return none; }
+        }
+        return none;
+    }
+}
+
+extend Listener with Drop {
+    void drop(borrow self) {
+        close_socket(copy self.handle);
+    }
+}
+
+// A socket that listens at `address`.
+private int! listening_socket(ref Address address) {
+    int handle = open_socket(copy address.ip.six, true)?;
+    // An address that was in use a moment ago can be taken again at once. Windows
+    // allows that by itself; there the option would let two programs have one port.
+    if !on_windows() {
+        switch by set_flag(copy handle, level_socket(), option_reuse_address(), true) { ok => {} error why => {} }
+    }
+    if address.ip.six {
+        switch by set_flag(copy handle, 41, option_six_only(), true) { ok => {} error why => {} }
+    }
+    mut uint8[32] buffer = [0; 32];
+    ptr<uint8> data = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+    int length = encode(ref address, copy data);
+    if unsafe { net_bind(copy handle, copy data, length as int32); } != 0 {
+        int code = last_error();
+        close_socket(copy handle);
+        return failure(copy code);
+    }
+    // Up to 128 connections wait to be taken.
+    if unsafe { net_listen(copy handle, 128); } != 0 {
+        int code = last_error();
+        close_socket(copy handle);
+        return failure(copy code);
+    }
+    return handle;
+}
+
+// ----- datagrams -----
+
+// What `receive_from` gives: how many bytes came, and who sent them.
+public type Packet {
+    public int count;
+    public Address sender;
+}
+
+// Sends and receives single packets of bytes (UDP). A packet arrives whole or not at
+// all, packets may arrive in another order than they were sent, and nothing says
+// whether one arrived. It is closed when it dies.
+public type Datagram {
+    private int handle;
+    private int read_limit;
+    private int write_limit;
+}
+
+extend Datagram {
+    // A socket for datagrams at `local`. Port 0 asks the system for a free one:
+    // `new Datagram(ref Address::any(0))` is one that only wants to send.
+    public Datagram! new(ref Address local) {
+        int handle = open_socket(copy local.ip.six, false)?;
+        if local.ip.six {
+            switch by set_flag(copy handle, 41, option_six_only(), true) { ok => {} error why => {} }
+        }
+        mut uint8[32] buffer = [0; 32];
+        ptr<uint8> data = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+        int length = encode(ref local, copy data);
+        if unsafe { net_bind(copy handle, copy data, length as int32); } != 0 {
+            int code = last_error();
+            close_socket(copy handle);
+            return failure(copy code);
+        }
+        return Datagram { handle = copy handle; read_limit = 0; write_limit = 0; };
+    }
+
+    // The address it is at.
+    public Address! address(ref self) {
+        Address address = name_of(copy self.handle, false)?;
+        return address;
+    }
+
+    // Sends `data` as one packet to `target` and says how many bytes went out.
+    public int! send_to(ref self, ref uint8[] data, ref Address target) {
+        int began = steady_us();
+        mut uint8[32] buffer = [0; 32];
+        ptr<uint8> where = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+        int length = encode(ref target, copy where);
+        // An empty packet still needs a place to point at.
+        mut uint8 nothing = 0;
+        int count = (ref data).len();
+        ptr<uint8> place = if count > 0 { (ref data[0]) as ptr<uint8>; } else { (borrow nothing) as ptr<uint8>; };
+        int32 flags = pick(16384, 0, 0) as int32;
+        while true {
+            int sent = unsafe { net_send_to(copy self.handle, copy place, copy count, copy flags, copy where, length as int32); };
+            int taken = (sent as int32) as int;
+            if taken >= 0 {
+                return taken;
+            }
+            int code = last_error();
+            if !interrupted(copy code) {
+                if !would_wait(copy code) {
+                    return failure(copy code);
+                }
+                wait_ready(copy self.handle, true, copy self.write_limit, copy began)?;
+            }
+        }
+        return 0;
+    }
+
+    // Waits for the next packet, puts its bytes into `into`, and says how many there
+    // were and who sent them. What does not fit into `into` is lost.
+    public Packet! receive_from(ref self, borrow uint8[] into) {
+        int room = (ref into).len();
+        if room == 0 {
+            return Error::InvalidArgument;
+        }
+        int began = steady_us();
+        ptr<uint8> place = (ref into[0]) as ptr<uint8>;
+        mut uint8[32] buffer = [0; 32];
+        ptr<uint8> where = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+        while true {
+            mut int32 length = 32;
+            int got = unsafe { net_receive_from(copy self.handle, copy place, copy room, 0, copy where, (borrow length) as ptr<int32>); };
+            mut int count = (got as int32) as int;
+            mut int code = 0;
+            if count < 0 {
+                code = last_error();
+                // Windows says so when a packet was longer than the room for it; the
+                // room is full then.
+                if on_windows() && code == 10040 {
+                    count = copy room;
+                }
+            }
+            if count >= 0 {
+                switch by decode(copy where) {
+                    some sender => { return new Packet(copy count, new Address(copy sender.ip, copy sender.port)); }
+                    none => { return Error::Unsupported; }
+                }
+            }
+            // Windows reports here that an earlier packet of this socket reached no
+            // one. That is not about this call, which goes on waiting.
+            bool again = interrupted(copy code) || (on_windows() && code == 10054);
+            if !again {
+                if !would_wait(copy code) {
+                    return failure(copy code);
+                }
+                wait_ready(copy self.handle, false, copy self.read_limit, copy began)?;
+            }
+        }
+        return Error::Io;
+    }
+
+    // Makes `peer` the one that `send` sends to and the only one `receive` takes
+    // packets from.
+    public void! connect(ref self, ref Address peer) {
+        mut uint8[32] buffer = [0; 32];
+        ptr<uint8> data = ((borrow buffer) as ptr<uint8[32]>) as ptr<uint8>;
+        int length = encode(ref peer, copy data);
+        if unsafe { net_connect(copy self.handle, copy data, length as int32); } != 0 {
+            return failure(last_error());
+        }
+        return;
+    }
+
+    // Sends `data` as one packet to the peer that `connect` named.
+    public int! send(ref self, ref uint8[] data) {
+        mut uint8 nothing = 0;
+        if (ref data).len() == 0 {
+            // An empty packet.
+            int sent = unsafe { net_send(copy self.handle, (borrow nothing) as ptr<uint8>, 0, pick(16384, 0, 0) as int32); };
+            int taken = (sent as int32) as int;
+            if taken < 0 {
+                return failure(last_error());
+            }
+            return 0;
+        }
+        int taken = send_some(copy self.handle, ref data, 0, copy self.write_limit)?;
+        return taken;
+    }
+
+    // Waits for the next packet of the peer that `connect` named and says how many
+    // bytes it had.
+    public int! receive(ref self, borrow uint8[] into) {
+        if (ref into).len() == 0 {
+            return Error::InvalidArgument;
+        }
+        int count = receive_some(copy self.handle, borrow into, copy self.read_limit)?;
+        return count;
+    }
+
+    // Whether packets may be sent to every machine of the local network
+    // (`IpAddress::broadcast()`). A socket starts without that.
+    public void! set_broadcast(ref self, copy bool enabled) {
+        set_flag(copy self.handle, level_socket(), option_broadcast(), copy enabled)?;
+        return;
+    }
+
+    // How long a call that receives may wait, in milliseconds, before it fails with
+    // `Error::TimedOut`; 0 is for ever, which is how a socket starts.
+    public void set_read_limit(borrow self, copy int milliseconds) {
+        self.read_limit = copy milliseconds;
+    }
+
+    // The same for a call that sends.
+    public void set_write_limit(borrow self, copy int milliseconds) {
+        self.write_limit = copy milliseconds;
+    }
+}
+
+extend Datagram with Drop {
+    void drop(borrow self) {
+        close_socket(copy self.handle);
+    }
+}

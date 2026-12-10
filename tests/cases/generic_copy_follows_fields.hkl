@@ -1,0 +1,62 @@
+// Whether a value of a generic type can be copied follows from its fields: a type that
+// names a parameter without holding a value of it can be copied whatever the
+// parameter stands for.
+import std::io;
+import std::list;
+import std::string;
+
+// Names a `T` and holds two numbers.
+type Ticket<T> {
+    int place;
+    int round;
+}
+
+// Holds a ticket, and so no `T` either.
+type Wrapped<T> {
+    Ticket<T> ticket;
+    bool marked;
+}
+
+// Holds a `T`.
+type Pair<T> {
+    T first;
+    T second;
+}
+
+type Counter<T> {
+    List<int> seen;
+}
+
+extend<T> Counter<T> {
+    void note(borrow self, copy Ticket<T> ticket) {
+        (borrow self.seen).push(copy ticket.place);
+    }
+
+    void note_wrapped(borrow self, copy Wrapped<T> wrapped) {
+        (borrow self.seen).push(wrapped.ticket.place + 100);
+    }
+}
+
+int place_of<T>(copy Ticket<T> ticket) {
+    return ticket.place;
+}
+
+bool same_twice<T>(copy Pair<T> pair) {
+    return pair.first == pair.second;
+}
+
+int main() {
+    // A `String` cannot be copied; a ticket for one can.
+    Ticket<String> ticket = new Ticket<String>(3, 1);
+    Ticket<String> other = copy ticket;
+    mut Counter<String> counter = new Counter<String>(new List<int>());
+    (borrow counter).note(copy ticket);
+    (borrow counter).note(copy other);
+    (borrow counter).note_wrapped(new Wrapped<String>(copy ticket, true));
+    println(ref format "{place_of(copy ticket)} {counter.seen[0]} {counter.seen[1]} {counter.seen[2]}");
+
+    // A pair of numbers can be copied, as before.
+    Pair<int> numbers = new Pair<int>(4, 5);
+    println(ref format "{same_twice(copy numbers)}");
+    return 0;
+}

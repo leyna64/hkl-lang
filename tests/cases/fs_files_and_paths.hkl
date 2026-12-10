@@ -1,0 +1,262 @@
+// std::fs: files as text and as bytes, a file that is open, lines, directories and
+// paths. Everything happens in a directory of its own, which is removed at the end.
+
+import std::fs;
+import std::io;
+import std::list;
+import std::string;
+
+const str home = "build/fs_files_and_paths_test";
+
+String in_home(ref str name) {
+    return path_join(home, ref name);
+}
+
+void! whole_files() {
+    write_file(ref in_home("text.txt"), "one\ntwo\n")?;
+    append_file(ref in_home("text.txt"), "three")?;
+    String text = read_file(ref in_home("text.txt"))?;
+    println(ref format "text: {(ref text).len()} bytes, ends with three: {(ref text).equals("one\ntwo\nthree")}");
+
+    // Bytes of every value, zero and those above 127 among them.
+    mut List<uint8> bytes = new List<uint8>();
+    for (int i in 0..600) {
+        (borrow bytes).push((i % 256) as uint8);
+    }
+    write_file_bytes(ref in_home("bytes.bin"), (ref bytes).as_slice())?;
+    append_file_bytes(ref in_home("bytes.bin"), (ref bytes).as_slice()[0..10])?;
+    List<uint8> back = read_file_bytes(ref in_home("bytes.bin"))?;
+    mut bool same = (ref back).len() == 610;
+    for (int i in 0..600) {
+        if back[i] != bytes[i] {
+            same = false;
+        }
+    }
+    println(ref format "bytes: {(ref back).len()}, the same: {same}, byte 0 is {back[0]}, byte 255 is {back[255]}, byte 609 is {back[609]}");
+
+    switch by read_file_bytes(ref in_home("missing.bin")) {
+        ok found => { println("a missing file was read"); }
+        error why => { println(ref format "a missing file: NotFound {why == Error::NotFound}"); }
+    }
+    switch by File::open(ref in_home("missing.bin")) {
+        ok found => { println("a missing file was opened"); }
+        error why => { println(ref format "opening it: NotFound {why == Error::NotFound}"); }
+    }
+    return;
+}
+
+void! open_file() {
+    mut File file = File::create(ref in_home("open.bin"))?;
+    (borrow file).write_text("0123456789")?;
+    println(ref format "after writing: at {(borrow file).position()?}, size {(borrow file).size()?}");
+    println(ref format "seek to 4: {(borrow file).seek(4, SeekFrom::Start)?}");
+    mut uint8[3] three = [0; 3];
+    int got = (borrow file).read(borrow three)?;
+    println(ref format "read {got}: {three[0] as char}{three[1] as char}{three[2] as char}, now at {(borrow file).position()?}");
+    println(ref format "seek 2 back from the end: {(borrow file).seek(-2, SeekFrom::End)?}");
+    (borrow file).write_text("AB")?;
+    println(ref format "seek 1 on from 0: {(borrow file).seek(0, SeekFrom::Start)? + (borrow file).seek(1, SeekFrom::Current)?}");
+    mut uint8[20] many = [0; 20];
+    int rest = (borrow file).read(borrow many)?;
+    println(ref format "the rest is {rest} bytes, the last two {many[7] as char}{many[8] as char}");
+    println(ref format "at the end a read gives {(borrow file).read(borrow many)?}");
+    (borrow file).seek(8, SeekFrom::Start)?;
+    switch by (borrow file).read_exact(borrow three) {
+        error why => { println(ref format "three bytes where two are left: InvalidData {why == Error::InvalidData}"); }
+        default => { println("read three bytes where two were left"); }
+    }
+    (borrow file).close()?;
+    switch by (borrow file).position() {
+        ok place => { println("a closed file has a place"); }
+        error why => { println(ref format "a closed file: InvalidArgument {why == Error::InvalidArgument}"); }
+    }
+
+    // Keeping what is there, and making what is not.
+    mut File again = File::edit(ref in_home("open.bin"))?;
+    (borrow again).seek(0, SeekFrom::Start)?;
+    (borrow again).write_text("x")?;
+    (borrow again).close()?;
+    println(ref format "edited: {read_file(ref in_home("open.bin"))?}");
+    mut File made = File::edit_or_create(ref in_home("made.bin"))?;
+    println(ref format "made by edit_or_create: size {(borrow made).size()?}");
+    (borrow made).close()?;
+    return;
+}
+
+void! lines() {
+    // Both ends of a line, an empty line, a `\r` alone, and a last line without an end.
+    write_file(ref in_home("lines.txt"), "first\nsecond\r\n\nfour\rth\nlast")?;
+    mut FileReader reader = FileReader::open(ref in_home("lines.txt"))?;
+    mut int count = 0;
+    for (String line in borrow reader) {
+        count += 1;
+        println(ref format "line {count}: {(ref line).len()} bytes, [{(ref line).len() > 0 && (ref line).as_str().byte(0) == 'f'}]");
+    }
+    println(ref format "{count} lines, failed {(ref reader).failed()}");
+
+    write_file(ref in_home("ends.txt"), "a\nb\n")?;
+    mut FileReader ends = FileReader::open(ref in_home("ends.txt"))?;
+    mut int seen = 0;
+    for (String line in borrow ends) {
+        seen += 1;
+    }
+    println(ref format "a file that ends with an end of line has {seen} lines");
+
+    write_file(ref in_home("empty.txt"), "")?;
+    mut FileReader nothing = FileReader::open(ref in_home("empty.txt"))?;
+    println(ref format "an empty file has a line: {(borrow nothing).read_line() != none}");
+    return;
+}
+
+// A file of a few megabytes, written through a writer and read back in pieces.
+void! large() {
+    mut FileWriter writer = FileWriter::create(ref in_home("large.txt"))?;
+    mut int written = 0;
+    for (int i in 0..200000) {
+        String line = format "line number {i} of the large file";
+        (borrow writer).write_line(ref line)?;
+        written += (ref line).len() + 1;
+    }
+    (borrow writer).close()?;
+    FileInfo info = file_info(ref in_home("large.txt"))?;
+    println(ref format "large: {written} bytes written, the size is the same: {info.size == written}, a file: {info.kind}");
+
+    mut File file = File::open(ref in_home("large.txt"))?;
+    mut uint8[5000] piece = [0; 5000];
+    mut int total = 0;
+    mut int ends = 0;
+    mut bool more = true;
+    while more {
+        int got = (borrow file).read(borrow piece)?;
+        if got == 0 {
+            more = false;
+        }
+        for (int i in 0..got) {
+            if piece[i] == '\n' {
+                ends += 1;
+            }
+        }
+        total += got;
+    }
+    println(ref format "read back in pieces: the same {total == written}, {ends} lines");
+
+    mut FileReader reader = FileReader::open(ref in_home("large.txt"))?;
+    mut int count = 0;
+    mut bool right = true;
+    for (String line in borrow reader) {
+        if count == 123456 && !(ref line).equals("line number 123456 of the large file") {
+            right = false;
+        }
+        count += 1;
+    }
+    println(ref format "read back as lines: {count}, line 123456 is right: {right}");
+    return;
+}
+
+void! directories() {
+    create_dir(ref in_home("one"))?;
+    switch by create_dir(ref in_home("one")) {
+        error why => { println(ref format "making it twice: AlreadyExists {why == Error::AlreadyExists}"); }
+        default => { println("made a directory twice"); }
+    }
+    switch by create_dir(ref in_home("no/such/parent")) {
+        error why => { println(ref format "without its parent: NotFound {why == Error::NotFound}"); }
+        default => { println("made a directory without its parent"); }
+    }
+    create_dir_all(ref in_home("tree/b/deep"))?;
+    create_dir_all(ref in_home("tree/b/deep"))?;
+    write_file(ref in_home("tree/z.txt"), "z")?;
+    write_file(ref in_home("tree/a.txt"), "a")?;
+    write_file(ref in_home("tree/b/deep/leaf.txt"), "leaf")?;
+    println(ref format "is_dir {is_dir(ref in_home("tree/b"))}, is_file {is_file(ref in_home("tree/b"))} {is_file(ref in_home("tree/a.txt"))}, exists {exists(ref in_home("tree/b"))} {exists(ref in_home("tree/none"))}");
+
+    for (DirectoryEntry entry in ref list_entries(ref in_home("tree"))?) {
+        println(ref format "in tree: {entry.name} ({entry.kind})");
+    }
+    for (DirectoryEntry entry in ref walk_dir(ref in_home("tree"))?) {
+        println(ref format "below tree: {entry.name} ({entry.kind})");
+    }
+
+    copy_file(ref in_home("tree/a.txt"), ref in_home("tree/copy.txt"))?;
+    rename(ref in_home("tree/z.txt"), ref in_home("tree/b/moved.txt"))?;
+    // A file that has the new name is replaced.
+    rename(ref in_home("tree/copy.txt"), ref in_home("tree/b/moved.txt"))?;
+    println(ref format "moved: {read_file(ref in_home("tree/b/moved.txt"))?}, the old names are gone: {!exists(ref in_home("tree/z.txt")) && !exists(ref in_home("tree/copy.txt"))}");
+    switch by rename(ref in_home("tree/none"), ref in_home("tree/other")) {
+        error why => { println(ref format "renaming what is not there: NotFound {why == Error::NotFound}"); }
+        default => { println("renamed nothing"); }
+    }
+
+    switch by remove_dir(ref in_home("tree")) {
+        error why => { println("a directory that is not empty stays"); }
+        default => { println("removed a directory that was not empty"); }
+    }
+    remove_dir_all(ref in_home("tree"))?;
+    remove_dir(ref in_home("one"))?;
+    println(ref format "removed: {!exists(ref in_home("tree")) && !exists(ref in_home("one"))}");
+
+    FileInfo info = file_info(home)?;
+    // Some time after the start of 2024, and not in the future by more than a day.
+    println(ref format "the test directory: {info.kind}, changed lately: {info.changed > 1704067200}");
+    println(ref format "the current directory is absolute: {path_is_absolute(ref current_dir()?)}, the temporary one is a directory: {is_dir(ref temp_dir())}");
+    return;
+}
+
+void show_parts(ref str path) {
+    mut String line = new String("");
+    for (str part in ref path_parts(ref path)) {
+        (borrow line).push_str(ref format "[{part}]");
+    }
+    println(ref format "parts of {path}: {line}");
+}
+
+void paths() {
+    println(ref format "join: {path_join("a", "b.txt")} {path_join("a/", "b.txt")} {path_join("", "b")} {path_join("a", "")} {path_join("a", "/b")}");
+    println(ref format "name: [{path_name("a/b/notes.txt")}] [{path_name("a/b/")}] [{path_name("notes")}] [{path_name("/")}] [{path_name("")}]");
+    println(ref format "parent: [{path_parent("a/b/notes.txt")}] [{path_parent("a/b/")}] [{path_parent("notes")}] [{path_parent("/notes")}] [{path_parent("/")}]");
+    println(ref format "stem: [{path_stem("a/notes.txt")}] [{path_stem("a.tar.gz")}] [{path_stem(".config")}] [{path_stem("a/b")}] [{path_stem("..")}]");
+    println(ref format "extension: [{path_extension("a/notes.txt")}] [{path_extension("a.tar.gz")}] [{path_extension(".config")}] [{path_extension("a.b/c")}] [{path_extension("name.")}]");
+    println(ref format "with_extension: {path_with_extension("a/notes.txt", "md")} {path_with_extension("a/notes", "md")} {path_with_extension("a/notes.txt", "")} {path_with_extension("a.b/notes/", "md")}");
+    println(ref format "absolute: {path_is_absolute("/a/b")} {path_is_absolute("a/b")} {path_is_absolute("")}");
+    println(ref format "normalize: {path_normalize("a/./b/../c//d/")} {path_normalize("../../a")} {path_normalize("/../a/..")} {path_normalize("a/..")} {path_normalize("")} {path_normalize("./a")}");
+    show_parts("/usr/local//lib/");
+    show_parts("a/b");
+
+    // `\` separates names on Windows only; elsewhere it is a letter of a name.
+    str windows = "C:\\games\\save\\slot.dat";
+    if on_windows() {
+        bool right = path_name(ref windows) == "slot.dat" && path_parent(ref windows) == "C:\\games\\save" && path_extension(ref windows) == "dat" && path_is_absolute(ref windows) && !path_is_absolute("C:slot.dat") && (ref path_normalize("C:\\games\\.\\save\\..\\slot.dat")).equals("C:/games/slot.dat") && (ref path_parts(ref windows)).len() == 4 && path_parent("C:\\slot.dat") == "C:\\" && (ref path_normalize("\\\\server\\share\\a")).equals("//server/share/a");
+        println(ref format "the other separator: {right}");
+    } else {
+        bool right = path_name(ref windows) == windows && path_parent(ref windows) == "" && !path_is_absolute(ref windows) && (ref path_parts(ref windows)).len() == 1 && (ref path_normalize(ref windows)).equals(ref windows);
+        println(ref format "the other separator: {right}");
+    }
+}
+
+void! run() {
+    // What an earlier run that stopped half way left behind.
+    if is_dir(home) {
+        remove_dir_all(home)?;
+    }
+    create_dir_all(home)?;
+    whole_files()?;
+    open_file()?;
+    lines()?;
+    large()?;
+    directories()?;
+    remove_dir_all(home)?;
+    println(ref format "the test directory is gone: {!exists(home)}");
+    return;
+}
+
+int main() {
+    paths();
+    switch by run() {
+        error why => {
+            println("a step failed");
+            return 1;
+        }
+        default => {}
+    }
+    return 0;
+}

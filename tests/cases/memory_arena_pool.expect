@@ -1,0 +1,20 @@
+check: 0
+tests/cases/memory_arena_pool.hkl: ok, 5 declarations
+--- messages
+--- run: 0
+points: 10 2 3 13
+numbers: 100 that add up to 700; text: kept in the arena
+used: 864 bytes
+after reset: 0 bytes
+again: 100 places, the last holds 0.5
+ships: 3; the escort follows flagship
+escort hull: 25
+lost: flagship
+ships: 2; the scout's leader is there: false
+removing it again gives a value: false
+the old handle names the tender: false; the new one does: true
+- tender 25
+- escort 25
+- scout 10
+after clear: 0, empty true, a handle to nothing is there: false
+--- messages

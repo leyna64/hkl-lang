@@ -1,8 +1,16 @@
-// `std::memory`: values that are reached from several places in one task.
+// `std::memory`: values that are reached from several places in one task, and memory
+// that is handed out in other ways than one allocation for each value.
 //
 // A `Shared` (`std::sync`) gives a value several owners, and a `Weak` looks at it
 // without owning it; both only let the value be read. `Checked` is what goes inside
 // when the owners also change it.
+//
+// An `Arena` hands out memory piece after piece and gives it all back at once. A
+// `Pool<T>` keeps values of one type side by side and names each with a `Handle<T>`
+// that knows when its value is gone.
+
+import std::container;
+import std::list;
 
 // A value that can be changed through a `ref`, for a value that has several owners.
 // The rule that a value is changed from one place at a time still holds: it is
@@ -76,5 +84,296 @@ extend<T: Deepcopy> Checked<T> {
         }
         ptr<T> at = (ref self.value).place();
         return unsafe { deep at[0]; };
+    }
+}
+
+// ----- an arena -----
+
+// Memory that is handed out piece after piece, each right behind the last, and given
+// back all at once: by `reset`, or when the arena dies. Handing out a piece is a few
+// instructions and frees nothing on its own, which is what the values of one frame
+// of a game, or of one request, want.
+//
+// What an arena hands out refers to the arena: while a value from it is in use, the
+// arena can be neither reset nor moved nor released, and the compiler checks that. It
+// holds values that own nothing (numbers, and types made of them), because nothing
+// is released one by one. One task has all of an arena.
+public type Arena {
+    // The block that pieces are handed out of right now, and how much of it is used.
+    private Cell<ptr<uint8>> block;
+    private Cell<int> used;
+    private Cell<int> room;
+    // How large the next block is, and the count of all bytes handed out.
+    private Cell<int> block_bytes;
+    private Cell<int> given;
+}
+
+// A block starts with the block before it and its own size; the pieces follow.
+private const int arena_head = 16;
+
+extend Arena {
+    // An arena that takes its memory from the system in blocks of `block_bytes`
+    // bytes, the first one when the first piece is asked for. A piece larger than
+    // that gets a block of its own.
+    public Arena new(copy int block_bytes) {
+        int size = if block_bytes > 64 { block_bytes; } else { 64; };
+        return Arena {
+            block = new Cell<ptr<uint8>>(0 as ptr<uint8>);
+            used = new Cell<int>(0);
+            room = new Cell<int>(0);
+            block_bytes = new Cell<int>(copy size);
+            given = new Cell<int>(0);
+        };
+    }
+
+    // `bytes` bytes of the arena, at an address that any value can be at.
+    ptr<uint8> take(ref self, copy int bytes) {
+        int wanted = if bytes > 0 { (bytes + 15) / 16 * 16; } else { 16; };
+        if (ref self.used).get() + wanted > (ref self.room).get() {
+            mut int size = (ref self.block_bytes).get();
+            if wanted > size {
+                size = copy wanted;
+            }
+            ptr<uint8> fresh = hkl_mem_alloc(arena_head + size);
+            ptr<int> head = fresh as ptr<int>;
+            unsafe {
+                head[0] = (ref self.block).get() as int;
+                head[1] = copy size;
+            }
+            (ref self.block).set(copy fresh);
+            (ref self.used).set(0);
+            (ref self.room).set(copy size);
+        }
+        int at = (ref self.used).get();
+        (ref self.used).set(at + wanted);
+        (ref self.given).set((ref self.given).get() + wanted);
+        return (((ref self.block).get() as int) + arena_head + at) as ptr<uint8>;
+    }
+
+    // Puts a value into the arena and gives the place it is at, to read and to
+    // change for as long as the arena is not reset.
+    public borrow T put<T>(ref self, copy T value) {
+        mut ptr<T> place = (ref self).take(size_of::<T>()) as ptr<T>;
+        unsafe {
+            place[0] = copy value;
+            return place[0];
+        }
+    }
+
+    // `count` places side by side that all hold `value`, as a slice.
+    public T[] slice<T>(ref self, copy int count, copy T value) {
+        if count < 0 {
+            panic("an arena cannot hand out fewer than no places");
+        }
+        mut ptr<T> places = (ref self).take(count * size_of::<T>()) as ptr<T>;
+        for (int i in 0..count) {
+            unsafe {
+                places[i] = copy value;
+            }
+        }
+        return unsafe { slice_of::<T>(copy places, copy count); };
+    }
+
+    // A copy of a text that lives as long as the arena.
+    public str text(ref self, ref str content) {
+        int count = (ref content).len();
+        ptr<uint8> bytes = (ref self).take(count + 1);
+        ptr<uint8> from = str_start(ref content);
+        for (int i in 0..count) {
+            unsafe {
+                bytes[i] = copy from[i];
+            }
+        }
+        unsafe {
+            bytes[count] = 0;
+        }
+        return str_from(copy bytes, copy count);
+    }
+
+    // Gives back everything that was handed out. The largest block is kept for what
+    // comes next, so an arena that is reset every frame soon asks the system for
+    // nothing any more.
+    public void reset(borrow self) {
+        mut ptr<uint8> block = (ref self.block).get();
+        mut ptr<uint8> kept = 0 as ptr<uint8>;
+        mut int kept_size = 0;
+        while (block as int) != 0 {
+            ptr<int> head = block as ptr<int>;
+            ptr<uint8> before = unsafe { head[0] as ptr<uint8>; };
+            int size = unsafe { copy head[1]; };
+            if size > kept_size {
+                if (kept as int) != 0 {
+                    hkl_mem_free(copy kept);
+                }
+                kept = copy block;
+                kept_size = copy size;
+            } else {
+                hkl_mem_free(copy block);
+            }
+            block = copy before;
+        }
+        if (kept as int) != 0 {
+            ptr<int> head = kept as ptr<int>;
+            unsafe {
+                head[0] = 0;
+            }
+        }
+        (ref self.block).set(copy kept);
+        (ref self.used).set(0);
+        (ref self.room).set(copy kept_size);
+        (ref self.given).set(0);
+    }
+
+    // How many bytes were handed out since the arena was made or reset.
+    public int used_bytes(ref self) {
+        return (ref self.given).get();
+    }
+}
+
+extend Arena with Drop {
+    void drop(borrow self) {
+        mut ptr<uint8> block = (ref self.block).get();
+        while (block as int) != 0 {
+            ptr<int> head = block as ptr<int>;
+            ptr<uint8> before = unsafe { head[0] as ptr<uint8>; };
+            hkl_mem_free(copy block);
+            block = copy before;
+        }
+    }
+}
+
+// ----- a pool -----
+
+// The name of a value in a `Pool<T>`. It is two numbers and can be copied and kept
+// anywhere, also in the values of the pool itself: it owns nothing and borrows
+// nothing. When its value was taken out of the pool, the handle finds out, also when
+// the place was given to another value since.
+public type Handle<T> {
+    private int32 place;
+    private int32 round;
+}
+
+extend<T> Handle<T> {
+    // A handle that names no value of any pool.
+    public Handle<T> nothing() {
+        return Handle<T> { place = -1; round = 0; };
+    }
+
+    // The handle of a place as it is given away for the `round`th time. For the pool.
+    Handle<T> of(copy int32 place, copy int32 round) {
+        return Handle<T> { place = copy place; round = copy round; };
+    }
+}
+
+// One place of a pool: a value or none, how often the place was given away (which a
+// handle remembers), and the next free place after this one.
+private type PoolPlace<T> {
+    T? value;
+    int32 round;
+    int32 next_free;
+}
+
+// Values of one type kept side by side, each named by a `Handle<T>`. Putting one in
+// and taking one out cost the same short time whatever the size, and the place of a
+// value that was taken out is used again. This is how the objects of a game refer to
+// each other without owning each other: a handle to something that is gone says so.
+public type Pool<T> {
+    private List<PoolPlace<T>> places;
+    private int32 first_free;
+    private int count;
+}
+
+extend<T> Pool<T> {
+    public Pool<T> new() {
+        return Pool<T> { places = new List<PoolPlace<T>>(); first_free = -1; count = 0; };
+    }
+
+    // Puts a value in and gives its handle.
+    public Handle<T> insert(borrow self, move T value) {
+        self.count += 1;
+        if self.first_free >= 0 {
+            int32 at = copy self.first_free;
+            self.first_free = copy self.places[at as int].next_free;
+            self.places[at as int].value = move value;
+            return Handle<T>::of(copy at, copy self.places[at as int].round);
+        }
+        int32 at = (ref self.places).len() as int32;
+        (borrow self.places).push(new PoolPlace<T>(move value, 0, -1));
+        return Handle<T>::of(copy at, 0);
+    }
+
+    // Whether the value of this handle is still in the pool.
+    public bool contains(ref self, copy Handle<T> handle) {
+        if handle.place < 0 || (handle.place as int) >= (ref self.places).len() {
+            return false;
+        }
+        ref PoolPlace<T> found = ref self.places[handle.place as int];
+        if found.round != handle.round {
+            return false;
+        }
+        return switch by found.value {
+            some value => true,
+            none => false,
+        };
+    }
+
+    // Takes the value of a handle out, or gives `none` if it is gone already. Every
+    // handle to it finds it gone from now on.
+    public T? remove(borrow self, copy Handle<T> handle) {
+        if !(ref self).contains(copy handle) {
+            return none;
+        }
+        int at = handle.place as int;
+        T? taken = replace(borrow self.places[at].value, none);
+        self.places[at].round += 1;
+        self.places[at].next_free = copy self.first_free;
+        self.first_free = copy handle.place;
+        self.count -= 1;
+        return taken;
+    }
+
+    // The value of a handle: `pool[handle]`. Stops the program if the value is gone;
+    // `contains` asks beforehand.
+    public ref T at(ref self, copy Handle<T> handle) {
+        if !(ref self).contains(copy handle) {
+            panic("the value of this handle is no longer in the pool");
+        }
+        switch by self.places[handle.place as int].value {
+            some value => { return value; }
+            none => {}
+        }
+        panic("the value of this handle is no longer in the pool");
+        return (ref self).at(copy handle);
+    }
+
+    // The handles of all values that are in the pool, in the order of their places.
+    public List<Handle<T>> handles(ref self) {
+        mut List<Handle<T>> found = List<Handle<T>>::with_capacity(copy self.count);
+        for (int at in 0..(ref self.places).len()) {
+            switch by self.places[at].value {
+                some value => {
+                    (borrow found).push(Handle<T>::of(at as int32, copy self.places[at].round));
+                }
+                none => {}
+            }
+        }
+        return found;
+    }
+
+    // Takes every value out. All handles find their values gone.
+    public void clear(borrow self) {
+        for (Handle<T> handle in (ref self).handles()) {
+            T? taken = (borrow self).remove(copy handle);
+        }
+    }
+}
+
+extend<T> Pool<T> with Container {
+    int len(ref self) {
+        return self.count;
+    }
+
+    bool is_empty(ref self) {
+        return self.count == 0;
     }
 }

@@ -1,0 +1,81 @@
+// std::math: the same functions for `float32` and `float`, the number interfaces, and
+// the helpers for whole numbers.
+import std::io;
+import std::string;
+import std::math;
+
+// A number times a thousand, rounded, so that both float types print the same.
+int milli<T: Real>(copy T value) {
+    T scaled = round(value * T::from_float(1000.0));
+    return (ref scaled).to_float() as int;
+}
+
+// Generic code over both float types.
+T circle_area<T: Real>(copy T radius) {
+    return T::from_float(pi) * radius * radius;
+}
+
+T total<T: Number>(ref T[] items) {
+    mut T sum = T::zero();
+    for (T x in ref items) {
+        sum = sum + x;
+    }
+    return sum;
+}
+
+void reals() {
+    float32 small = 2.0;
+    float wide = 2.0;
+    println(ref format "sqrt {milli(sqrt(copy small))} {milli(sqrt(copy wide))}");
+    println(ref format "pow {milli(pow(copy small, 10.0))} {milli(pow(copy wide, 0.5))}");
+    println(ref format "exp log {milli(exp(1.0))} {milli(log(euler))} {milli(log2(8.0))} {milli(log10(1000.0))}");
+    println(ref format "hypot {milli(hypot(3.0, 4.0))}");
+    float32 quarter = (pi / 2.0) as float32;
+    println(ref format "sin cos tan {milli(sin(copy quarter))} {milli(cos(pi))} {milli(tan(pi / 4.0))}");
+    println(ref format "asin acos atan {milli(asin(1.0))} {milli(acos(-1.0))} {milli(atan(1.0))}");
+    println(ref format "atan2 {milli(atan2(1.0, 0.0))} {milli(atan2(0.0, -1.0))} {milli(atan2(-1.0, -1.0))}");
+    println(ref format "degrees {milli(to_degrees(pi))} {milli(to_radians(180.0))} {milli(to_degrees(copy quarter))}");
+    println(ref format "floor ceil round trunc {floor(2.7)} {ceil(2.1)} {round(2.5)} {round(-2.5)} {trunc(-2.7)} {floor(-2.5)}");
+    println(ref format "fract {milli(fract(2.75))} {milli(fract(-0.25))}");
+    println(ref format "lerp {lerp(10.0, 20.0, 0.25)} {lerp(copy small, 4.0, 0.5)} smoothstep {smoothstep(0.0, 1.0, 0.5)} {smoothstep(0.0, 1.0, 2.0)} {milli(smoothstep(0.0, 4.0, 1.0))}");
+    float zero = 0.0;
+    println(ref format "nan {is_nan(zero / zero)} {is_nan(1.0)} finite {is_finite(1.0)} {is_finite(1.0 / zero)} {is_finite(zero / zero)}");
+    println(ref format "area {milli(circle_area(copy small))} {milli(circle_area(copy wide))}");
+    println(ref format "tau {milli(tau)} euler {milli(euler)}");
+}
+
+void every_number() {
+    int8 short = -7;
+    println(ref format "abs {abs(-5)} {abs(5)} {abs(-2.5)} {abs(copy short)}");
+    println(ref format "sign {sign(-3)} {sign(0)} {sign(12)} {sign(-0.5)} {sign(0.0)}");
+    println(ref format "min max clamp {min(3, 8)} {max(3.5, 8.25)} {clamp(15, 0, 10)} {clamp(-0.5, 0.0, 1.0)}");
+    uint8 seven = 7;
+    println(ref format "pow_whole {pow_whole(2, 10)} {pow_whole(3, 0)} {pow_whole(-2, 3)} {pow_whole(1.5, 2)} {pow_whole(copy seven, 2)}");
+    int[4] whole = [1, 2, 3, 4];
+    float32[3] parts = [0.5, 0.25, 0.25];
+    uint8[2] bytes = [200, 55];
+    println(ref format "total {total(ref whole)} {total(ref parts)} {total(ref bytes)}");
+    println(ref format "limits {int8::smallest()} {int8::largest()} {uint16::largest()} {int32::smallest()} {int::largest()} {uint64::largest()}");
+    float32 one = 1.0;
+    println(ref format "float limits {float32::largest() > 3.4e38} {float32::smallest() < -3.4e38} {1.0 + float::epsilon() > 1.0} {1.0 + float::epsilon() / 2.0 == 1.0} {one + float32::epsilon() / 2.0 == one}");
+    uint16 nine = 9;
+    println(ref format "from {int8::from_int(100)} {float32::from_int(3)} {uint8::from_float(7.9)} {(ref nine).to_float()}");
+}
+
+void whole_numbers() {
+    println(ref format "gcd {gcd(12, 18)} {gcd(-12, 18)} {gcd(0, 7)} {gcd(0, 0)} lcm {lcm(4, 6)} {lcm(0, 5)} {lcm(-3, 5)}");
+    int minus_one = -1;
+    println(ref format "modulo {modulo(-1, 5)} {modulo(7, 5)} {modulo(-10, 5)} {minus_one % 5}");
+    println(ref format "power of two {is_power_of_two(64)} {is_power_of_two(0)} {is_power_of_two(12)} {next_power_of_two(0)} {next_power_of_two(17)} {next_power_of_two(64)}");
+    int big = int::largest();
+    int low = int::smallest();
+    println(ref format "saturating {saturating_add(copy big, 5) == big} {saturating_add(copy low, -1) == low} {saturating_add(2, 3)} {saturating_sub(copy low, 1) == low} {saturating_sub(copy big, -1) == big} {saturating_sub(2, 3)}");
+    println(ref format "saturating_mul {saturating_mul(copy big, 2) == big} {saturating_mul(copy big, -2) == low} {saturating_mul(copy low, -1) == big} {saturating_mul(-4, 5)} {saturating_mul(copy low, 1) == low} {saturating_mul(0, copy low)}");
+}
+
+int main() {
+    reals();
+    every_number();
+    whole_numbers();
+    return 0;
+}

@@ -1,4 +1,16 @@
 // `std::math`: numbers.
+//
+// The functions here work for every type they make sense for: `sqrt(x)` is worked out
+// in `float32` for a `float32` and in `float` for a `float`, without a cast. What a
+// type must have for that is said by three interfaces, which generic code can ask for:
+//
+//   `Number`   every number type: `zero()`, `one()`, the largest and smallest value,
+//              and the way from and to `int` and `float`
+//   `Signed`   the number types that have negative values
+//   `Real`     `float32` and `float`: roots, powers, angles, rounding
+//
+// A function of a generic type gets its constants from the type:
+// `T half = T::from_float(0.5);`, `T::zero()`.
 
 private extern "C" {
     float c_sqrt(copy float value) as "sqrt";
@@ -6,10 +18,256 @@ private extern "C" {
     float c_floor(copy float value) as "floor";
     float c_ceil(copy float value) as "ceil";
     float c_round(copy float value) as "round";
+    float c_trunc(copy float value) as "trunc";
     float c_sin(copy float value) as "sin";
     float c_cos(copy float value) as "cos";
     float c_tan(copy float value) as "tan";
+    float c_asin(copy float value) as "asin";
+    float c_acos(copy float value) as "acos";
+    float c_atan(copy float value) as "atan";
+    float c_atan2(copy float up, copy float along) as "atan2";
+    float c_exp(copy float value) as "exp";
+    float c_log(copy float value) as "log";
+    float c_log2(copy float value) as "log2";
+    float c_log10(copy float value) as "log10";
+    float32 c_sqrtf(copy float32 value) as "sqrtf";
+    float32 c_powf(copy float32 base, copy float32 exponent) as "powf";
+    float32 c_floorf(copy float32 value) as "floorf";
+    float32 c_ceilf(copy float32 value) as "ceilf";
+    float32 c_roundf(copy float32 value) as "roundf";
+    float32 c_truncf(copy float32 value) as "truncf";
+    float32 c_sinf(copy float32 value) as "sinf";
+    float32 c_cosf(copy float32 value) as "cosf";
+    float32 c_tanf(copy float32 value) as "tanf";
+    float32 c_asinf(copy float32 value) as "asinf";
+    float32 c_acosf(copy float32 value) as "acosf";
+    float32 c_atanf(copy float32 value) as "atanf";
+    float32 c_atan2f(copy float32 up, copy float32 along) as "atan2f";
+    float32 c_expf(copy float32 value) as "expf";
+    float32 c_logf(copy float32 value) as "logf";
+    float32 c_log2f(copy float32 value) as "log2f";
+    float32 c_log10f(copy float32 value) as "log10f";
 }
+
+// ----- what a number type has -----
+
+// A number type. All of them have it: the whole numbers, `float32` and `float`.
+public interface Number: Add + Sub + Mul + Div + Ordered {
+    // The numbers 0 and 1 of the type.
+    Self zero();
+    Self one();
+    // The largest and the smallest value the type holds. For a float type these are
+    // the largest and the most negative number that is not infinite.
+    Self largest();
+    Self smallest();
+    // The value of the type for a whole number or a `float`, as `as` converts it.
+    Self from_int(copy int value);
+    Self from_float(copy float value);
+    // The value as a `float`.
+    float to_float(ref self);
+}
+
+// A number type that has negative values: all but the `uint` types.
+public interface Signed: Number + Neg {
+}
+
+// A number type with a fraction: `float32` and `float`. The functions further down,
+// `sqrt`, `sin`, `floor` and the others, are how these methods are called.
+public interface Real: Signed {
+    // The smallest step from 1 to the next number of the type.
+    Self epsilon();
+    Self sqrt(ref self);
+    Self pow(ref self, ref Self exponent);
+    Self floor(ref self);
+    Self ceil(ref self);
+    Self round(ref self);
+    Self trunc(ref self);
+    Self sin(ref self);
+    Self cos(ref self);
+    Self tan(ref self);
+    Self asin(ref self);
+    Self acos(ref self);
+    Self atan(ref self);
+    Self atan2(ref self, ref Self along);
+    Self exp(ref self);
+    Self log(ref self);
+    Self log2(ref self);
+    Self log10(ref self);
+}
+
+extend int8 with Number {
+    int8 zero() { return 0; }
+    int8 one() { return 1; }
+    int8 largest() { return 127; }
+    int8 smallest() { return -127 - 1; }
+    int8 from_int(copy int value) { return value as int8; }
+    int8 from_float(copy float value) { return value as int8; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend int8 with Signed {
+}
+
+extend int16 with Number {
+    int16 zero() { return 0; }
+    int16 one() { return 1; }
+    int16 largest() { return 32767; }
+    int16 smallest() { return -32767 - 1; }
+    int16 from_int(copy int value) { return value as int16; }
+    int16 from_float(copy float value) { return value as int16; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend int16 with Signed {
+}
+
+extend int32 with Number {
+    int32 zero() { return 0; }
+    int32 one() { return 1; }
+    int32 largest() { return 2147483647; }
+    int32 smallest() { return -2147483647 - 1; }
+    int32 from_int(copy int value) { return value as int32; }
+    int32 from_float(copy float value) { return value as int32; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend int32 with Signed {
+}
+
+extend int with Number {
+    int zero() { return 0; }
+    int one() { return 1; }
+    int largest() { return 9223372036854775807; }
+    int smallest() { return -9223372036854775807 - 1; }
+    int from_int(copy int value) { return value; }
+    int from_float(copy float value) { return value as int; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend int with Signed {
+}
+
+extend uint8 with Number {
+    uint8 zero() { return 0; }
+    uint8 one() { return 1; }
+    uint8 largest() { return 255; }
+    uint8 smallest() { return 0; }
+    uint8 from_int(copy int value) { return value as uint8; }
+    uint8 from_float(copy float value) { return value as uint8; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend uint16 with Number {
+    uint16 zero() { return 0; }
+    uint16 one() { return 1; }
+    uint16 largest() { return 65535; }
+    uint16 smallest() { return 0; }
+    uint16 from_int(copy int value) { return value as uint16; }
+    uint16 from_float(copy float value) { return value as uint16; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend uint32 with Number {
+    uint32 zero() { return 0; }
+    uint32 one() { return 1; }
+    uint32 largest() { return 4294967295; }
+    uint32 smallest() { return 0; }
+    uint32 from_int(copy int value) { return value as uint32; }
+    uint32 from_float(copy float value) { return value as uint32; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend uint64 with Number {
+    uint64 zero() { return 0; }
+    uint64 one() { return 1; }
+    uint64 largest() { return 18446744073709551615; }
+    uint64 smallest() { return 0; }
+    uint64 from_int(copy int value) { return value as uint64; }
+    uint64 from_float(copy float value) { return value as uint64; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend float32 with Number {
+    float32 zero() { return 0.0; }
+    float32 one() { return 1.0; }
+    float32 largest() { return 3.4028234663852886e38; }
+    float32 smallest() { return -3.4028234663852886e38; }
+    float32 from_int(copy int value) { return value as float32; }
+    float32 from_float(copy float value) { return value as float32; }
+    float to_float(ref self) { return self as float; }
+}
+
+extend float32 with Signed {
+}
+
+extend float32 with Real {
+    float32 epsilon() { return 1.1920928955078125e-7; }
+    float32 sqrt(ref self) { return unsafe { c_sqrtf(self + 0.0); }; }
+    float32 pow(ref self, ref float32 exponent) { return unsafe { c_powf(self + 0.0, exponent + 0.0); }; }
+    float32 floor(ref self) { return unsafe { c_floorf(self + 0.0); }; }
+    float32 ceil(ref self) { return unsafe { c_ceilf(self + 0.0); }; }
+    float32 round(ref self) { return unsafe { c_roundf(self + 0.0); }; }
+    float32 trunc(ref self) { return unsafe { c_truncf(self + 0.0); }; }
+    float32 sin(ref self) { return unsafe { c_sinf(self + 0.0); }; }
+    float32 cos(ref self) { return unsafe { c_cosf(self + 0.0); }; }
+    float32 tan(ref self) { return unsafe { c_tanf(self + 0.0); }; }
+    float32 asin(ref self) { return unsafe { c_asinf(self + 0.0); }; }
+    float32 acos(ref self) { return unsafe { c_acosf(self + 0.0); }; }
+    float32 atan(ref self) { return unsafe { c_atanf(self + 0.0); }; }
+    float32 atan2(ref self, ref float32 along) { return unsafe { c_atan2f(self + 0.0, along + 0.0); }; }
+    float32 exp(ref self) { return unsafe { c_expf(self + 0.0); }; }
+    float32 log(ref self) { return unsafe { c_logf(self + 0.0); }; }
+    float32 log2(ref self) { return unsafe { c_log2f(self + 0.0); }; }
+    float32 log10(ref self) { return unsafe { c_log10f(self + 0.0); }; }
+}
+
+extend float with Number {
+    float zero() { return 0.0; }
+    float one() { return 1.0; }
+    float largest() { return 1.7976931348623157e308; }
+    float smallest() { return -1.7976931348623157e308; }
+    float from_int(copy int value) { return value as float; }
+    float from_float(copy float value) { return value; }
+    float to_float(ref self) { return self + 0.0; }
+}
+
+extend float with Signed {
+}
+
+extend float with Real {
+    float epsilon() { return 2.220446049250313e-16; }
+    float sqrt(ref self) { return unsafe { c_sqrt(self + 0.0); }; }
+    float pow(ref self, ref float exponent) { return unsafe { c_pow(self + 0.0, exponent + 0.0); }; }
+    float floor(ref self) { return unsafe { c_floor(self + 0.0); }; }
+    float ceil(ref self) { return unsafe { c_ceil(self + 0.0); }; }
+    float round(ref self) { return unsafe { c_round(self + 0.0); }; }
+    float trunc(ref self) { return unsafe { c_trunc(self + 0.0); }; }
+    float sin(ref self) { return unsafe { c_sin(self + 0.0); }; }
+    float cos(ref self) { return unsafe { c_cos(self + 0.0); }; }
+    float tan(ref self) { return unsafe { c_tan(self + 0.0); }; }
+    float asin(ref self) { return unsafe { c_asin(self + 0.0); }; }
+    float acos(ref self) { return unsafe { c_acos(self + 0.0); }; }
+    float atan(ref self) { return unsafe { c_atan(self + 0.0); }; }
+    float atan2(ref self, ref float along) { return unsafe { c_atan2(self + 0.0, along + 0.0); }; }
+    float exp(ref self) { return unsafe { c_exp(self + 0.0); }; }
+    float log(ref self) { return unsafe { c_log(self + 0.0); }; }
+    float log2(ref self) { return unsafe { c_log2(self + 0.0); }; }
+    float log10(ref self) { return unsafe { c_log10(self + 0.0); }; }
+}
+
+// ----- constants -----
+
+// Half a turn in radians, a whole turn, and the base of the natural logarithm. They
+// are `float`; a `float32` takes them with `as`, generic code with `T::from_float(pi)`.
+public const float pi = 3.14159265358979323846;
+public const float tau = 6.28318530717958647692;
+public const float euler = 2.71828182845904523536;
+
+// The largest and the smallest `int`, for the functions below.
+private const int int_largest = 9223372036854775807;
+private const int int_smallest = -9223372036854775807 - 1;
+
+// ----- every number -----
 
 // The smaller of two values. Works for everything that has an order.
 public T min<T: Ordered>(copy T first, copy T second) {
@@ -26,49 +284,264 @@ public T clamp<T: Ordered>(copy T value, copy T low, copy T high) {
     return max(min(copy value, copy high), copy low);
 }
 
-public int abs(copy int value) {
-    return if value < 0 { -value; } else { value; };
+// The value without its sign. The smallest whole number of a type has no such value
+// and stops the program, as `-value` does.
+public T abs<T: Signed>(copy T value) {
+    return if value < T::zero() { -value; } else { value; };
 }
 
-public float abs_float(copy float value) {
-    return if value < 0.0 { -value; } else { value; };
+// -1, 0 or 1: whether the value is below, at or above zero.
+public T sign<T: Signed>(copy T value) {
+    T zero = T::zero();
+    if value < zero {
+        return -T::one();
+    }
+    if zero < value {
+        return T::one();
+    }
+    return zero;
 }
 
-public float sqrt(copy float value) {
-    return unsafe { c_sqrt(copy value); };
+// `base` multiplied by itself `exponent` times; 1 for an exponent of 0. The exponent
+// is a whole number that is not negative.
+public T pow_whole<T: Number>(copy T base, copy int exponent) {
+    if exponent < 0 {
+        panic("pow_whole: the exponent is negative");
+    }
+    mut T result = T::one();
+    mut T factor = copy base;
+    mut int left = copy exponent;
+    while left > 0 {
+        if left % 2 == 1 {
+            result = result * factor;
+        }
+        left = left / 2;
+        if left > 0 {
+            factor = factor * factor;
+        }
+    }
+    return result;
+}
+
+// ----- whole numbers -----
+
+// The largest whole number that divides both; `gcd(0, 0)` is 0. The result is not
+// negative.
+public int gcd(copy int first, copy int second) {
+    mut int a = abs(copy first);
+    mut int b = abs(copy second);
+    while b != 0 {
+        int rest = a % b;
+        a = copy b;
+        b = copy rest;
+    }
+    return a;
+}
+
+// The smallest whole number above zero that both divide; 0 if one of them is 0.
+public int lcm(copy int first, copy int second) {
+    if first == 0 || second == 0 {
+        return 0;
+    }
+    return abs(first / gcd(copy first, copy second) * second);
+}
+
+// What is left of `value` divided by `divisor`, counted so that it is never negative:
+// `modulo(-1, 5)` is 4, where `-1 % 5` is -1. `divisor` is above zero.
+public int modulo(copy int value, copy int divisor) {
+    int rest = value % divisor;
+    return if rest < 0 { rest + divisor; } else { rest; };
+}
+
+// Whether a whole number is 1, 2, 4, 8, ...
+public bool is_power_of_two(copy int value) {
+    return value > 0 && (value & (value - 1)) == 0;
+}
+
+// The smallest of 1, 2, 4, 8, ... that is not below `value`. Stops the program if
+// there is none that fits an `int`.
+public int next_power_of_two(copy int value) {
+    if value > 4611686018427387904 {
+        panic("next_power_of_two: there is none that fits an `int`");
+    }
+    mut int power = 1;
+    while power < value {
+        power = power * 2;
+    }
+    return power;
+}
+
+// `first + second`, `first - second` and `first * second` that stay at the largest or
+// smallest `int` instead of stopping the program when the result does not fit.
+public int saturating_add(copy int first, copy int second) {
+    if second > 0 && first > int_largest - second {
+        return int_largest;
+    }
+    if second < 0 && first < int_smallest - second {
+        return int_smallest;
+    }
+    return first + second;
+}
+
+public int saturating_sub(copy int first, copy int second) {
+    if second < 0 && first > int_largest + second {
+        return int_largest;
+    }
+    if second > 0 && first < int_smallest + second {
+        return int_smallest;
+    }
+    return first - second;
+}
+
+public int saturating_mul(copy int first, copy int second) {
+    if first == 0 || second == 0 {
+        return 0;
+    }
+    bool negative = (first < 0) != (second < 0);
+    // Both sides as far from zero as they are, in a type that holds the smallest `int` too.
+    mut uint64 a = first as uint64;
+    if first < 0 {
+        a = wrapping_sub(0, copy a);
+    }
+    mut uint64 b = second as uint64;
+    if second < 0 {
+        b = wrapping_sub(0, copy b);
+    }
+    mut uint64 limit = 9223372036854775807;
+    if negative {
+        limit = 9223372036854775808;
+    }
+    if a > limit / b {
+        return if negative { int_smallest; } else { int_largest; };
+    }
+    uint64 product = wrapping_mul(copy a, copy b);
+    if negative {
+        return wrapping_sub(0, copy product) as int;
+    }
+    return product as int;
+}
+
+// ----- numbers with a fraction -----
+
+// The root of a number: `sqrt(9.0)` is 3.
+public T sqrt<T: Real>(copy T value) {
+    return (ref value).sqrt();
 }
 
 // `base` raised to `exponent`.
-public float pow(copy float base, copy float exponent) {
-    return unsafe { c_pow(copy base, copy exponent); };
+public T pow<T: Real>(copy T base, copy T exponent) {
+    return (ref base).pow(ref exponent);
+}
+
+// The length of the long side of a right triangle with the short sides `x` and `y`.
+public T hypot<T: Real>(copy T x, copy T y) {
+    T squares = x * x + y * y;
+    return (ref squares).sqrt();
+}
+
+// `euler` raised to `value`, and the other way round: the exponent that gives `value`
+// for the base `euler`, 2 and 10.
+public T exp<T: Real>(copy T value) {
+    return (ref value).exp();
+}
+
+public T log<T: Real>(copy T value) {
+    return (ref value).log();
+}
+
+public T log2<T: Real>(copy T value) {
+    return (ref value).log2();
+}
+
+public T log10<T: Real>(copy T value) {
+    return (ref value).log10();
 }
 
 // The nearest whole number that is not larger.
-public float floor(copy float value) {
-    return unsafe { c_floor(copy value); };
+public T floor<T: Real>(copy T value) {
+    return (ref value).floor();
 }
 
 // The nearest whole number that is not smaller.
-public float ceil(copy float value) {
-    return unsafe { c_ceil(copy value); };
+public T ceil<T: Real>(copy T value) {
+    return (ref value).ceil();
 }
 
 // The nearest whole number; halves go away from zero.
-public float round(copy float value) {
-    return unsafe { c_round(copy value); };
+public T round<T: Real>(copy T value) {
+    return (ref value).round();
+}
+
+// The value without its fraction: the nearest whole number towards zero.
+public T trunc<T: Real>(copy T value) {
+    return (ref value).trunc();
+}
+
+// What `floor` takes away: the part of the value from 0 up to 1.
+public T fract<T: Real>(copy T value) {
+    return value - (ref value).floor();
 }
 
 // The sine, cosine and tangent of an angle. The angle is in radians: half a turn is `pi`.
-public const float pi = 3.14159265358979323846;
-
-public float sin(copy float angle) {
-    return unsafe { c_sin(copy angle); };
+public T sin<T: Real>(copy T angle) {
+    return (ref angle).sin();
 }
 
-public float cos(copy float angle) {
-    return unsafe { c_cos(copy angle); };
+public T cos<T: Real>(copy T angle) {
+    return (ref angle).cos();
 }
 
-public float tan(copy float angle) {
-    return unsafe { c_tan(copy angle); };
+public T tan<T: Real>(copy T angle) {
+    return (ref angle).tan();
+}
+
+// The angle, in radians, that has this sine, cosine or tangent.
+public T asin<T: Real>(copy T value) {
+    return (ref value).asin();
+}
+
+public T acos<T: Real>(copy T value) {
+    return (ref value).acos();
+}
+
+public T atan<T: Real>(copy T value) {
+    return (ref value).atan();
+}
+
+// The angle of the direction that goes `along` to the right and `up` upwards, from
+// `-pi` to `pi`: `atan2(1.0, 0.0)` is a quarter turn.
+public T atan2<T: Real>(copy T up, copy T along) {
+    return (ref up).atan2(ref along);
+}
+
+// An angle in degrees as radians, and the other way round.
+public T to_radians<T: Real>(copy T degrees) {
+    return degrees * T::from_float(pi / 180.0);
+}
+
+public T to_degrees<T: Real>(copy T radians) {
+    return radians * T::from_float(180.0 / pi);
+}
+
+// The value that lies the part `t` of the way from `from` to `to`: `from` for 0, `to`
+// for 1, halfway for 0.5. `t` may lie outside 0 to 1.
+public T lerp<T: Real>(copy T from, copy T to, copy T t) {
+    return from + (to - from) * t;
+}
+
+// 0 below `low`, 1 above `high`, and a smooth way up in between, flat at both ends.
+public T smoothstep<T: Real>(copy T low, copy T high, copy T value) {
+    T t = clamp((value - low) / (high - low), T::zero(), T::one());
+    return t * t * (T::from_float(3.0) - T::from_float(2.0) * t);
+}
+
+// Whether the value is no number at all, the result of `0.0 / 0.0` for example.
+public bool is_nan<T: Real>(copy T value) {
+    return value != value;
+}
+
+// Whether the value is a number that is not infinite.
+public bool is_finite<T: Real>(copy T value) {
+    T rest = value - value;
+    return rest == rest;
 }

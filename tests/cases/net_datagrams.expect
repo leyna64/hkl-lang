@@ -1,0 +1,13 @@
+check: 0
+tests/cases/net_datagrams.hkl: ok, 3 declarations
+--- messages
+--- run: 0
+two sockets on 127.0.0.1, different ports: true
+sent 4, got 4: ping, from the first: true
+answer 5: pong!, from the second: true
+an empty packet: 0 bytes
+ten bytes into four: 4: 0123
+from my peer: to my peer
+nothing comes: timed out true
+broadcast is on
+--- messages

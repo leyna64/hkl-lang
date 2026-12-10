@@ -1,0 +1,17 @@
+import std::io;
+import std::string;
+
+const int largest = 9223372036854775807;
+const int smallest = -9223372036854775807 - 1;
+
+int main() {
+    int low = smallest;
+    int second = -1;
+    println(ref format "smallest {smallest} low {low}");
+    bool first_part = second > 0 && low > largest - second;
+    println(ref format "short circuit {first_part}");
+    int edge = smallest - second;
+    println(ref format "edge {edge}");
+    println(ref format "less {low < edge}");
+    return 0;
+}

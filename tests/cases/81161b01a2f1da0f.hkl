@@ -2,7 +2,7 @@ import std::math; import std::time;
 void show(copy int value) { print_int(copy value); println(""); }
 int main() {
 
-        show(abs(-5)); show(abs(5)); show((abs_float(-2.5) * 2.0) as int);
+        show(abs(-5)); show(abs(5)); show((abs(-2.5) * 2.0) as int);
         show(sqrt(144.0) as int); show(pow(2.0, 10.0) as int);
         show(floor(2.7) as int); show(ceil(2.1) as int); show(round(2.5) as int); show(floor(-2.5) as int);
         int before = now_ms(); show((before > 1600000000000) as int); show((cpu_ms() >= 0) as int);

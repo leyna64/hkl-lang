@@ -1,0 +1,23 @@
+check: 0
+tests/cases/time_calendar.hkl: ok, 2 declarations
+--- messages
+--- run: 0
+0: 1970-01-01T00:00:00Z, a Thursday, day 1 of its year, back to 0
+951782400: 2000-02-29T00:00:00Z, a Tuesday, day 60 of its year, back to 951782400
+2147483647: 2038-01-19T03:14:07Z, a Tuesday, day 19 of its year, back to 2147483647
+2147483648: 2038-01-19T03:14:08Z, a Tuesday, day 19 of its year, back to 2147483648
+-1: 1969-12-31T23:59:59Z, a Wednesday, day 365 of its year, back to -1
+-86400: 1969-12-31T00:00:00Z, a Wednesday, day 365 of its year, back to -86400
+-2208988800: 1900-01-01T00:00:00Z, a Monday, day 1 of its year, back to -2208988800
+253402300799: 9999-12-31T23:59:59Z, a Friday, day 365 of its year, back to 253402300799
+every day from 1600 to 2399 follows the one before, there and back: true
+days to 2000-03-01: 11017, leap years: false true true false
+days in February: 28 29, in a month 13: 0
+2024-06-01T12:30:00Z is 2024-06-01T14:30:00+02:00 is 2024-06-01T08:30:00-04:00
+all three are the same moment: true
+2024-12-31T23:59:59.25Z is valid: true
+1.75 s later: 2025-01-01T00:00:01Z, which is 1.75s after
+the 32nd of December is not valid: false, and counts as 2025-01-01T23:59:59Z
+now is valid: true, after 2024: true, the same moment here: true
+the clock here is at most 14 hours from UTC: true, in whole minutes: true
+--- messages

@@ -1,0 +1,80 @@
+// Addresses of std::net: reading them from text and writing them back.
+import std::io;
+import std::list;
+import std::string;
+import std::net;
+
+void ip(ref str text) {
+    switch by IpAddress::parse(ref text) {
+        some address => { println(ref format "{text} -> {address}"); }
+        none => { println(ref format "{text} -> not an address"); }
+    }
+}
+
+void place(ref str text) {
+    switch by Address::parse(ref text) {
+        some address => { println(ref format "{text} -> {address}, port {address.port}"); }
+        none => { println(ref format "{text} -> not an address with a port"); }
+    }
+}
+
+int main() {
+    // IPv4.
+    ip("127.0.0.1");
+    ip("0.0.0.0");
+    ip("255.255.255.255");
+    ip("192.168.1.20");
+    ip("256.1.1.1");
+    ip("1.2.3");
+    ip("1.2.3.4.5");
+    ip("1..3.4");
+    ip("01.2.3.4");
+    ip("1.2.3.x");
+    ip("");
+
+    // IPv6: written the short way, whatever way it was read.
+    ip("::1");
+    ip("::");
+    ip("2001:db8::1");
+    ip("2001:0DB8:0000:0000:0000:0000:0000:0001");
+    ip("1:0:0:2:0:0:0:3");
+    ip("1:2:3:4:5:6:7:8");
+    ip("fe80::1%3");
+    ip("::ffff:10.0.0.1");
+    ip("1::");
+    ip("1:2:3:4:5:6:7");
+    ip("1:2:3:4:5:6:7:8:9");
+    ip("1::2::3");
+    ip("12345::");
+    ip(":1");
+    ip("1:");
+    ip("g::1");
+
+    // With a port.
+    place("10.0.0.1:8080");
+    place("[::1]:443");
+    place("[2001:db8::1]:0");
+    place("10.0.0.1");
+    place("10.0.0.1:");
+    place("10.0.0.1:65536");
+    place("::1:80");
+    place("[10.0.0.1]:80");
+    place("[::1]");
+
+    // Made in the program.
+    IpAddress home = IpAddress::loopback();
+    IpAddress home6 = IpAddress::loopback6();
+    println(ref format "{home} {home6} {IpAddress::any()} {IpAddress::any6()} {IpAddress::broadcast()}");
+    println(ref format "loopback: {(ref home).is_loopback()} {(ref home6).is_loopback()} {(ref IpAddress::v4(10, 0, 0, 1)).is_loopback()}");
+    println(ref format "v6: {(ref home).is_v6()} {(ref home6).is_v6()}");
+    println(ref format "bytes: {(ref (ref home).bytes()).len()} and {(ref (ref home6).bytes()).len()}");
+    println(ref format "{Address::loopback(80)} {Address::any(0)} {new Address(copy home6, 8080)}");
+    println(ref format "same: {IpAddress::v4(127, 0, 0, 1) == home}, {home == home6}");
+
+    // A name that is an address needs no asking.
+    switch by lookup("127.0.0.1", 9) {
+        ok found => { println(ref format "{(ref found).len()} address: {found[0]}"); }
+        error why => { println("lookup failed"); }
+    }
+    return 0;
+}

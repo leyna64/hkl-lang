@@ -1,0 +1,32 @@
+check: 0
+tests/cases/math_numbers.hkl: ok, 7 declarations
+--- messages
+--- run: 0
+sqrt 1414 1414
+pow 1024000 1414
+exp log 2718 1000 3000 3000
+hypot 5000
+sin cos tan 1000 -1000 1000
+asin acos atan 1571 3142 785
+atan2 1571 3142 -2356
+degrees 180000 3142 90000
+floor ceil round trunc 2 3 3 -3 -2 -3
+fract 750 750
+lerp 12.5 3 smoothstep 0.5 1 156
+nan true false finite true false false
+area 12566 12566
+tau 6283 euler 2718
+abs 5 5 2.5 7
+sign -1 0 1 -1 0
+min max clamp 3 8.25 10 0
+pow_whole 1024 1 -8 2.25 49
+total 10 1 255
+limits -128 127 65535 -2147483648 9223372036854775807 18446744073709551615
+float limits true true true true true
+from 100 3 7 9
+gcd 6 6 7 0 lcm 12 0 15
+modulo 4 2 0 -1
+power of two true false false 1 32 64
+saturating true true 5 true true -1
+saturating_mul true true true -20 true 0
+--- messages
